@@ -14,6 +14,8 @@ TOKENS_A_DAY = 7100000   # for each model. The questions of a day can use at mos
 
 def make(kind, name, spec, group="maas.opendatahub.io", notes=None):
     meta = {"name": name, "namespace": NS, "labels": {"app.kubernetes.io/managed-by": "dust-install"}}
+    if os.environ.get("TRIAL") == "yes":   # only scripts/test/trial/trial.sh sets it, to know its own objects again
+        notes = {**(notes or {}), "dust/trial": "yes"}
     return {"apiVersion": group + "/v1alpha1", "kind": kind, "metadata": {**meta, **({"annotations": notes} if notes else {})}, "spec": spec}
 
 

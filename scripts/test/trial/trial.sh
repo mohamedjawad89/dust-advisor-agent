@@ -6,8 +6,13 @@
 #   trial.sh up       the made-up model service, two test models, and a gateway key made by the usual Job. A call must work
 #   trial.sh calls | tls | limit | key             one part, see gateway_check.py. Ends with 0 only when all of it passed
 #   trial.sh run      the four parts in this order. Stops at the first one that did not pass
+#   trial.sh restore  puts the usual settings back, if a part could not do that itself
 #   trial.sh down     revokes the keys and removes what the trial made. "down leave-keys" when the gateway does not answer
-# PYTHON=<path> names another Python. SETTLE=<seconds>: how long a change may take to reach the gateway, 30 if not set.
+# Everything it makes carries the note dust/trial=yes. Before each change it looks at all names that it uses, and stops when
+# something there does not carry the note.
+# PYTHON=<path> names another Python. SETTLE=<seconds>: how long to wait after a change and after the last call, 30 if not
+# set. That is a time, not a proof: a change that reaches the gateway later can make a good gateway look bad, never the
+# trial pass. So repeat a part that did not pass with a longer time before you decide anything.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../../.."
@@ -38,11 +43,33 @@ ours() {   # whether namespace dust-trial is there and was made by this script
   mark="$(oc get namespace dust-trial --ignore-not-found -o jsonpath='there {.metadata.annotations.dust/trial}')" || fail "cannot read namespace dust-trial. Nothing is changed"
   case "$mark" in "") return 1;; "there yes") return 0;; *) fail "namespace dust-trial was not made by this script. Nothing is changed";; esac
 }
-only_trial_models() {   # every model of ours in the gateway leads to the made-up service
-  local all
-  all="$(oc get externalproviders.$INF -n $KEYNS -l $OURS -o jsonpath='{range .items[*]}{.spec.endpoint}{"\n"}{end}')" || fail "cannot read the models. Nothing is changed"
-  all="$(grep -vxF "$HOST" <<<"$all" | grep -v '^$' || true)"
-  [ -z "$all" ] || fail "a model in the gateway leads to another address than the made-up service. Nothing is changed"
+KINDS="externalproviders.$INF externalmodels.$INF maasmodelrefs.$MAAS maassubscriptions.$MAAS maasauthpolicies.$MAAS secrets"
+NAMES='^(dust|dust-(main|second)(-[0-9a-f]{10})?|maas-upstream-(main|second)-[0-9a-f]{10})$'
+taken() {   # what has one of our names or our label in the namespace of the models. $1 foreign: only what is not of the trial
+  local kind all name owner mark
+  for kind in $KINDS; do
+    all="$(oc get $kind -n $KEYNS -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.labels.app\.kubernetes\.io/managed-by}|{.metadata.annotations.dust/trial}{"\n"}{end}')" || return 1
+    while IFS='|' read -r name owner mark; do
+      [[ "$name" =~ $NAMES ]] || [ "$owner" = dust-install ] || continue
+      [ "$1" = foreign ] && [ "$mark" = yes ] || echo "$kind/$name"
+    done <<<"$all"
+  done
+}
+owned() {   # stops unless everything we use is of the trial. $1 all: the four namespaces must also be there
+  local ns mark other
+  no_demo
+  for ns in dust-trial dust-install dust-app dust-model; do
+    mark="$(oc get namespace $ns --ignore-not-found -o jsonpath='there {.metadata.annotations.dust/trial}')" || fail "cannot read namespace $ns. Nothing more is changed"
+    case "$mark" in
+      "there yes") ;;
+      "") [ "${1:-}" != all ] || fail "namespace $ns is missing. Nothing more is changed";;
+      *) fail "namespace $ns was not made by the trial. Nothing more is changed";;
+    esac
+  done
+  other="$(taken foreign)" || fail "cannot read the objects in $KEYNS. Nothing more is changed"
+  [ -z "$other" ] || fail "not made by the trial, in $KEYNS: $(echo $other). Nothing more is changed"
+  other="$(oc get externalproviders.$INF -n $KEYNS -o jsonpath='{range .items[*]}{.metadata.annotations.dust/trial}|{.spec.endpoint}{"\n"}{end}')" || fail "cannot read the models. Nothing more is changed"
+  ! grep '^yes|' <<<"$other" | grep -qvxF "yes|$HOST" || fail "a model of the trial leads to another address than the made-up service. Nothing more is changed"
 }
 RESULT_DIR=""
 results() {
@@ -59,34 +86,33 @@ provider_key() {   # $1 main or second, $2 port, $3 which test key. The key goes
   local name; name="maas-upstream-$1-$(address_id "$2")" || return 1
   oc get secret trial-keys -n dust-trial -o json \
     | jq --arg name "$name" --arg ns $KEYNS --arg key "$3" '{apiVersion: "v1", kind: "Secret", type: "Opaque", data: {("api-key"): .data[$key]},
-        metadata: {name: $name, namespace: $ns, labels: {"inference.llm-d.ai/ipp-managed": "true", "app.kubernetes.io/managed-by": "dust-install"}}}' \
+        metadata: {name: $name, namespace: $ns, annotations: {"dust/trial": "yes"}, labels: {"inference.llm-d.ai/ipp-managed": "true", "app.kubernetes.io/managed-by": "dust-install"}}}' \
     | oc apply --server-side --field-manager=dust-install -f - >/dev/null 2>&1 || fail "could not write Secret $name"
 }
 settings() {   # $1 port of dust-main. The settings that install.sh would give to the step
   MAIN_ID="$(address_id "$1")" || fail "cannot name the addresses"
   SECOND_ID="$(address_id 8443)" || fail "cannot name the addresses"
-  export MAIN_HOST=$HOST MAIN_PORT="$1" MAIN_PATH=/v1/chat/completions MAIN_MODEL=trial-main MAIN_ID
+  export TRIAL=yes MAIN_HOST=$HOST MAIN_PORT="$1" MAIN_PATH=/v1/chat/completions MAIN_MODEL=trial-main MAIN_ID
   export SECOND_HOST=$HOST SECOND_PORT=8443 SECOND_PATH=/v1/chat/completions SECOND_MODEL=trial-second SECOND_ID
 }
 models() {   # $1 port of dust-main. Also puts the first test key and the usual limits back
   settings "$1"
+  owned all   # also because the step removes providers and Secrets with our names that are not used any more
   provider_key main "$1" first
   provider_key second 8443 second
   scripts/model-setup.sh || fail "the gateway does not take the models"
   sleep "$SETTLE"
 }
 up() {
-  local there ns kind
+  local there ns before
   no_demo
   if ours; then fail "a trial is there already. Remove it first: trial.sh down"; fi
   there="$(oc get namespace dust-install dust-app dust-model --ignore-not-found -o name)" || fail "cannot read the namespaces. Nothing is changed"
   [ -z "$there" ] || fail "these are there already: $(echo $there). The trial starts without them. Nothing is changed"
   there="$(oc get gateways.gateway.networking.k8s.io maas-default-gateway -n openshift-ingress --ignore-not-found -o name)" || fail "cannot read the gateway. Nothing is changed"
   [ -n "$there" ] || fail "there is no model gateway. Set it up first: scripts/gateway-enable.sh"
-  for kind in externalproviders.$INF externalmodels.$INF maasmodelrefs.$MAAS maassubscriptions.$MAAS maasauthpolicies.$MAAS secrets; do
-    there="$(oc get $kind -n $KEYNS -l $OURS -o name)" || fail "cannot read the $kind in $KEYNS. Nothing is changed"
-    [ -z "$there" ] || fail "these are there already in $KEYNS: $(echo $there). Nothing is changed"
-  done
+  there="$(taken any)" || fail "cannot read the objects in $KEYNS. Nothing is changed"
+  [ -z "$there" ] || fail "these are there already in $KEYNS: $(echo $there). Nothing is changed"
   # First our own namespace: from here on "down" knows that a trial was started, however it ends
   oc create -f - >/dev/null <<<'{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"dust-trial","labels":{"app.kubernetes.io/managed-by":"dust-trial"},"annotations":{"dust/trial":"yes"}}}' || fail "cannot create namespace dust-trial"
   echo "started. To remove everything again, also after a failure: trial.sh down"
@@ -110,6 +136,11 @@ print(json.dumps({"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metad
   oc rollout status deployment/trial-model -n dust-trial --timeout=300s || fail "the made-up service does not start. See: oc describe pods -n dust-trial"
   echo "==> Test models and gateway key"
   models 8443
+  key_job list || fail "the gateway does not list the keys of our account, so no key is made"
+  # On the namespace, and before the first key: whether there can be keys, and which ones are not of this trial
+  before="$(listed)" || fail "the list of keys cannot be understood, so no key is made"
+  oc annotate namespace dust-trial --overwrite dust/keys=possible "dust/keys-before=${before:-none}" >/dev/null || fail "cannot write down that there will be a key, so none is made"
+  [ -z "$before" ] || echo "WARN: the account has working keys from before. They are left alone: $before"
   scripts/model-key.sh || fail "there is no working gateway key, so nothing else can be tried"
   echo "ready"
 }
@@ -120,9 +151,18 @@ service_log() {   # $1 file. POD: the pod it is from, which must be one that nev
   [[ "$POD" =~ ^[a-z0-9-]+/0\ $ ]] || fail "the made-up service is not one pod that has run all the time, so its log is not complete: ${POD:-no pod}"
   oc logs "pod/${POD%%/*}" -n dust-trial > "$1" || fail "cannot read the log of the made-up service"
 }
+settings_now() {   # what the gateway is told, with the revision of each object. No content of a Secret
+  local kind number
+  for kind in $KINDS; do
+    number=generation; [ "$kind" != secrets ] || number=resourceVersion   # the other one also moves when a controller writes a status
+    oc get $kind -n $KEYNS -o jsonpath='{range .items[*]}{.metadata.annotations.dust/trial}|{.metadata.name}@{.metadata.'$number'}{"\n"}{end}' | sed -n "s#^yes|#${kind%%.*}/#p" || return 1
+  done
+}
 part() {   # $1 plan, the rest: for the judge. The calls run in a pod with the gateway key, and nothing here sees that key
-  local plan="$1" name state="" i since before rc=0; shift
+  local plan="$1" name state="" i since before revisions end rc=0; shift
   name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$plan"; [ -z "${1:-}" ] || [ "$plan" != tls ] || name="$name-${1#port=}"
+  owned all
+  revisions="$(settings_now)" || fail "cannot read the settings of the gateway"
   oc delete job trial-calls -n dust-app --ignore-not-found --cascade=foreground --wait --timeout=60s >/dev/null || fail "cannot remove the last Job trial-calls"
   service_log "$name-before.log"; before="$POD"
   since="$(wc -l < "$name-before.log" | tr -d ' ')"
@@ -146,31 +186,60 @@ J
   case "$state" in *" Complete "*) ;; *) fail "the calls did not come to their end: ${state:-the Job cannot be read}. See: oc describe job trial-calls -n dust-app";; esac
   oc logs job/trial-calls -n dust-app > "$name-calls.jsonl" || fail "cannot read what the calls got"
   sleep "$SETTLE"   # a repeat can come late
-  service_log "$name-after.log"
+  service_log "$name-after.log"; end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [ "$POD" = "$before" ] || fail "the made-up service was replaced during the calls, so its log is not complete"
-  echo "==> $plan $* ($(date -u +%Y-%m-%dT%H:%M:%SZ))" | tee "$name-verdict.txt"
+  [ "$(settings_now)" = "$revisions" ] || fail "the settings of the gateway were changed during the calls, so they prove nothing"
+  { echo "==> $plan $*"
+    echo "waited $SETTLE seconds after the last change and after the last call. The log was read at $end${WINDOW:+. Window of the small limit: $WINDOW}"
+    echo "settings: $(echo $revisions)"; } | tee "$name-verdict.txt"
   "$PY" -I $HERE/gateway_check.py judge "$plan" "$name-calls.jsonl" "$name-after.log" "since=$since" "$@" > "$name-judge.txt" || rc=$?
   tee -a "$name-verdict.txt" < "$name-judge.txt"; rm -f "$name-judge.txt"
-  case $rc in 0) echo "passed: $name-verdict.txt";; *) echo "NOT PASSED: $name-verdict.txt"; return 1;; esac
+  case $rc in 0) echo "passed: $name-verdict.txt";; *) echo "NOT PASSED: $name-verdict.txt. A change that reached the gateway late can look like this too. Repeat it with a longer SETTLE"; return 1;; esac
+}
+RESTORE=""
+at_exit() {   # whatever happened: a changed port, key or limit does not stay
+  local rc=$?
+  [ -n "$RESTORE" ] || exit $rc
+  trap '' INT TERM HUP
+  echo "==> The usual settings again"
+  if (models 8443); then echo "the usual settings are back"
+  else echo "FAILED: the usual settings are NOT back. A changed port, key or limit may still be there. When the cause is gone run: trial.sh restore"; [ $rc != 0 ] || rc=1; fi
+  exit $rc
+}
+trap at_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+back() { models 8443; RESTORE=""; }
+next_window() {   # one that this trial has not used, so that no earlier token counts. The first call shows whether that is so
+  local n
+  n="$(oc get namespace dust-trial -o jsonpath='{.metadata.annotations.dust/windows}')" || fail "cannot read namespace dust-trial"
+  [[ "$n" =~ ^[0-9]{0,3}$ ]] || fail "the note dust/windows on namespace dust-trial is not a number"
+  WINDOW="$((61 + 10#0$n))m"
+  oc annotate namespace dust-trial --overwrite "dust/windows=$((1 + 10#0$n))" >/dev/null || fail "cannot write on namespace dust-trial"
 }
 run_part() {
-  local rc=0 port window
+  local rc=0 port
+  WINDOW=""
+  models 8443
   case "$1" in
-    calls) models 8443; part calls || rc=1;;
+    calls) part calls || rc=1;;
     tls)
+      RESTORE=yes
       for port in unknown-authority:8444 other-name:8445; do models "${port#*:}"; part tls "port=${port%:*}" || rc=1; done
-      models 8443;;
-    limit)   # a window that was not used before, else the tokens of earlier calls count
-      models 8443; window="$((60 + RANDOM % 1300))m"
-      "$PY" scripts/model-objects.py | jq --arg window "$window" '.items |= (map(select(.kind == "MaaSSubscription")) | map(.spec.modelRefs |= map(.tokenRateLimits = [{limit: 10, window: $window}])))' \
+      back;;
+    limit)
+      next_window
+      owned all; RESTORE=yes
+      "$PY" scripts/model-objects.py | jq --arg window "$WINDOW" '.items |= (map(select(.kind == "MaaSSubscription")) | map(.spec.modelRefs |= map(.tokenRateLimits = [{limit: 10, window: $window}])))' \
         | oc apply -f - || fail "cannot set the small limit"
       sleep "$SETTLE"
       part limit || rc=1
-      models 8443;;
+      back;;
     key)
-      models 8443; provider_key main 8443 second; sleep "$SETTLE"
+      owned all; RESTORE=yes
+      provider_key main 8443 second; sleep "$SETTLE"
       part key dust-main=second || rc=1
-      models 8443;;
+      back;;
   esac
   return $rc
 }
@@ -189,54 +258,70 @@ key_job() {   # $1 what, $2 id. Its answer in OUT. The Job of the gateway key, s
   OUT="$(oc logs job/trial-key -n dust-model --tail=20 2>/dev/null)" || return 1
   case "$state" in *" Complete "*) return 0;; *) return 1;; esac
 }
-down() {
-  local there id ns kind name mark p s="" ids left
-  no_demo
-  ours || fail "there is no trial. Nothing is changed"
-  for ns in dust-install dust-app dust-model; do
-    mark="$(oc get namespace $ns --ignore-not-found -o jsonpath='there {.metadata.annotations.dust/trial}')" || fail "cannot read namespace $ns. Nothing is changed"
-    case "$mark" in ""|"there yes") ;; *) fail "namespace $ns was not made by the trial. Nothing is changed";; esac
+listed() { grep -q '^keys:' <<<"$OUT" && sed -n 's/^keys: *//p' <<<"$OUT"; }   # from the answer of key_job list
+revoke_keys() {   # all that were made since "up" started. Then the list must show none of them
+  local ids id old found="" n=0
+  ids="$(oc get namespace dust-trial -o jsonpath='{.metadata.annotations.dust/keys-before}')" || return 1
+  old=" $ids "
+  id="$(oc get job model-key -n dust-model --ignore-not-found -o jsonpath='there {range .status.conditions[?(@.status=="True")]}{.type} {end}')" || return 1
+  case "$id" in ""|*" Complete "*|*" Failed "*) ;; *) echo "a Job that makes a key is still running. It ends after five minutes at most"; return 1;; esac
+  key_job list && ids="$(listed)" || return 1
+  for id in $ids; do
+    case "$old" in *" $id "*) continue;; esac
+    key_job drop "$id" || { echo "key $id is not revoked"; return 1; }
+    n=$((n + 1))
   done
-  only_trial_models
-  if [ "${1:-}" = leave-keys ]; then echo "WARN: the gateway keys of the trial are not revoked. They work until they end, 30 days at most"
-  else
-    there="$(oc get cronjob model-key -n dust-model --ignore-not-found -o name)" || fail "cannot look for the Job of the gateway key"
-    if [ -n "$there" ]; then   # else no key was ever made
-      key_job list && [[ "$OUT" == *"keys: "* || "$OUT" == *"keys:" ]] || fail "the gateway does not list its keys, so nothing is removed. To go on without revoking them: trial.sh down leave-keys"
-      ids="${OUT##*keys:}"
-      for id in $ids; do key_job drop "$id" || fail "key $id is not revoked, so nothing is removed. To go on without that: trial.sh down leave-keys"; done
-      echo "gateway keys revoked: $(wc -w <<<"$ids" | tr -d ' ')"
-    fi
-  fi
+  key_job list && ids="$(listed)" || return 1
+  for id in $ids; do case "$old" in *" $id "*) ;; *) found="$found $id";; esac; done
+  [ -z "$found" ] || { echo "still working:$found"; return 1; }
+  oc annotate namespace dust-trial --overwrite dust/keys=revoked >/dev/null || return 1
+  echo "gateway keys revoked: $n"
+  [ "$old" = " none " ] || echo "WARN: keys from before the trial are left alone:$old"
+}
+down() {
+  local keys kind name p s="" ns left
+  ours || fail "there is no trial. Nothing is changed"
+  owned
+  keys="$(oc get namespace dust-trial -o jsonpath='{.metadata.annotations.dust/keys}')" || fail "cannot read namespace dust-trial. Nothing is changed"
+  case "$keys" in
+    ""|revoked) ;;   # none was ever made, or an earlier run got this far
+    *)
+      if [ "${1:-}" = leave-keys ]; then echo "WARN: the gateway keys of the trial are not revoked. They work until they end, 30 days at most"
+      else revoke_keys || fail "not all gateway keys of the trial are revoked, so nothing is removed. To go on without that: trial.sh down leave-keys"; fi;;
+  esac
+  owned
   # by name: only what "up" and the parts can have made
   for name in dust-main dust-second; do oc delete maasmodelrefs.$MAAS "$name" -n $KEYNS --ignore-not-found || fail "cannot remove $name"; done
   for kind in maassubscriptions maasauthpolicies; do oc delete $kind.$MAAS dust -n $KEYNS --ignore-not-found || fail "cannot remove the $kind"; done
   for name in dust-main dust-second; do oc delete externalmodels.$INF "$name" -n $KEYNS --ignore-not-found || fail "cannot remove $name"; done
   for p in main:8443 main:8444 main:8445 second:8443; do
-    s="${p%:*}-$(address_id "${p#*:}")" || fail "cannot name the addresses"
+    s="$(address_id "${p#*:}")" || fail "cannot name the addresses"
+    s="${p%:*}-$s"
     oc delete externalproviders.$INF "dust-$s" -n $KEYNS --ignore-not-found || fail "cannot remove dust-$s"
     oc delete secret "maas-upstream-$s" -n $KEYNS --ignore-not-found || fail "cannot remove maas-upstream-$s"
   done
-  for kind in externalproviders.$INF externalmodels.$INF maasmodelrefs.$MAAS maassubscriptions.$MAAS maasauthpolicies.$MAAS secrets; do
-    left="$(oc get $kind -n $KEYNS -l $OURS -o name)" || fail "cannot look for what is left in $KEYNS"
-    [ -z "$left" ] || fail "still there in $KEYNS: $(echo $left). Run trial.sh down again"
-  done
+  left="$(taken any)" || fail "cannot look for what is left in $KEYNS"
+  [ -z "$left" ] || fail "still there in $KEYNS: $(echo $left). Run trial.sh down again"
   for ns in dust-app dust-model dust-install dust-trial; do   # dust-trial last: it is the mark that a trial is there
+    owned
     oc delete namespace $ns --ignore-not-found --wait --timeout=300s || fail "namespace $ns is not gone yet. Run trial.sh down again"
   done
   echo "removed. The gateway itself is as it was before"
 }
 
 COMMAND="${1:-}"
-case "$COMMAND ${2:-}" in "up "|"calls "|"tls "|"limit "|"key "|"run "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
+case "$COMMAND ${2:-}" in "up "|"calls "|"tls "|"limit "|"key "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
 right_cluster
 case "$COMMAND" in
   up) up;;
   down) down "${2:-}";;
+  restore)
+    ours || fail "there is no trial. Nothing is changed"
+    models 8443; echo "the usual settings are back";;
   *)
-    results; no_demo
+    results
     ours || fail "there is no trial. Start it with: trial.sh up"
-    only_trial_models
+    owned all
     [ "$COMMAND" != run ] || COMMAND="calls tls limit key"
     for p in $COMMAND; do run_part "$p" || fail "$p did not pass, so the trial stops here. No real key goes into the cluster"; done
     echo "passed: $COMMAND";;
