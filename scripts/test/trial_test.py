@@ -201,6 +201,55 @@ class ModelService(unittest.TestCase):
             f.write("other")
         self.assertEqual((401, "unknown"), (self.call("ok", "other")[0], self.last()["key"]))
 
+    def test_keys_that_cannot_be_read(self):
+        """The request still counts, has one outcome, and the log says that it proves nothing."""
+        said, first = "the keys could not be read", self.dir + "/keys/first"
+        gone = lambda path, *a, **kw: (_ for _ in ()).throw(FileNotFoundError(2, "SECRET", path))
+        with mock.patch.object(m, "open", gone, create=True):   # it goes away between the look and the opening
+            self.raw("GET /trial/landed HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            arrival, = self.merged(1, [said])
+            self.assertEqual(("landed", "not read", {"status": 200, "bytes": 0}), (arrival["path"], arrival["key"], arrival["outcome"]))
+            self.assertEqual(500, self.call("ok")[0])
+            self.assertEqual((500, said), (lambda o: (o["status"], o["reason"]))(self.merged(2, [said] * 2)[1]["outcome"]))
+            self.raw("GET /trial/landed HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+            self.merged(3, [said] * 3)
+        with open(first, "wb") as f:
+            f.write(b"\xff")   # not text
+        self.assertEqual(500, self.call("ok")[0])
+        os.remove(first)   # no key at all
+        self.assertEqual(500, self.call("ok")[0])
+        os.symlink(self.dir + "/nowhere", first)   # as in a mounted Secret whose content is gone
+        self.key("second")   # the other key does not hide it
+        self.assertEqual(500, self.call("ok")[0])
+        self.assertEqual(["not read"] * 6, [a["key"] for a in self.merged(6, [said] * 6)])
+        self.assertEqual([], self.connections())
+        os.remove(first)   # one of the two is enough
+        self.assertEqual(200, self.call("ok", "second")[0])
+
+    def test_a_key_that_changes_between_headers_and_body(self):
+        body = json.dumps({"messages": [{"role": "user", "content": "trial: ok"}]})
+        request = lambda name: "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n" % (KEYS[name], len(body))
+
+        def swap(path, new, count):
+            for _ in range(50):   # the body follows only after the arrival is written down
+                if sum(x["what"] == "arrival" for x in list(self.lines)) == count:
+                    break
+                time.sleep(0.02)
+            with open(self.dir + "/keys/" + path, "w") as f:
+                f.write(new)
+            return body
+
+        class Late:   # a part of the request that is made when it is its turn
+            def __init__(self, *a):
+                self.a = a
+
+            def encode(self):
+                return swap(*self.a).encode()
+
+        self.raw(request("first"), Late("first", "changed", 1))
+        self.raw(request("second"), Late("second", KEYS["second"], 2))
+        self.assertEqual([("first", 200), ("unknown", 401)], [(a["key"], a["outcome"]["status"]) for a in self.merged(2)])
+
     def test_a_change_on_the_way_changes_the_checksum(self):
         body = {"model": "a", "messages": [{"role": "user", "content": "trial: ok"}], "tools": [{"x": 1, "y": [1, 2]}]}
         self.assertEqual(m.checksum(body), m.checksum({"tools": [{"y": [1, 2], "x": 1}], "messages": body["messages"], "model": "b"}))

@@ -22,7 +22,7 @@ The log on standard output, one JSON object on each line, numbered without a gap
   fault        something this service did not expect
 Never a key, a header, an address or a text. merge() puts the lines together and says whether they are complete.
 
-Settings: KEYS, a folder with the keys it takes in the files first and second, read again each time. CERTS, a folder with right/ and
+Settings: KEYS, a folder with the keys it takes in the files first and second, read once for each request. CERTS, a folder with right/ and
 other-name/, each with tls.crt and tls.key. GATEWAY_KEY_START, how keys of the gateway begin: one must never arrive here.
 model_service.py --ready ends with 0 when all three ports of this computer are open (Linux only).
 Python 3.9 and the openssl command. No other library.
@@ -129,13 +129,15 @@ class Service:
             return line.get("id")
 
     def key_name(self, header):
-        for name in KEY_NAMES:
-            path = os.path.join(self.keys, name)
-            if os.path.isfile(path):
-                with open(path) as f:
-                    key = f.read().strip()
-                if key and header == "Bearer " + key:
-                    return name
+        """Which key came. An error when a key file is there and cannot be read, or when there is none at all."""
+        names = [name for name in KEY_NAMES if os.path.lexists(os.path.join(self.keys, name))]
+        if not names:
+            raise FileNotFoundError
+        for name in names:
+            with open(os.path.join(self.keys, name)) as f:
+                key = f.read().strip()
+            if key and header == "Bearer " + key:
+                return name
         return "unknown" if header else "none"
 
     def listen(self, port, address, cert):
@@ -216,11 +218,16 @@ class Service:
             def arrive(self):
                 if self.id is None:
                     self.seen += 1
-                    header = self.headers.get("Authorization") or ""
-                    line = {"port": port, "method": self.command if self.command in ("GET", "POST", "HEAD") else "other", "path": PATHS.get(self.path, "other"), "key": service.key_name(header)}
+                    try:   # once for each request: what the log says is also what decides, whatever happens to the files meanwhile
+                        self.key = service.key_name(self.headers.get("Authorization") or "")
+                    except Exception:
+                        self.key = "not read"
+                    line = {"port": port, "method": self.command if self.command in ("GET", "POST", "HEAD") else "other", "path": PATHS.get(self.path, "other"), "key": self.key}
                     if service.gateway_key_start in self.requestline or any(service.gateway_key_start in k + v for k, v in self.headers.items()):
                         line["gateway_key"] = True   # the gateway passed its own key on
                     self.id = service.write("arrival", **line)
+                    if self.key == "not read":
+                        service.write("fault", port=port, how="the keys could not be read")
 
             def __getattr__(self, name):   # every method has its body read and gets an answer
                 if name.startswith("do_"):
@@ -281,10 +288,12 @@ class Service:
                     return 200, answer({"content": "landed"}), {}
                 if PATHS.get(self.path) != "chat" or self.command != "POST":
                     return 404, {"error": {"message": "not found"}}, {}
-                header = self.headers.get("Authorization") or ""
-                if service.key_name(header) not in KEY_NAMES:
+                if self.key == "not read":
+                    line["reason"] = "the keys could not be read"
+                    return 500, {"error": {"message": line["reason"]}}, {}
+                if self.key not in KEY_NAMES:
                     return 401, {"error": {"message": "the key is refused", "code": "invalid_api_key"}}, {}
-                played = play(case, header[7:]) if case else None
+                played = play(case, self.headers["Authorization"][7:]) if case else None
                 if not played:
                     return 400, {"error": {"message": "the question names no case of the trial"}}, {}
                 time.sleep(played[2])
