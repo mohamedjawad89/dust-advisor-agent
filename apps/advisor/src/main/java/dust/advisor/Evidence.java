@@ -1,24 +1,22 @@
 package dust.advisor;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 /** One value of a tool result, as the check of an answer needs it. Text is what the screen shows, null when the value is missing. */
 record Evidence(String id, String subjectType, String subject, String airport, String field, String unit, JsonNode value, String validTime, String text) {
     /** contracts/tools.json: the names, descriptions and arguments for the model, and the fields that a result may carry. */
-    static final JsonNode TOOLS = tools();
+    static final JsonNode TOOLS = Contract.read("tools.json").required("tools");
     private static final Map<String, JsonNode> FIELDS = fields();
 
     boolean is(String... fields) {
@@ -29,20 +27,33 @@ record Evidence(String id, String subjectType, String subject, String airport, S
         return value.isBoolean() && value.booleanValue();
     }
 
-    /** The values of a tool result. Refuses a result that does not have the form of the contract, or that rests on another forecast or rule. */
-    static List<Evidence> of(String tool, JsonNode result, Snapshot snapshot) {
+    /**
+     * The values of the result of a call. Refuses a result that does not have the form of the contract, that is not the answer
+     * to this call, or that rests on another forecast or rule. Whether a value is right is up to the tool server.
+     */
+    static List<Evidence> of(JsonNode request, JsonNode result) {
+        JsonNode snapshot = request.get("snapshot"), asked = request.get("arguments");
+        String tool = request.path("tool").asText();
+        if (!Contract.fits("toolResult", result) || !result.get("snapshot").equals(snapshot) || !result.get("tool").asText().equals(tool)) {
+            throw wrong();
+        }
+        Set<String> wanted = new HashSet<>();
+        List.of("flight", "airport").forEach(k -> wanted.add(asked.path(k).asText()));
+        asked.path("airports").forEach(a -> wanted.add(a.asText()));
         List<Evidence> out = new ArrayList<>();
-        for (JsonNode e : result.path("evidence")) {
-            JsonNode field = FIELDS.get(tool + "/" + e.path("field").asText()), value = e.path("value"), source = e.path("source");
-            String unit = e.path("unit").asText(), subjectType = e.path("subject").path("type").asText(), subject = e.path("subject").path("id").asText();
-            if (field == null || !unit.equals(field.path("unit").asText()) || !subjectType.equals(field.path("subject").asText()) || subject.isEmpty()
-                    || !source.path("type").asText().equals(field.path("source").asText())
-                    || source.has("issue") && !snapshot.forecastIssue().equals(source.get("issue").asText())
-                    || source.has("rule_version") && !snapshot.ruleVersion().equals(source.get("rule_version").asText())
-                    || value.isMissingNode() || value.isNull() && !e.path("missing_reason").isTextual()) {
+        Set<String> seen = new HashSet<>();
+        int next = request.get("first_evidence_id").intValue();
+        for (JsonNode e : result.get("evidence")) {
+            JsonNode field = FIELDS.get(tool + "/" + e.get("field").asText()), value = e.get("value"), source = e.get("source");
+            String unit = e.get("unit").asText(), subjectType = e.at("/subject/type").asText(), subject = e.at("/subject/id").asText();
+            if (field == null || !unit.equals(field.path("unit").asText()) || !subjectType.equals(field.path("subject").asText()) || !source.get("type").equals(field.get("source"))
+                    || field.has("airport") != e.has("airport") || !subjectType.equals("manual") && !wanted.contains(subject) || !seen.add(subject + "/" + e.get("field").asText())
+                    || !e.get("evidence_id").asText().equals("e" + next++)
+                    // the contract says which kind of source has these; one that is there has to match
+                    || source.has("issue") && !source.get("issue").equals(snapshot.get("forecast_issue")) || source.has("rule_version") && !source.get("rule_version").equals(snapshot.get("rule_version"))) {
                 throw wrong();
             }
-            out.add(new Evidence(e.path("evidence_id").asText(), subjectType, subject, e.path("airport").textValue(), field.path("field").asText(), unit, value, e.path("valid_time").textValue(),
+            out.add(new Evidence(e.get("evidence_id").asText(), subjectType, subject, e.path("airport").textValue(), field.path("field").asText(), unit, value, e.get("valid_time").textValue(),
                     value.isNull() ? null : print(value, unit, field.path("decimals").asInt())));
         }
         return out;
@@ -50,12 +61,7 @@ record Evidence(String id, String subjectType, String subject, String airport, S
 
     /** Rounding, unit and form are decided here and nowhere else. */
     private static String print(JsonNode value, String unit, int decimals) {
-        boolean good = switch (unit) {
-            case "flag" -> value.isBoolean();
-            case "time", "text" -> value.isTextual() && !value.textValue().isBlank();
-            default -> value.isNumber();
-        };
-        if (!good) {
+        if (value.isTextual() && value.textValue().isBlank()) {
             throw wrong();
         }
         if (unit.equals("time")) {
@@ -77,14 +83,6 @@ record Evidence(String id, String subjectType, String subject, String airport, S
 
     private static Refused wrong() {
         return new Refused(502, "wrong_result", "The tool server answered in another form than agreed.");
-    }
-
-    private static JsonNode tools() {
-        try (InputStream in = Evidence.class.getResourceAsStream("/data/tools.json")) {
-            return new ObjectMapper().readTree(in).required("tools");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 
     private static Map<String, JsonNode> fields() {

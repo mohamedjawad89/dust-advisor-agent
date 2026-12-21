@@ -66,6 +66,9 @@ final class AnswerCheck {
     private static final Pattern BELOW = words("below|under|beneath|less than|lower than");
     private static final Pattern EXTREME = words("lowest|highest|worst|peaks?|minimal|maximum|maximal");
     private static final Pattern LEVEL = words("red|amber|green");
+    private static final Pattern DEFINED = words("(?:red|amber|green) (?:means|stands for)");
+    /** From one name to the next with nothing in between but words that join them. */
+    private static final Pattern JOINED = Pattern.compile("(?i)(?:SND \\d{3}|\\{\\{e\\d+}}|\\w+)(?:[\\s,(/&-]|\\)|\\b(?:and|or|nor|both|like|with|as well as|also)\\b)*");
 
     private final Map<String, Ends> flights = new HashMap<>();
     private final Map<String, Pattern> airports = new TreeMap<>();
@@ -196,14 +199,14 @@ final class AnswerCheck {
             for (Map.Entry<Integer, Evidence> v : valueAt.entrySet()) {
                 Evidence e = v.getValue();
                 if (e.subjectType().equals("flight")) {
-                    if (!e.subject().equals(owner(flightAt, v.getKey(), about))) {
+                    if (!e.subject().equals(owner(flightAt, v.getKey(), about, s))) {
                         throw new Problem("{{" + e.id() + "}} is about " + e.subject() + ". Name that flight before the value, in the same sentence or as the only flight of the one before");
                     }
                     if (e.airport() != null && !places.isEmpty() && !places.contains(e.airport())) {
                         throw new Problem("{{" + e.id() + "}} was read at " + e.airport() + ", and the sentence names another airport");
                     }
                 } else if (e.subjectType().equals("airport")) {
-                    if (!e.subject().equals(owner(airportAt, v.getKey(), where))) {
+                    if (!e.subject().equals(owner(airportAt, v.getKey(), where, s))) {
                         throw new Problem("{{" + e.id() + "}} is about " + e.subject() + ". Name that airport before the value, in the same sentence or as the only airport of the one before");
                     }
                     if (!named.isEmpty() && named.stream().noneMatch(f -> flights.get(f).has(e.subject()))) {
@@ -211,7 +214,7 @@ final class AnswerCheck {
                     }
                 }
             }
-            levels(words, flightAt, about, values);
+            levels(words, flightAt, about, values, s);
             minimum(words, values, about, where);
             if (!named.isEmpty()) {
                 lastFlights = named;
@@ -221,11 +224,19 @@ final class AnswerCheck {
             }
         }
 
-        /** The flight or airport a value at this place belongs to: the only one, or with several the last one before it. */
-        private String owner(TreeMap<Integer, String> named, int at, Set<String> candidates) {
+        /** The flight or airport that a value or a level at this place belongs to: the only one, or with several the last one before it. Null when that is not clear, as after "A and B are". */
+        private String owner(TreeMap<Integer, String> named, int at, Set<String> candidates, String s) {
             if (new LinkedHashSet<>(named.values()).size() > 1) {
                 Map.Entry<Integer, String> before = named.floorEntry(at);
-                return before == null ? null : before.getValue();
+                if (before == null) {
+                    return null;
+                }
+                Map.Entry<Integer, String> other = named.lowerEntry(before.getKey());
+                while (other != null && other.getValue().equals(before.getValue())) {
+                    before = other;   // the same one twice, as in "Riyadh (RUH)"
+                    other = named.lowerEntry(before.getKey());
+                }
+                return other != null && JOINED.matcher(s.substring(other.getKey(), before.getKey())).matches() ? null : before.getValue();
             }
             return candidates.size() == 1 ? candidates.iterator().next() : null;
         }
@@ -258,13 +269,13 @@ final class AnswerCheck {
             }
         }
 
-        private void levels(String words, TreeMap<Integer, String> flightAt, Set<String> about, Collection<Evidence> values) throws Problem {
-            if (about.isEmpty() || values.stream().anyMatch(e -> e.subjectType().equals("manual"))) {
-                return;   // what a level means, not which one a flight has
+        private void levels(String words, TreeMap<Integer, String> flightAt, Set<String> about, Collection<Evidence> values, String s) throws Problem {
+            if (flightAt.isEmpty() && values.stream().anyMatch(e -> e.subjectType().equals("manual"))) {
+                words = blank(words, DEFINED);   // what a level means, not which one a flight has
             }
             Matcher m = LEVEL.matcher(words);
             while (m.find()) {
-                String flight = owner(flightAt, m.start(), about), level = m.group().toLowerCase(java.util.Locale.ROOT);
+                String flight = owner(flightAt, m.start(), about, s), level = m.group().toLowerCase(java.util.Locale.ROOT);
                 if (evidence.values().stream().noneMatch(e -> e.is("level") && e.subject().equals(flight) && level.equals(e.text()))) {
                     throw new Problem("it gives a level that no tool result states for that flight. Cite the level");
                 }

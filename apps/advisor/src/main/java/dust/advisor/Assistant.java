@@ -3,9 +3,7 @@ package dust.advisor;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -177,7 +175,6 @@ final class Assistant {
         body.set("messages", messages);
         body.set("tools", tools());
         body.put("max_tokens", ANSWER_TOKENS).put("temperature", 0);
-        Map<String, Evidence> evidence = new LinkedHashMap<>();
         boolean corrected = false;
         while (true) {
             if (body.toString().length() > LONGEST_REQUEST) {
@@ -191,7 +188,7 @@ final class Assistant {
                 if (said.strip().equals(OUTSIDE)) {
                     return done(Kind.OUTSIDE, model, reply, null, answer, budget);
                 }
-                AnswerCheck.Result r = check.check(said, evidence);
+                AnswerCheck.Result r = check.check(said, answer.evidence());
                 if (r.problem() == null) {
                     return done(Kind.ANSWER, model, reply, r.parts(), answer, budget);
                 }
@@ -216,7 +213,7 @@ final class Assistant {
                 asked.withArray("tool_calls").addObject().put("id", c.id()).put("type", "function").putObject("function").put("name", c.tool()).put("arguments", c.arguments());
             }
             for (ToolCall c : calls) {
-                ObjectNode content = invalid ? json.createObjectNode().put("error", c.problem() == null ? "not run, because another call was wrong" : c.problem()) : run(c, answer, evidence);
+                ObjectNode content = invalid ? json.createObjectNode().put("error", c.problem() == null ? "not run, because another call was wrong" : c.problem()) : run(c, answer);
                 messages.addObject().put("role", "tool").put("tool_call_id", c.id()).put("content", content.toString());
             }
         }
@@ -227,13 +224,12 @@ final class Assistant {
         return new Outcome(kind, model, reply.path("model").textValue(), text, answer, null, used.rounds, used.calls);
     }
 
-    /** Runs one tool, keeps its values for the check and returns what the model sees: everything but the snapshot. */
-    private ObjectNode run(ToolCall c, Answer answer, Map<String, Evidence> evidence) throws InterruptedException {
+    /** Runs one tool and returns what the model sees: everything but the snapshot. */
+    private ObjectNode run(ToolCall c, Answer answer) throws InterruptedException {
         if (Thread.interrupted()) {
             throw new InterruptedException();
         }
         JsonNode result = answer.call(c.tool(), c.parsed());
-        Evidence.of(c.tool(), result, answer.snapshot()).forEach(e -> evidence.put(e.id(), e));
         ObjectNode out = json.createObjectNode();
         if (result.path("status").asText().equals("error")) {
             return out.put("error", result.path("error").path("message").asText());

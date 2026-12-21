@@ -21,6 +21,7 @@
         <targetPath>data</targetPath>
         <includes>
           <include>tools.json</include>
+          <include>advisor.schema.json</include>
         </includes>
       </resource>
     </resources>

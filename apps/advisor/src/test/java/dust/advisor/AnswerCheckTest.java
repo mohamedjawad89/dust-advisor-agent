@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,6 +20,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /** The check of an answer, with the example tool results of the contract at 11:00. */
@@ -44,16 +46,12 @@ class AnswerCheckTest {
     }
 
     private static void add(String prefix, String file) {
-        JsonNode call = read("tools/" + file + ".json"), s = call.at("/request/snapshot");
-        for (Evidence e : Evidence.of(call.at("/request/tool").asText(), call.get("result"), snapshot(s))) {
+        JsonNode call = read("tools/" + file + ".json");
+        for (Evidence e : Evidence.of(call.get("request"), call.get("result"))) {
             String id = "e" + (VALUES.size() + 1);
             VALUES.put(id, new Evidence(id, e.subjectType(), e.subject(), e.airport(), e.field(), e.unit(), e.value(), e.validTime(), e.text()));
             IDS.putIfAbsent((prefix.equals("all") ? e.subject() + ".all" : prefix) + "." + e.field(), id);
         }
-    }
-
-    private static Snapshot snapshot(JsonNode s) {
-        return JSON.convertValue(s, Snapshot.class);
     }
 
     private static JsonNode read(String file) {
@@ -105,9 +103,10 @@ class AnswerCheckTest {
             "SND 214 could leave later, at {{214.new_departure}}.",
             "SND 214 arrives in Riyadh below the sample minimum. Its visibility there is {{214.arrival_visibility}}.",
             "Is Riyadh below the sample minimum at {{RUH.visibility}}? {{RUH.below_sample_minimum}}.",
+            "SND 214 is red. The manual says: {{manual.section_text}} Red means look at the options.", "SND 214 is red and SND 118 is amber, with {{118.score}}.", "SND 214 {{214.score}}, SND 118 {{118.score}}.",
             "The manual says: {{manual.section_text}} Red means look at the options.",
             "SND\u00a0214\u2019s score is {{214.score}}.",
-            "Jeddah has {{JED.all.lowest_visibility}} and Riyadh has {{RUH.all.lowest_visibility}}." })
+            "Jeddah has {{JED.all.lowest_visibility}} and Riyadh has {{RUH.all.lowest_visibility}}.", "Jeddah (JED) has {{JED.all.lowest_visibility}} and Riyadh (RUH) has {{RUH.all.lowest_visibility}}." })
     void passes(String text) {
         shown(text);
     }
@@ -140,6 +139,11 @@ class AnswerCheckTest {
             // levels
             "SND 214 is green with {{214.score}}.", "SND 214 is {{214.level}}. It was amber.", "SND 305 is red with {{305.arrival_visibility}}.",
             // verdicts
+            // a citation of the manual opens no way around
+            "SND 214 is green with {{214.score}} and the manual says {{manual.section_text}}.", "SND 214 is red. It is green, and the manual says {{manual.section_text}}.", "SND 214 is green means {{214.score}} and {{manual.section_text}}.",
+            "SND 214 has {{214.score}}. Green means a look at the options.", "The flight is green. The manual says {{manual.section_text}}.", "Red means look at the options for SND 118: {{118.score}}.",
+            // one value or level for two flights or airports
+            "SND 118 and SND 214 are red with {{214.score}}.", "SND 118 and SND 214 are red. The manual says {{manual.section_text}}", "SND 118, SND 214 have {{214.score}}.", "Jeddah (JED) and Riyadh have {{RUH.visibility}}.", "Jeddah and Riyadh (RUH) have {{RUH.visibility}}.", "SND 118 as well as SND 214 is red. SND 214 has {{214.score}}.",
             "SND 214 is safe with {{214.score}}.", "SND 214 is cleared for {{214.departure}}.", "SND 214 is s_afe_ at {{214.score}}. It is safe.", "SND 214 can go without risk at {{214.departure}}." })
     void refuses(String text) {
         AnswerCheck.Result r = check(text);
@@ -159,27 +163,68 @@ class AnswerCheckTest {
         assertNotNull(check("SND 214 is {{214.level}}. " + "Dust. ".repeat(1000)).problem());
     }
 
+    /** Changes one thing in a copy of a good call. */
+    private static void refused(String file, String why, Consumer<ObjectNode> change) {
+        JsonNode call = read("tools/" + file + ".json");
+        assertNotNull(Evidence.of(call.get("request"), call.get("result")));
+        ObjectNode other = call.deepCopy();
+        change.accept(other);
+        assertThrows(Refused.class, () -> Evidence.of(other.get("request"), other.get("result")), file + ": " + why);
+    }
+
     @Test
     void aToolResultInAnotherFormIsRefused() {
-        JsonNode call = read("tools/risk-snd214.json");
-        Snapshot s = snapshot(call.at("/request/snapshot"));
-        assertEquals("0.98", Evidence.of("flight_risk_score", call.get("result"), s).get(2).text());
-        Snapshot later = new Snapshot(s.scenarioId(), s.scenarioVersion(), s.replayTime(), "2026-04-15T12:00:00+03:00", s.ruleVersion(), s.sessionEpoch(), s.requestId());
-        assertThrows(Refused.class, () -> Evidence.of("flight_risk_score", call.get("result"), later), "values of an older forecast");
-        assertThrows(Refused.class, () -> Evidence.of("connection_check", call.get("result"), s), "fields of another tool");
-        for (String change : List.of("unit=kt", "value=text", "field=other", "value=", "subject=", "source=")) {
-            ObjectNode result = call.get("result").deepCopy();
-            ObjectNode score = (ObjectNode) result.path("evidence").get(2);
-            String name = change.split("=")[0];
-            if (change.endsWith("=")) {
-                score.remove(name);
-            } else {
-                score.put(name, change.split("=")[1]);
+        JsonNode good = read("tools/risk-snd214.json");
+        assertEquals("0.98", Evidence.of(good.get("request"), good.get("result")).get(2).text());
+        for (String file : List.of("risk-snd214", "visibility-forecast", "options-snd214", "manual", "dust-forecast", "connections-snd214")) {
+            refused(file, "another snapshot", c -> ((ObjectNode) c.at("/result/snapshot")).put("request_id", "other"));
+            refused(file, "another tool", c -> ((ObjectNode) c.get("result")).put("tool", "other"));
+            refused(file, "more than agreed", c -> ((ObjectNode) c.get("result")).put("more", 1));
+            refused(file, "no status", c -> ((ObjectNode) c.get("result")).remove("status"));
+            refused(file, "a value twice", c -> ((ArrayNode) c.at("/result/evidence")).add(((ObjectNode) c.at("/result/evidence/0").deepCopy()).put("evidence_id", "e" + (c.at("/request/first_evidence_id").intValue() + c.at("/result/evidence").size()))));
+            int n = read("tools/" + file + ".json").at("/result/evidence").size();
+            for (int i = 0; i < n; i++) {
+                String at = "/result/evidence/" + i;
+                for (String name : List.of("evidence_id", "subject", "field", "value", "unit", "valid_time", "source")) {
+                    refused(file, at + " without " + name, c -> ((ObjectNode) c.at(at)).remove(name));
+                }
+                for (String name : List.of("type", "issue", "rule_version", "section")) {
+                    if (read("tools/" + file + ".json").at(at + "/source").has(name)) {   // what a source has is what the contract asks of it
+                        refused(file, at + " without the source " + name, c -> ((ObjectNode) c.at(at + "/source")).remove(name));
+                    }
+                }
+                refused(file, at + " from another kind of source", c -> ((ObjectNode) c.at(at + "/source")).put("type", c.at(at + "/source/type").asText().equals("observed") ? "schedule" : "observed"));
+                refused(file, at + " of an older forecast", c -> ((ObjectNode) c.at(at + "/source")).put("issue", "2026-04-15T06:00:00+03:00"));
+                refused(file, at + " of another rule", c -> ((ObjectNode) c.at(at + "/source")).put("rule_version", "1.1"));
+                refused(file, at + " with another unit", c -> ((ObjectNode) c.at(at)).put("unit", c.at(at + "/unit").asText().equals("kt") ? "km" : "kt"));
+                refused(file, at + " with another id", c -> ((ObjectNode) c.at(at)).put("evidence_id", "e99"));
+                refused(file, at + " with a wrong place", c -> {
+                    ObjectNode e = (ObjectNode) c.at(at);
+                    if (e.remove("airport") == null) {
+                        e.put("airport", "RUH");
+                    }
+                });
+                if (!file.equals("manual")) {
+                    refused(file, at + " about something else", c -> ((ObjectNode) c.at(at + "/subject")).put("id", "XXX"));
+                }
             }
-            assertThrows(Refused.class, () -> Evidence.of("flight_risk_score", result, s), change);
         }
-        ObjectNode other = call.get("result").deepCopy();
-        ((ObjectNode) other.path("evidence").get(2).path("source")).put("rule_version", "1.1");
-        assertThrows(Refused.class, () -> Evidence.of("flight_risk_score", other, s));
+        refused("risk-snd214", "a score above one", c -> ((ObjectNode) c.at("/result/evidence/2")).put("value", 1.5));
+        refused("risk-snd214", "text for a score", c -> ((ObjectNode) c.at("/result/evidence/2")).put("value", "0.98"));
+        refused("risk-snd214", "missing without a reason", c -> ((ObjectNode) c.at("/result/evidence/2")).putNull("value"));
+        refused("options-snd214", "an option that is not one", c -> ((ObjectNode) c.at("/result/options/0")).put("option", "other"));
+    }
+
+    /** The Java check and contracts/check.py have to agree on the form of every example. */
+    @Test
+    void everyExampleHasTheForm() throws IOException {
+        try (var files = Files.list(CONTRACTS.resolve("tools"))) {
+            List<Path> all = files.toList();
+            assertTrue(all.size() > 10);
+            for (Path p : all) {
+                JsonNode call = read("tools/" + p.getFileName());
+                assertTrue(Contract.fits("toolRequest", call.get("request")) && Contract.fits("toolResult", call.get("result")), p.toString());
+            }
+        }
     }
 }

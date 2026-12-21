@@ -1,5 +1,8 @@
 package dust.advisor;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -7,7 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
  * The tool calls of one answer. They all use the snapshot frozen at the start and run one after another, so evidence
- * ids count up and never repeat. Used by one thread. A result of any other snapshot is refused.
+ * ids count up and never repeat. Used by one thread. A result that breaks the contract or is of any other snapshot is refused.
  */
 final class Answer {
     private final ObjectMapper json;
@@ -16,6 +19,7 @@ final class Answer {
     private final Snapshot snapshot;
     private final JsonNode sent;
     private final ArrayNode calls;
+    private final Map<String, Evidence> evidence = new LinkedHashMap<>();
     private int next = 1;
 
     Answer(ObjectMapper json, ReplaySession session, ToolServer tools, Snapshot snapshot) {
@@ -31,6 +35,11 @@ final class Answer {
         return snapshot;
     }
 
+    /** The values of all calls so far, by id. */
+    Map<String, Evidence> evidence() {
+        return evidence;
+    }
+
     /** Runs one tool and returns its result, still with the snapshot in it: take that out before a model sees it. */
     JsonNode call(String tool, JsonNode arguments) {
         ObjectNode request = json.createObjectNode();
@@ -38,13 +47,8 @@ final class Answer {
         request.put("tool", tool).put("first_evidence_id", next);
         request.set("arguments", arguments);
         JsonNode result = tools.call(request);
-        if (!sent.equals(result.path("snapshot")) || !tool.equals(result.path("tool").textValue()) || !result.path("evidence").isArray()) {
-            throw new Refused(502, "wrong_result", "The tool server answered for something else.");
-        }
-        for (JsonNode e : result.path("evidence")) {
-            if (!("e" + next).equals(e.path("evidence_id").textValue())) {
-                throw new Refused(502, "wrong_result", "The tool server numbered its evidence wrongly.");
-            }
+        for (Evidence e : Evidence.of(request, result)) {
+            evidence.put(e.id(), e);
             next++;
         }
         calls.addObject().<ObjectNode>set("request", request).set("result", result);

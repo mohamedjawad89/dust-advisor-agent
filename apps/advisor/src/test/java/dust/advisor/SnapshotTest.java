@@ -45,13 +45,35 @@ class SnapshotTest {
                 ObjectNode r = JSON.createObjectNode();
                 r.set("snapshot", q.get("snapshot").deepCopy());
                 r.set("tool", q.get("tool"));
-                r.put("status", "ok").putArray("evidence").addObject().put("evidence_id", "e" + q.get("first_evidence_id").intValue());
+                r.put("status", "ok").putArray("evidence").add(value(q));
                 change.accept(r);
                 return r;
             }
         };
     }
 
+    /** The first field of the tool, about the flight or airport asked for. */
+    private static ObjectNode value(JsonNode q) {
+        for (JsonNode t : Evidence.TOOLS) {
+            if (t.get("name").equals(q.get("tool"))) {
+                JsonNode f = t.at("/fields/0"), a = q.get("arguments");
+                ObjectNode e = JSON.createObjectNode().put("evidence_id", "e" + q.get("first_evidence_id").intValue()).put("field", f.get("field").asText()).put("unit", f.get("unit").asText());
+                e.putNull("value").putNull("valid_time").put("missing_reason", "missing_input");
+                e.putObject("subject").put("type", f.get("subject").asText()).put("id", a.has("flight") ? a.get("flight").asText() : a.has("airport") ? a.get("airport").asText() : a.at("/airports/0").asText());
+                ObjectNode source = e.putObject("source").put("type", f.get("source").asText());
+                if (List.of("forecast", "rule").contains(f.get("source").asText())) {
+                    source.set("issue", q.at("/snapshot/forecast_issue"));
+                }
+                if (f.get("source").asText().equals("rule")) {
+                    source.set("rule_version", q.at("/snapshot/rule_version"));
+                }
+                return f.has("airport") ? e.put("airport", "RUH") : e;
+            }
+        }
+        throw new AssertionError(q);
+    }
+
+    private static final ObjectNode FLIGHT = JSON.createObjectNode().put("flight", "SND 214");
     private static final ToolServer GOOD = tools(r -> {
     });
 
@@ -100,9 +122,9 @@ class SnapshotTest {
         ReplaySession s = a.session();
         s.moveTo(s.state().epoch(), "11:00");
         Answer answer = new Answer(JSON, s, GOOD, s.freeze());
-        answer.call("flight_risk_score", JSON.createObjectNode());
+        answer.call("flight_risk_score", FLIGHT);
         s.moveTo(s.state().epoch(), "12:00");
-        answer.call("flight_options", JSON.createObjectNode());
+        answer.call("flight_options", FLIGHT);
         ArrayNode calls = answer.finish();
         assertEquals(Set.of("2026-04-15T11:00:00+03:00 2026-04-15T09:00:00+03:00"), moments(calls));
         assertEquals("As of 11:00, forecast issued 09:00, rule v1.0", answer.snapshot().asOf());
@@ -113,7 +135,7 @@ class SnapshotTest {
     void anAnswerThatWasRunningAtAResetIsDropped() {
         ReplaySession s = advisor(GOOD).session();
         Answer answer = new Answer(JSON, s, GOOD, s.freeze());
-        answer.call("flight_risk_score", JSON.createObjectNode());
+        answer.call("flight_risk_score", FLIGHT);
         s.reset(s.state().epoch());
         assertEquals("stale_session", assertThrows(Refused.class, answer::finish).code);
     }
@@ -134,7 +156,7 @@ class SnapshotTest {
             ToolServer t = tools(wrong.get(i));
             ReplaySession s = advisor(GOOD).session();
             Answer answer = new Answer(JSON, s, t, s.freeze());
-            assertEquals("wrong_result", assertThrows(Refused.class, () -> answer.call("flight_risk_score", JSON.createObjectNode()), "case " + i).code);
+            assertEquals("wrong_result", assertThrows(Refused.class, () -> answer.call("flight_risk_score", FLIGHT), "case " + i).code);
         }
     }
 

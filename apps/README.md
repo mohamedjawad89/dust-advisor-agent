@@ -64,8 +64,10 @@ Both listen on this machine only. The advisor has no sign-in yet, so do not open
 
 - holds a digit, a number word, a unit or a sign of arithmetic of its own. Flight names of the schedule and list marks may stay
 - cites nothing, something unknown or a missing value
-- uses a value about another flight or airport than the sentence is about. A sentence that names none is about the only one named before. With several flights in one sentence, a value belongs to the last one named before it
+- uses a value about another flight or airport than the sentence is about. A sentence that names none is about the only one named before. With several flights in one sentence, a value belongs to the last one named before it. One value or level for two flights at once is refused
 - says "below" or "not below the sample minimum" where no tool result says so for that value, or compares in any other way
 - gives a level that the flight does not have, or calls a flight safe or cleared.
+
+Before that, every tool result is checked against `contracts/advisor.schema.json`: its form, its snapshot, and for each value the source with its forecast time and rule version. A result that fails is refused with HTTP 502, for the screen as well.
 
 It is stricter than needed, so good sentences are refused too. And it works on words, not on meaning: a wrong explanation with the right values passes, and so does a comparison in words it does not know. It reads plain English only.
