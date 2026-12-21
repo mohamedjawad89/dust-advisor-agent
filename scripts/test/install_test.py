@@ -1,5 +1,5 @@
 """Offline tests of install.sh, the bootstrap chart and the step scripts."""
-import base64, datetime, hashlib, http.server, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, unittest
+import base64, datetime, hashlib, http.server, importlib.util, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 import yaml
@@ -868,6 +868,64 @@ class Status(unittest.TestCase):
     def test_no_model(self):
         self.assertIn("not yet  no model is set", self.run_it(["get configmap dust-models", 0, "there "]))
         self.assertEqual("", self.key)
+
+
+class Public(unittest.TestCase):
+    """scripts/test/public-test.py on a repository made here. The findings are put together here, so that this file has none."""
+    FOUND = {"private key": "-----BEGIN RSA " + "PRIVATE KEY-----", "key of a model service": "sk-" + "or-v1-0a1b2c3d4e5f", "token of a Git host": "ghp_" + "a1" * 18, "key of a cloud": "AKIA" + "ABCDEFGH12345678",
+             "token of a chat service": "xoxb-" + "1234567890-ab", "token of OpenShift": "sha256~" + "Ab1" * 14, "signed token": "eyJ" + "hbGciOiJSUzI1NiJ9." + "eyJ" + "zdWIiOiIxMjM0In0", "sign-in in an address": "https://me:" + "pw1@host.invalid/x",
+             "password": "password: " + "hunter2hunter2", "local path": "/Users/" + "somebody/work", "private address": "10." + "20.30.40", "e-mail address": "me@" + "company.com", "address of a cluster": "https://console.apps." + "real-cluster.net"}
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        spec = importlib.util.spec_from_file_location("public_test", os.path.join(ROOT, "scripts/test/public-test.py"))
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+        self.git("init", "-q", "-b", "main")
+        self.put("a.txt", "fine: sk-test-0123456789ab, noreply@anthropic.com, me@example.com, https://x.apps.example.com, 11.20.30.40\n")
+
+    def git(self, *a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", self.dir, *a], check=True, stdout=subprocess.PIPE)
+
+    def put(self, name, text, message="more"):
+        with open(self.dir + "/" + name, "w") as f:
+            f.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+
+    def test_every_kind_is_found_and_never_shown(self):
+        self.assertEqual(([], []), self.m.scan(self.dir)[:2])
+        self.assertEqual(set(self.m.KINDS), set(self.FOUND))
+        for kind, text in self.FOUND.items():
+            with open(self.dir + "/new.txt", "w") as f:   # not committed yet
+                f.write("one\nx = " + text + "\n")
+            findings, _, _ = self.m.scan(self.dir)
+            self.assertIn("new.txt: %s, line 2" % kind, findings)
+            self.assertNotIn(text, "".join(findings))
+
+    def test_what_was_deleted_or_is_on_another_branch_is_found(self):
+        key = self.FOUND["key of a model service"]
+        self.put("gone.txt", "gone " + key)
+        os.remove(self.dir + "/gone.txt")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "message with " + key)
+        self.git("checkout", "-q", "-b", "side")
+        self.put("side.txt", key)
+        self.git("tag", "-am", "tag with " + key, "v1")
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-D", "side")   # the tag still holds it
+        findings = "\n".join(self.m.scan(self.dir)[0])
+        for where in ("gone.txt in history", "side.txt in history", "message of commit", "message of tag"):
+            self.assertIn(where, findings)
+
+    def test_private_words_and_files_to_look_at(self):
+        self.put("Secretproject.log", "about SecretProject")
+        self.put("copy.log", "about SecretProject")
+        findings, big, _ = self.m.scan(self.dir, ["secretproject"])
+        self.assertEqual(4, len(findings), findings)   # two files, one content in history, one path
+        self.assertTrue(all("private word 1" in f and "about" not in f for f in findings))
+        self.assertEqual(1, len(big))
 
 
 class Showroom(unittest.TestCase):

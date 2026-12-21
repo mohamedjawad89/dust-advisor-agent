@@ -8,6 +8,7 @@ Copied code
     scripts/install-step.sh
     scripts/rhoai-enable.sh
     scripts/kuadrant-ready.sh
+    scripts/test/script-references-test.sh
     gitops/platform/model-registry/instance.yaml
     gitops/platform/showroom/showroom.yaml
     showroom/ (site.yml, ui-config.yml and nginx.conf)
