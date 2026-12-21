@@ -134,6 +134,21 @@ const tests = {
     assert.deepStrictEqual(seen.views.map(x => x.clock), ['11:00', '11:00', '11:00'], 'the old look is not shown');
   },
 
+  async 'the trial rule is a fixed view at the time of the replay, and back to the replay drops it'() {
+    const {v, net, seen} = viewer();
+    const poll = v.session(); net.take('/api/session').answer(200, session('11:00')); await settle();
+    net.take('/api/view').answer(200, view('11:00')); await poll;
+    const trial = v.compare('1.1');
+    net.take('/api/view?at=11%3A00&rule=1.1').answer(200, Object.assign(view('11:00'), {fixed: true})); await trial;
+    assert.deepStrictEqual(seen.views.map(x => x.fixed), [false, true]);
+    const at = v.look(12);
+    net.take('/api/view?at=09%3A00&rule=1.1').answer(200, Object.assign(view('09:00'), {fixed: true})); await at;
+    const back = v.back();
+    assert.strictEqual(v.state().rule, null);
+    net.take('/api/view').answer(200, view('11:00')); await back;
+    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['09:00', true], ['11:00', false]]);
+  },
+
   async 'a reset drops what was asked before it'() {
     const {v, net, seen} = viewer();
     let poll = v.session(); net.take('/api/session').answer(200, session('09:00')); await settle();
@@ -224,6 +239,9 @@ const tests = {
   }
 };
 
+// a test that never ends leaves nothing for node to wait on, and node would stop with 0
+process.on('exit', code => { if (!finished && !code) { console.log('FAIL a test never finished'); process.exitCode = 1; } });
+let finished = false;
 (async () => {
   let failed = 0;
   for (const [name, test] of Object.entries(tests)) {
@@ -231,4 +249,5 @@ const tests = {
   }
   console.log(failed ? failed + ' of ' + Object.keys(tests).length + ' failed' : 'OK: ' + Object.keys(tests).length + ' tests');
   process.exitCode = failed ? 1 : 0;
+  finished = true;
 })();

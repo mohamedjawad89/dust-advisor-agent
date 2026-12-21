@@ -5,7 +5,8 @@
 (function () {
   const SET = ['Why is SND 214 red?', 'Should I delay or divert SND 214?', 'Which airports go under minimum in the next 4 hours?'];
   const LEVEL = {red: ['High', 3], amber: ['Medium', 2], green: ['Low', 1]};
-  const MISSING = {landed: 'Landed', not_scored: 'Not scored', arrival_beyond_forecast: 'After the forecast'};
+  const MISSING = {landed: 'Landed', not_scored: 'Not scored', arrival_beyond_forecast: 'Not scored yet'};
+  const WHY = {not_scored: 'an input is missing', arrival_beyond_forecast: 'it lands after the end of the newest forecast'};
   const DRIVERS = [['contribution_visibility', 'Visibility'], ['contribution_gust', 'Gusts'], ['contribution_route_dust', 'Dust on the route']];
   const REFUSED = {
     one_at_a_time: 'One question at a time, please: the last one is still running.',
@@ -123,9 +124,11 @@
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
   };
   function viewer(io) {
-    const st = {session: null, preview: null, shown: null, asking: null, ticket: 0, previous: null};
-    const want = () => st.session && (st.preview === null ? 'live ' + st.session.snapshot.session_epoch + ' ' + st.session.snapshot.replay_time
-      : 'at ' + st.session.snapshot.session_epoch + ' ' + st.preview);
+    const st = {session: null, preview: null, rule: null, shown: null, asking: null, ticket: 0, previous: null};
+    // a look at another rule is a fixed view too: at the chosen time, or at the time of the replay
+    const moment = () => st.preview !== null ? atStep(st.preview) : st.rule ? hhmm(st.session.snapshot.replay_time) : null;
+    const want = () => st.session && (moment() === null ? 'live ' + st.session.snapshot.session_epoch + ' ' + st.session.snapshot.replay_time
+      : 'at ' + st.session.snapshot.session_epoch + ' ' + moment() + ' ' + (st.rule || ''));
     const forget = () => { st.ticket++; st.asking = null; };
 
     async function session() {
@@ -147,9 +150,9 @@
       const key = want();
       if (!key || key === st.asking) return;
       if (key === st.shown) { if (st.asking) forget(); return; }   // back to what is shown: what is still out is no longer wanted
-      const ticket = ++st.ticket, at = st.preview === null ? null : atStep(st.preview), epoch = st.session.snapshot.session_epoch;
+      const ticket = ++st.ticket, at = moment(), rule = st.rule, epoch = st.session.snapshot.session_epoch;
       st.asking = key;
-      const r = await io.call('/api/view' + (at ? '?at=' + encodeURIComponent(at) : ''));
+      const r = await io.call('/api/view' + (at ? '?at=' + encodeURIComponent(at) + (rule ? '&rule=' + encodeURIComponent(rule) : '') : ''));
       if (ticket !== st.ticket) return;            // another choice, or a reset, came after this question
       st.asking = null;
       if (r.status !== 200) {
@@ -168,13 +171,15 @@
     return {
       session, view,
       look(step) { st.preview = step; return view(); },       // a step, or null for the live replay
+      compare(rule) { st.rule = rule; return view(); },       // a rule version, or null for the active one
+      back() { st.preview = null; st.rule = null; return view(); },
       async reset() {
         forget();
         const r = await io.call('/api/reset', {session_epoch: st.session.snapshot.session_epoch});
         if (r.status === 200) { st.preview = null; await session(); }
         return r;
       },
-      state: () => ({session: st.session, preview: st.preview, shown: st.shown})
+      state: () => ({session: st.session, preview: st.preview, rule: st.rule, shown: st.shown})
     };
   }
 
@@ -266,7 +271,7 @@
 
   function riskLabel(f) {
     if (LEVEL[f.level]) return '<span class="risk r' + LEVEL[f.level][1] + '">' + LEVEL[f.level][0] + (typeof f.score === 'number' ? ' ' + f.score.toFixed(2) : '') + '</span>';
-    return '<span class="risk r0">' + esc(MISSING[f.missing] || 'No score') + '</span>';
+    return '<span class="risk r0" title="' + esc(WHY[f.missing] || '') + '">' + esc(MISSING[f.missing] || 'No score') + '</span>';
   }
 
   function draw() {
@@ -276,7 +281,9 @@
     $('ptime').textContent = 'Replay ' + m.clock;
     $('atime').textContent = 'Replay ' + m.clock;
     $('asof').textContent = $('asof2').textContent = m.asOf + (m.fixed ? ' (a look at another time; the replay goes on)' : '');
-    $('prule').textContent = 'Sample scenario · Risk rule v' + m.rule;
+    const rule = views.state().rule;
+    $('prule').textContent = 'Sample scenario · Risk rule v' + m.rule + (rule ? ', a stricter trial rule for comparison' : '');
+    $('lrule').checked = !!rule;
     $('plive').classList.toggle('hide', m.fixed);
     $('live').classList.toggle('hide', !m.fixed);
     const now = views.state();
@@ -290,7 +297,7 @@
       '</td><td>' + esc(f.status) + '</td><td>' + riskLabel(f) + '</td></tr>').join('');
     const f = m.flights.find(x => x.flight === selF) || m.flights[0];
     const name = code => (m.airports.find(a => a.code === code) || {name: code}).name;
-    let why = '';
+    let why = WHY[f.missing] && f.status !== 'Landed' ? 'because ' + WHY[f.missing] : '';
     if (f.worstEnd) why = (f.worstEnd === 'arrival' ? 'At ' + name(f.to) + ' on arrival' : 'At ' + name(f.from) + ' on departure') + ': visibility ' + km(f.worstVisibility) +
       ', gusts ' + (typeof f.worstGust === 'number' ? 'to ' + f.worstGust + ' knots' : 'not known');
     $('fdet').innerHTML = '<b>' + esc(f.flight) + '</b> ' + esc(name(f.from)) + ' to ' + esc(name(f.to)) + ', departs ' + esc(f.departure) + ', lands ' + esc(f.arrival) + '<br>' + riskLabel(f) + ' ' + esc(why) +
@@ -349,7 +356,8 @@
     const s = +e.target.value;
     views.look(s);
   });
-  $('live').addEventListener('click', () => { views.look(null); });
+  $('live').addEventListener('click', () => { views.back(); });
+  $('lrule').addEventListener('change', e => { views.compare(e.target.checked ? '1.1' : null); });
   for (const id of ['ldust', 'lroute', 'lpeak']) $(id).addEventListener('change', draw);
   $('flist').addEventListener('click', e => { const r = e.target.closest('tr'); if (r) pick({flight: r.dataset.f}); });
   $('aps').addEventListener('click', e => { const b = e.target.closest('button'); if (b) pick({airport: b.dataset.a}); });
