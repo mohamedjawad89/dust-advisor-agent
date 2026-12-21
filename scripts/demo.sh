@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # demo.sh : deploys the tool server and the advisor service, each by the digest of the image that was built from the one
 # commit of this install, and asks the advisor for an answer. Without such an image nothing is changed: what runs stays.
-# There is no way in from outside yet. That comes with the sign-in. Needs REPO_URL and REPO_COMMIT. Safe to repeat.
+# The way in is a Route to the sign-in proxy, and only the two groups get further. Needs REPO_URL and REPO_COMMIT. Safe to
+# repeat.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/owner.sh
@@ -20,8 +21,10 @@ own_only <<<"$objects"
 oc apply -f - <<<"$files"
 bad=""
 for app in tools advisor; do
-  oc rollout status "deployment/$app" -n dust-app --timeout="${DEMO_WAIT_S:-300}s" || { bad="$bad $app"; echo "To see why: oc describe pods -n dust-app -l app=$app; oc logs deployment/$app -n dust-app"; }
+  oc rollout status "deployment/$app" -n dust-app --timeout="${DEMO_WAIT_S:-300}s" || { bad="$bad $app"; echo "To see why: oc describe pods -n dust-app -l app=$app; oc logs deployment/$app -n dust-app -c $app"; }
 done
 [ -z "$bad" ] || fail "not up:$bad"
-answers || fail "the advisor service is up, but gets no data from the tool server, or cannot be asked. See: oc logs deployment/advisor -n dust-app"
+answers || fail "the advisor service is up, but gets no data from the tool server, or cannot be asked. See: oc logs deployment/advisor -n dust-app -c advisor"
 echo "the two services are up, and the advisor gets data from the tool server"
+host="$(oc get route advisor -n dust-app -o jsonpath='{.spec.host}')" && [ -n "$host" ] || fail "the services are up, but the address cannot be read"
+echo "the advisor, behind the sign-in: https://$host"

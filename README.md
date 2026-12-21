@@ -12,8 +12,8 @@ What exists so far:
 | `contracts/` | The snapshot, tool and evidence contract, with examples and a calculator |
 | `scenario/` | The sample manual. The sample day itself is in `contracts/fixtures/` |
 | `apps/tools/` | The tool server: seven read-only tools that apply the rule |
-| `apps/advisor/` | The advisor service. So far: the replay clock, the frozen snapshot and the view of one moment |
-| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, the dashboard, model registry and MLflow parts of OpenShift AI, the images of the two services, the services themselves (not reachable from outside until they have a sign-in), the two groups of people, a guide behind an OpenShift sign-in, and OpenShift AI's model gateway with what that needs (Connectivity Link, a database, monitoring of user workloads). It puts up to two models behind that gateway and makes the gateway key, which works for 30 days. **Not run on a cluster yet** |
+| `apps/advisor/` | The advisor service: the replay clock, the view of one moment, the assistant with the check of its answers, its limits, and who may do what. Its page is not built yet |
+| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, the dashboard, model registry and MLflow parts of OpenShift AI, the images of the two services, the services themselves behind an OpenShift sign-in, the two groups of people, a guide behind an OpenShift sign-in, and OpenShift AI's model gateway with what that needs (Connectivity Link, a database, monitoring of user workloads). It puts up to two models behind that gateway and makes the gateway key, which works for 30 days. **Not run on a cluster yet** |
 | `showroom/` | The guide. So far only its first page |
 | `scripts/test/` | Offline tests |
 | `scripts/test/model-kit/` | A fake model provider with seventeen cases, for work without an account |
@@ -27,6 +27,6 @@ Rights on the cluster: the installer's own account is cluster admin while its st
 
 Before every demo: `scripts/status.sh` says what works, what does not and what to do. `scripts/status.sh --call` also calls every model once, which costs a few tokens.
 
-New gateway key, for example before a demo: `./install.sh --step model-key`. It makes a key, tests it with one short call, switches to it, and only then revokes the old one. The next run finishes one that was cut short. As long as the backend cannot prove a call with the new key, the old one is not revoked and the step says so. Small Jobs do this with rights on the three Secrets of the key; none of them is cluster admin.
+New gateway key, for example before a demo: `./install.sh --step model-key`. It makes a key, tests it with one short call, switches to it, and only then revokes the old one. The next run finishes one that was cut short. The advisor restarts and must call a model with the new key itself. As long as it cannot, the old key is not revoked and the step says so. Small Jobs do this with rights on the three Secrets of the key; none of them is cluster admin.
 
 Licence: Apache 2.0, see `LICENSE`. `NOTICES` lists copied code.

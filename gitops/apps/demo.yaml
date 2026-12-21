@@ -1,5 +1,5 @@
-# The two services of the demo. scripts/demo.sh puts in the digests of the images. Nothing outside the cluster and no
-# other pod reaches them: the advisor service has no sign-in yet, so it has no Service and no Route.
+# The two services of the demo. scripts/demo.sh puts in the digests of the images. The way in is the sign-in proxy in the pod
+# of the advisor. The advisor itself listens to its own pod only, and the tool server to the advisor only.
 apiVersion: v1
 kind: Namespace
 metadata: {name: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # also in platform/model/accounts.yaml
@@ -11,8 +11,24 @@ automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: advisor, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # no rights, no token in the pod
-automountServiceAccountToken: false
+metadata:
+  name: advisor   # the sign-in proxy uses it as its OAuth client, and the advisor to read the two groups. No other rights
+  namespace: dust-app
+  labels: {app.kubernetes.io/managed-by: dust-install}
+  annotations:
+    serviceaccounts.openshift.io/oauth-redirectreference.advisor: '{"kind":"OAuthRedirectReference","apiVersion":"v1","reference":{"kind":"Route","name":"advisor"}}'
+automountServiceAccountToken: false   # the pod asks for it by itself
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: dust-groups-reader, labels: {app.kubernetes.io/managed-by: dust-install}}
+rules: [{apiGroups: [user.openshift.io], resources: [groups], resourceNames: [dust-viewers, dust-presenters], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: dust-groups-reader, labels: {app.kubernetes.io/managed-by: dust-install}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dust-groups-reader}
+subjects: [{kind: ServiceAccount, name: advisor, namespace: dust-app}]
 ---
 # The images are in the namespace where they are built.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -35,20 +51,43 @@ spec:
       ports: [{port: 8081}]
   egress: []
 ---
-# The advisor service: nobody gets in, and it reaches only the tool server and DNS. The way in comes with the sign-in, the
-# way to the model gateway with the assistant.
+# The advisor: only the router gets in, and only to the sign-in proxy. Out: the tool server, the model gateway, DNS, the API of
+# the cluster (6443) and its sign-in server, which the proxy calls by its outside address (443). These last two are not
+# pods, so only their ports can be named: the pod can reach any address on 443 and 6443. Kept as an exception.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: advisor, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 spec:
   podSelector: {matchLabels: {app: advisor}}
   policyTypes: [Ingress, Egress]
-  ingress: []
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}}]
+      ports: [{port: 4180}]
   egress:
     - to: [{podSelector: {matchLabels: {app: tools}}}]
       ports: [{port: 8081}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
       ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
+    - ports: [{port: 443}, {port: 6443}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: advisor, namespace: dust-app, labels: {app: advisor, app.kubernetes.io/managed-by: dust-install}}
+spec:
+  selector: {app: advisor}
+  ports: [{name: web, port: 8080, targetPort: 4180}]   # the sign-in proxy
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: advisor
+  namespace: dust-app
+  labels: {app: advisor, app.kubernetes.io/managed-by: dust-install}
+  annotations: {haproxy.router.openshift.io/timeout: 60s}   # an answer can take 30 seconds, which is also where the router stops
+spec:
+  to: {kind: Service, name: advisor}
+  port: {targetPort: web}
+  tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
 ---
 apiVersion: v1
 kind: Service
@@ -94,14 +133,31 @@ spec:
     metadata: {labels: {app: advisor}}
     spec:
       serviceAccountName: advisor
-      automountServiceAccountToken: false
+      automountServiceAccountToken: true
       enableServiceLinks: false
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: cookie   # a secret for the sign-in cookie, for this pod only
+          image: image-registry.openshift-image-registry.svc:5000/dust-build/advisor@@advisor_DIGEST@
+          command: [bash, -ec, 'head -c 24 /dev/urandom | base64 | tr -d "\n" > /cookie/secret; [ "$(wc -c < /cookie/secret)" -eq 32 ]']
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: cookie, mountPath: /cookie}]
       containers:
         - name: advisor
           image: image-registry.openshift-image-registry.svc:5000/dust-build/advisor@@advisor_DIGEST@
           env:
             - {name: DUST_TOOLS_URL, value: "http://tools.dust-app.svc.cluster.local:8081"}
+            # The models. The step secrets writes the ConfigMap, the step model-key the key. Until then the assistant is not ready.
+            - {name: ADVISOR_CA_FILE, value: /ca/service-ca.crt}
+            - {name: ADVISOR_ENDPOINT, valueFrom: {configMapKeyRef: {name: advisor-models, key: endpoint, optional: true}}}
+            - {name: ADVISOR_KEY, valueFrom: {secretKeyRef: {name: advisor-model, key: key, optional: true}}}
+            - {name: ADVISOR_MODEL, valueFrom: {configMapKeyRef: {name: advisor-models, key: model, optional: true}}}
+            - {name: ADVISOR_MODEL_LABEL, valueFrom: {configMapKeyRef: {name: advisor-models, key: label, optional: true}}}
+            - {name: ADVISOR_FALLBACK_ENDPOINT, valueFrom: {configMapKeyRef: {name: advisor-models, key: endpoint, optional: true}}}
+            - {name: ADVISOR_FALLBACK_KEY, valueFrom: {secretKeyRef: {name: advisor-model, key: key, optional: true}}}
+            - {name: ADVISOR_FALLBACK_MODEL, valueFrom: {configMapKeyRef: {name: advisor-models, key: second-model, optional: true}}}
+            - {name: ADVISOR_FALLBACK_LABEL, valueFrom: {configMapKeyRef: {name: advisor-models, key: second-label, optional: true}}}
             - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=60"}
           # It listens to its own pod only, so the probe runs inside. Any answer counts, also "not found": whether the tool
           # server works is asked apart, so that a fault there never looks like one of this service.
@@ -111,5 +167,32 @@ spec:
             timeoutSeconds: 3
           resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 512Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          volumeMounts: [{name: tmp, mountPath: /tmp}]
-      volumes: [{name: tmp, emptyDir: {}}]
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: ca, mountPath: /ca, readOnly: true}]
+        # It sends every request to the advisor, port 8080 only, and says who it is from. The advisor checks the groups: this
+        # version of the proxy has a setting for groups that does nothing.
+        - name: sign-in
+          image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.22@sha256:ecdcee3b48b1aaa83ade9ad70736b04eef5375b5d878d7af97026468de482c9c
+          args:
+            - --provider=openshift
+            - --openshift-service-account=advisor
+            - --scope=user:info
+            - --http-address=:4180
+            - --https-address=
+            - --upstream=http://127.0.0.1:8080
+            - --upstream-timeout=60s
+            - --pass-user-headers=true
+            - --pass-basic-auth=false
+            - --cookie-secret-file=/cookie/secret
+            - --cookie-secure=true
+            - --cookie-samesite=lax
+            - --cookie-expire=12h
+            - --skip-provider-button=true
+          ports: [{containerPort: 4180, name: sign-in}]
+          readinessProbe: {httpGet: {path: /oauth/healthz, port: 4180}, initialDelaySeconds: 5, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: cookie, mountPath: /cookie, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: cookie, emptyDir: {medium: Memory}}
+        - {name: ca, configMap: {name: openshift-service-ca.crt}}   # the cluster puts it in every namespace

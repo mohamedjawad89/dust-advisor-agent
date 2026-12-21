@@ -383,5 +383,27 @@ class Line(unittest.TestCase):
         self.assertTrue(5.4 < took < 7, took)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+def each(suite):
+    for t in suite:
+        yield from each(t) if isinstance(t, unittest.TestSuite) else (t,)
+
+
+if __name__ == "__main__":   # every test starts its own advisor, so three run at a time. Arguments: names of tests, or none for all
+    def one(test):
+        result = unittest.TestResult()
+        test.run(result)
+        return test, result.failures + result.errors
+    load, main = unittest.defaultTestLoader, sys.modules["__main__"]
+    tests = list(each(load.loadTestsFromNames(sys.argv[1:], main) if sys.argv[1:] else load.loadTestsFromModule(main)))
+    setUpModule()
+    try:
+        with ThreadPoolExecutor(3) as pool:
+            done = list(pool.map(one, tests))
+    finally:
+        tearDownModule()
+    for test, problems in done:
+        print("%s ... %s" % (test.id(), "FAIL" if problems else "ok"))
+        for _, text in problems:
+            print(text)
+    print("Ran %d tests: %s" % (len(done), "FAILED" if any(p for _, p in done) else "OK"))
+    sys.exit(not done or any(p for _, p in done))

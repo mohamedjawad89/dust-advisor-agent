@@ -27,6 +27,7 @@ objects="$objects
 configmap/model-key-code dust-model
 configmap/model-key-code dust-app
 configmap/dust-models dust-model
+configmap/advisor-models dust-app
 maassubscriptions.maas.opendatahub.io/dust $KEYNS
 maasauthpolicies.maas.opendatahub.io/dust $KEYNS"
 own_only <<<"$objects"
@@ -36,8 +37,9 @@ done
 
 # ---- accounts, Secrets, code of the Jobs -------------------------------------------------------------------------
 oc apply -f $F
-config() {   # $1 name, $2 namespace, $3 where the content comes from. With our label, so that the next run knows it
-  oc create configmap "$1" -n "$2" "$3" --dry-run=client -o json \
+config() {   # $1 name, $2 namespace, then where the content comes from. With our label, so that the next run knows it
+  local name="$1" ns="$2"; shift 2
+  oc create configmap "$name" -n "$ns" "$@" --dry-run=client -o json \
     | jq '.metadata.labels = {"app.kubernetes.io/managed-by": "dust-install"}' | oc apply -f -
 }
 for ns in dust-model dust-app; do config model-key-code $ns --from-file=gitops/platform/model/model-key.py; done
@@ -71,6 +73,20 @@ if [ -n "$names" ]; then
     echo "$(date +%T) waiting for the models ($i/20)"; sleep "$W"
   done
 else echo "no model is set in install.env, so the assistant will not be ready"; fi
+
+# ---- what the advisor is told: the gateway, the names there, and the names of the provider for the screen --------------
+told=()
+if [ -n "$names" ]; then
+  told=("--from-literal=endpoint=https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local/v1" "--from-literal=model=dust-main" "--from-literal=label=$MAIN_MODEL")
+  case " $names " in *" dust-second "*) told+=("--from-literal=second-model=dust-second" "--from-literal=second-label=$SECOND_MODEL");; esac
+fi
+config advisor-models dust-app ${told[@]+"${told[@]}"}
+there="$(oc get deployment advisor -n dust-app --ignore-not-found -o jsonpath='there {.metadata.labels.app\.kubernetes\.io/managed-by}')" || fail "cannot look for the advisor"
+if [ "$there" = "there dust-install" ]; then   # it reads this when it starts. The same mark again changes nothing, so it restarts only when it has to
+  mark="$(printf '%s\n' ${told[@]+"${told[@]}"} | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)"
+  oc patch deployment advisor -n dust-app --type=merge -p '{"spec":{"template":{"metadata":{"annotations":{"dust/models":"'"$mark"'"}}}}}'
+  oc rollout status deployment/advisor -n dust-app --timeout="${DEMO_WAIT_S:-300}s" || fail "the advisor does not start with these models. See: oc describe pods -n dust-app -l app=advisor"
+fi
 
 # ---- addresses that are not used any more, with their keys. Only now, when the models use the new ones ------------
 drop_old() {   # $1 kind, $2 start of the name, $3 names in use

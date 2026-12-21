@@ -817,7 +817,7 @@ class Demo(unittest.TestCase):
                 f.write(text)
             os.chmod(d + "/" + name, 0o755)
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"]], f)
+            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"], ["get route advisor -n dust-app -o jsonpath", 0, "advisor.example.test"]], f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "REPO_URL": Images.URL, "REPO_COMMIT": COMMIT, **env},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         self.calls = []
@@ -830,20 +830,25 @@ class Demo(unittest.TestCase):
         return r.stdout
 
     def test_the_two_services(self):
-        self.assertIn("the advisor gets data from the tool server", self.run_it())
+        out = self.run_it()
+        self.assertIn("the advisor gets data from the tool server", out)
+        self.assertIn("behind the sign-in: https://advisor.example.test", out)
         self.assertEqual(["apply -f -"], [c["args"] for c in self.writes])
         self.assertNotRegex(json.dumps(list(self.made.values())), "@[a-z]*_?DIGEST")
-        self.assertEqual({"Namespace", "ServiceAccount", "RoleBinding", "NetworkPolicy", "Service", "Deployment"}, {k for k, _ in self.made}, "no Route: there is no sign-in yet")
-        self.assertEqual({"tools"}, {n for k, n in self.made if k == "Service"})
+        self.assertEqual({"Namespace", "ServiceAccount", "RoleBinding", "NetworkPolicy", "Service", "Deployment", "Route", "ClusterRole", "ClusterRoleBinding"}, {k for k, _ in self.made})
+        self.assertEqual({"tools", "advisor"}, {n for k, n in self.made if k == "Service"})
         for o in self.made.values():
             self.assertEqual("dust-install", o["metadata"]["labels"]["app.kubernetes.io/managed-by"])
         for app, number in (("tools", 1), ("advisor", 2)):
             pod = self.made["Deployment", app]["spec"]["template"]["spec"]
-            c, = pod["containers"]
+            c = pod["containers"][0]
+            self.assertEqual([app] + ["sign-in"] * (app == "advisor"), [c["name"] for c in pod["containers"]])
             self.assertEqual(self.IMAGE % (app, str(number) * 64), c["image"])
-            self.assertEqual((app, False), (pod["serviceAccountName"], pod["automountServiceAccountToken"]))
-            self.assertEqual({"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}, c["securityContext"])
-            self.assertNotIn("secret", json.dumps(pod).lower())
+            self.assertEqual((app, app == "advisor"), (pod["serviceAccountName"], pod["automountServiceAccountToken"]))
+            self.assertIs(False, self.made["ServiceAccount", app]["automountServiceAccountToken"])
+            for c in pod["containers"] + pod.get("initContainers", []):
+                self.assertEqual({"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}, c["securityContext"])
+        self.assertNotIn("secret", json.dumps(self.made["Deployment", "tools"]).lower())
         self.assertEqual((1, {"type": "Recreate"}), tuple(self.made["Deployment", "advisor"]["spec"][k] for k in ("replicas", "strategy")), "one clock")
         binding, = [o for (k, _), o in self.made.items() if k == "RoleBinding"]
         self.assertEqual(("dust-build", "system:image-puller"), (binding["metadata"]["namespace"], binding["roleRef"]["name"]))
@@ -854,15 +859,77 @@ class Demo(unittest.TestCase):
         for app, policy in (("tools", tools), ("advisor", advisor)):
             self.assertEqual(({"matchLabels": {"app": app}}, ["Ingress", "Egress"]), (policy["podSelector"], policy["policyTypes"]))
             self.assertEqual({"app": app}, self.made["Deployment", app]["spec"]["template"]["metadata"]["labels"])
-        self.assertEqual(([], []), (tools["egress"], advisor["ingress"]))
+        self.assertEqual([], tools["egress"])
+        self.assertEqual([{"from": [{"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}], "ports": [{"port": 4180}]}], advisor["ingress"], "the router, and only to the sign-in proxy")
         port = self.made["Service", "tools"]["spec"]["ports"][0]["port"]
         self.assertEqual([{"from": [{"podSelector": {"matchLabels": {"app": "advisor"}}}], "ports": [{"port": port}]}], tools["ingress"])
         self.assertEqual({"to": [{"podSelector": {"matchLabels": {"app": "tools"}}}], "ports": [{"port": port}]}, advisor["egress"][0])
-        self.assertEqual(["openshift-dns"], [p["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] for e in advisor["egress"][1:] for p in e["to"]])
-        env = {e["name"]: e["value"] for e in self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(["openshift-dns"], [p["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] for e in advisor["egress"][1:-1] for p in e["to"]])
+        self.assertEqual({"ports": [{"port": 443}, {"port": 6443}]}, advisor["egress"][-1])
+        env = {e["name"]: e.get("value") for e in self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual("http://tools.dust-app.svc.cluster.local:%d" % port, env["DUST_TOOLS_URL"])
         with open(os.path.join(ROOT, "apps/tools/src/main/resources/application.properties")) as f:
             self.assertIn("quarkus.http.port=%d\n" % port, f.read())
+
+    def test_the_way_in(self):
+        """Route, Service and proxy, and what the proxy is told. Both proxies of the demo are the same image."""
+        self.run_it()
+        pod = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]
+        proxy = pod["containers"][1]
+        said = dict(a[2:].partition("=")[::2] for a in proxy["args"])
+        port, = [p["containerPort"] for p in proxy["ports"]]
+        self.assertEqual((":%d" % port, "", "http://127.0.0.1:8080", "advisor"), tuple(said[k] for k in ("http-address", "https-address", "upstream", "openshift-service-account")))
+        self.assertEqual(("true", "false", "true", "lax"), tuple(said[k] for k in ("pass-user-headers", "pass-basic-auth", "cookie-secure", "cookie-samesite")))
+        self.assertFalse([k for k in said if k.startswith(("skip-auth", "openshift-delegate", "openshift-group", "htpasswd", "bypass", "pass-access"))], "no way past the sign-in, and nothing that does nothing")
+        self.assertEqual("60s", said["upstream-timeout"])
+        with open(os.path.join(ROOT, "apps/advisor/src/main/resources/application.properties")) as f:
+            settings = f.read()
+        for line in ("quarkus.http.host=127.0.0.1", "quarkus.http.port=8080", "dust.inside-port=8082", "dust.sign-in=on", "advisor.limit.total=30s"):
+            self.assertIn("\n%s\n" % line, "\n" + settings)
+        self.assertFalse([e for e in pod["containers"][0]["env"] if e["name"].startswith(("QUARKUS_", "DUST_SIGN", "DUST_CLUSTER", "DUST_INSIDE"))], "the settings of the sign-in are not changed")
+        self.assertFalse(pod["containers"][0].get("ports"))
+        service, route = self.made["Service", "advisor"]["spec"], self.made["Route", "advisor"]
+        self.assertEqual([port], [p["targetPort"] for p in service["ports"]])
+        self.assertEqual(("advisor", "edge", "Redirect", "60s"), (route["spec"]["to"]["name"], route["spec"]["tls"]["termination"], route["spec"]["tls"]["insecureEdgeTerminationPolicy"], route["metadata"]["annotations"]["haproxy.router.openshift.io/timeout"]))
+        with open(os.path.join(ROOT, "gitops/platform/showroom/showroom.yaml")) as f:
+            self.assertIn(proxy["image"] + "\n", f.read())
+        note, = [json.loads(v) for v in self.made["ServiceAccount", "advisor"]["metadata"]["annotations"].values()]
+        self.assertEqual({"kind": "Route", "name": "advisor"}, note["reference"])
+        role, binding = self.made["ClusterRole", "dust-groups-reader"], self.made["ClusterRoleBinding", "dust-groups-reader"]
+        self.assertEqual([{"apiGroups": ["user.openshift.io"], "resources": ["groups"], "resourceNames": ["dust-viewers", "dust-presenters"], "verbs": ["get"]}], role["rules"])
+        self.assertEqual(("dust-groups-reader", [{"kind": "ServiceAccount", "name": "advisor", "namespace": "dust-app"}]), (binding["roleRef"]["name"], binding["subjects"]))
+
+    def test_the_secret_of_the_cookie(self):
+        """Its command, here with a folder of the test. The proxy takes 16, 24 or 32 bytes, also after reading them as base64."""
+        self.run_it()
+        first, = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["initContainers"]
+        seen = set()
+        for _ in range(3):
+            with tempfile.TemporaryDirectory() as d:
+                subprocess.run(["bash", "-ec", first["command"][2].replace("/cookie/", d + "/")], check=True)
+                with open(d + "/secret") as f:
+                    seen.add(f.read())
+        self.assertEqual({(32, 24)}, {(len(s), len(base64.b64decode(s, validate=True))) for s in seen})
+        self.assertEqual(3, len(seen))
+
+    def test_the_settings_of_the_models(self):
+        """The names in the pod are the ones that scripts/model-setup.sh writes and that the advisor reads."""
+        self.run_it()
+        c = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]
+        ref = {e["name"]: next(iter(e["valueFrom"].values())) for e in c["env"] if "valueFrom" in e}
+        self.assertTrue(all(r["optional"] is True for r in ref.values()), "it starts without a model")
+        maps = {n: r["key"] for n, r in ref.items() if r["name"] == "advisor-models"}
+        self.assertEqual([("ADVISOR_FALLBACK_KEY", "key"), ("ADVISOR_KEY", "key")], sorted((n, r["key"]) for n, r in ref.items() if r["name"] == "advisor-model"))
+        self.assertEqual(8, len(ref))
+        with open(os.path.join(ROOT, "scripts/model-setup.sh")) as f:
+            self.assertEqual(set(maps.values()), set(re.findall(r"--from-literal=([a-z-]+)=", f.read())) - {"names"})
+        with open(os.path.join(ROOT, "apps/advisor/src/main/java/dust/advisor/Models.java")) as f:
+            read = {n.upper().replace(".", "_").replace("-", "_") for n in re.findall(r'name = "(advisor\.[a-z.-]+)"', f.read())}
+        self.assertEqual(set(ref) | {"ADVISOR_CA_FILE"}, {n for n in read if "LIMIT" not in n})
+        path = next(e["value"] for e in c["env"] if e["name"] == "ADVISOR_CA_FILE")
+        mount = next(m for m in c["volumeMounts"] if path.startswith(m["mountPath"] + "/") and m["mountPath"] != "/")
+        volumes = {v["name"]: v for v in self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["volumes"]}
+        self.assertEqual("openshift-service-ca.crt", volumes[mount["name"]]["configMap"]["name"])
 
     def test_the_probe_of_the_advisor(self):
         """The commands that run in the pod, here against a small server on the port of the service."""
@@ -916,6 +983,7 @@ class Demo(unittest.TestCase):
         self.assertIn("not up: tools advisor", self.run_it(["rollout status", 1, "timed out"], code=1))
         for code, said in ((0, "HTTP/1.0 503 X"), (0, "closed"), (1, "")):
             self.assertIn("gets no data from the tool server, or cannot be asked", self.run_it(["exec deployment/advisor ", code, said], code=1))
+        self.assertIn("the address cannot be read", self.run_it(["get route advisor -n dust-app -o jsonpath", 0, ""], code=1))
 
     def test_the_groups(self):
         out = self.run_it(script="groups.sh", DUST_VIEWERS="jane@example.com, omar ,omar", DUST_PRESENTERS="")
@@ -958,7 +1026,7 @@ class Status(unittest.TestCase):
         os.chmod(d + "/scripts/model-key.sh", 0o755)
         gateway = Gateway()
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + [["get application ", 0, "there Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get route advisor ", 0, ""], ["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"],
+            json.dump(list(state) + [["get application ", 0, "there Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get route advisor ", 0, "route/advisor"], ["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"],
                                      ["get services", 0, gateway.services()], ["get routes", 0, gateway.routes("other")], ["get pods .*gateway-name", 0, self.POD + "\n"],
                                      ["exec -n", 0, "wasmcustom.kuadrant.configs: 1"], ["get configmap dust-models", 0, "there dust-main dust-second"],
                                      ["get maas(authpolicies|subscriptions)", 0, "there %s||%s" % (self.CLIENT, self.REFS)], ["status.phase}/", 0, "there Ready/"], ["^oc get ", 0, "there True"]], f)
@@ -978,9 +1046,8 @@ class Status(unittest.TestCase):
         out = self.run_it()
         self.assertNotIn("PROBLEM", out)
         self.assertNotIn("not a line of its own", out)
-        self.assertIn("not yet  dashboard", out)
         self.assertIn("ok       the advisor service answers with data of the tool server", out)
-        self.assertIn("ok       the dashboard has an address", self.run_it(["get route advisor ", 0, "route/advisor"]))
+        self.assertIn("ok       the dashboard has an address", out)
         self.assertIn("No model was called", out)
         self.assertIn("not at a question asked in the dashboard", out)
         self.assertEqual("status", self.key)
@@ -991,7 +1058,7 @@ class Status(unittest.TestCase):
     def test_each_problem_is_named(self):
         gateway = Gateway()
         for state, message in ((["get application dust-gateway", 0, "there Failed"], "application dust-gateway: Failed"), (["get clusterrolebindings", 0, "x/dust-installer-base\nx/dust-installer-again\nx/dust-installer-other\nx/my-dust-installer-gateway"], "clusterrolebinding dust-installer-base dust-installer-again\n"),
-                               (["get datasciencecluster .*\"Ready\"", 0, "there False"], "OpenShift AI: False"), (["get modelreg", 0, ""], "model registry: not there"), (["get deployment showroom", 0, "there False"], "guide: False"),
+                               (["get datasciencecluster .*\"Ready\"", 0, "there False"], "OpenShift AI: False"), (["get modelreg", 0, ""], "model registry: not there"), (["get deployment showroom", 0, "there False"], "guide: False"), (["get route advisor ", 0, ""], "the dashboard has no address"),
                                (["get gateway", 0, "there False"], "gateway: False"), (["get kuadrant", 0, "there False"], "Kuadrant (the policies): False"), (["get deployment authorino", 0, ""], "Authorino (the key check): not there"),
                                (["get deployment maas-postgres", 0, "there False"], "database of the keys: False"), (["ModelsAsAServiceReady", 0, "there False"], "Models-as-a-Service: False"),
                                (["get routes", 0, gateway.routes(gateway.NAME)], "can be reached from outside"), (["get pods", 0, ""], "the gateway has no pod"),
@@ -2236,7 +2303,7 @@ class ModelSetup(unittest.TestCase):
 
     def test_nothing_changes_when_something_belongs_to_somebody_else(self):
         for name in ("secret/advisor-model -n dust-app", "secret/advisor-model-next", "secret/advisor-model-previous", "secret/maas-upstream-main-aaaaaaaaaa", "namespace/dust-app", "serviceaccount/dust-model-client", "cronjob.batch/model-key",
-                     "configmap/dust-models", "externalmodels.inference.opendatahub.io/dust-main", "externalmodels.inference.opendatahub.io/dust-second", "maasmodelrefs.maas.opendatahub.io/dust-second",
+                     "configmap/dust-models", "configmap/advisor-models", "externalmodels.inference.opendatahub.io/dust-main", "externalmodels.inference.opendatahub.io/dust-second", "maasmodelrefs.maas.opendatahub.io/dust-second",
                      "maassubscriptions.maas.opendatahub.io/dust", "maasauthpolicies.maas.opendatahub.io/dust", "externalprovider.inference.opendatahub.io/dust-main-aaaaaaaaaa"):
             for env in (self.ENV, {}):
                 if not env and "aaaa" in name:
@@ -2247,6 +2314,34 @@ class ModelSetup(unittest.TestCase):
                     out = self.run_it(["get " + name.replace(" -n", " +-n") + "( |$)", code, text], env=env, code=1)
                     self.assertIn("Nothing is changed", out)
                     self.assertEqual([], [c["args"] for c in self.changes], name)
+
+    def told(self):
+        """What the advisor is told, and the mark in its pod."""
+        made, = [re.findall(r"--from-literal=(\S+)", c["args"]) for c in self.calls if c["args"].startswith("create configmap advisor-models -n dust-app")]
+        marks = [json.loads(c["args"].split(" -p ")[1])["spec"]["template"]["metadata"]["annotations"]["dust/models"] for c in self.calls if c["args"].startswith("patch deployment advisor -n dust-app")]
+        return dict(m.split("=", 1) for m in made), marks
+
+    def test_what_the_advisor_is_told(self):
+        there = ["get deployment advisor ", 0, "there dust-install"]
+        self.run_it()
+        one, marks = self.told()
+        self.assertEqual({"endpoint": "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local/v1", "model": "dust-main", "label": "org/granite-a"}, one)
+        self.assertEqual([], marks, "there is no advisor yet")
+        self.run_it(["get deployment advisor ", 0, "there somebody"])
+        self.assertEqual([], self.told()[1], "not ours")
+        self.run_it(there, env={**self.ENV, **self.SECOND})
+        two, first = self.told()
+        self.assertEqual({**one, "second-model": "dust-second", "second-label": "granite-b"}, two)
+        self.assertRegex(first[0], "^[0-9a-f]{16}$")
+        self.run_it(there, env={**self.ENV, **self.SECOND})
+        self.assertEqual(first, self.told()[1], "the same mark, so it does not restart")
+        self.run_it(there)
+        self.assertNotEqual(first, self.told()[1])
+        self.run_it(there, env={})
+        self.assertEqual({}, self.told()[0])
+        self.assertIn("does not start with these models", self.run_it(["rollout status deployment/advisor", 1, "timed out"], there, code=1))
+        with open(os.path.join(ROOT, "gitops/platform/model/model-key.py")) as f:
+            self.assertIn('"%s"' % one["endpoint"][:-3], f.read())
 
     def test_what_is_not_used_any_more_goes_last(self):
         left = [["get externalproviders.* -l app", 0, "dust-main-aaaaaaaaaa\ndust-main-0123456789\ndust-other\n"], ["get secret -n models-as-a-service -l app", 0, "maas-upstream-main-aaaaaaaaaa\nmaas-upstream-second-0123456789\nsomething\n"]]

@@ -51,11 +51,11 @@ is "tool server" True "Run ./install.sh --step demo" "$AVAILABLE" deployment too
 is "advisor service" True "Run ./install.sh --step demo" "$AVAILABLE" deployment advisor -n dust-app
 answers; case $? in
   0) say ok "the advisor service answers with data of the tool server";;
-  1) say PROBLEM "the advisor service gets no data from the tool server. See: oc logs deployment/advisor -n dust-app";;
+  1) say PROBLEM "the advisor service gets no data from the tool server. See: oc logs deployment/advisor -n dust-app -c advisor";;
   *) say unknown "whether the advisor service gets data from the tool server: it cannot be asked";;
 esac
 if ! there="$(oc get route advisor -n dust-app --ignore-not-found -o name 2>/dev/null)"; then say unknown "address of the dashboard: cannot be read"
-elif [ -z "$there" ]; then say "not yet" "dashboard: it has no address. The page and its sign-in are not built yet"
+elif [ -z "$there" ]; then say PROBLEM "the dashboard has no address. Run ./install.sh --step demo"
 else say ok "the dashboard has an address"; fi
 
 echo "Gateway"
