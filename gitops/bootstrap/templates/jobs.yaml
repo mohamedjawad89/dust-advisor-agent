@@ -1,0 +1,100 @@
+{{- $img := "image-registry.openshift-image-registry.svc:5000" }}
+{{- $sc := dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) "runAsNonRoot" true "seccompProfile" (dict "type" "RuntimeDefault") }}
+{{- if eq .Values.part "base" }}
+# Waits for the installer image: starts a build when there is no image and none is running.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: install-image
+  namespace: dust-install
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 1800
+  template:
+    spec:
+      serviceAccountName: installer
+      restartPolicy: Never
+      containers:
+        - name: image
+          image: {{ $img }}/openshift/cli:latest
+          command: [bash, -c]
+          args:
+            - |
+              for i in $(seq 1 80); do
+                oc get istag installer:latest -n dust-install >/dev/null 2>&1 && { echo "installer image ready"; exit 0; }
+                active=$(oc get builds -n dust-install -l buildconfig=installer -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' | grep -cE '^(New|Pending|Running)$')
+                [ "$active" = 0 ] && oc start-build installer -n dust-install
+                echo "$(date +%T) waiting for the installer image ($i/80)"; sleep 20
+              done
+              oc logs bc/installer -n dust-install --tail=30; exit 1
+          securityContext: {{ toJson $sc }}
+{{- end }}
+{{- range .Values.steps }}
+{{- if eq .part $.Values.part }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: install-{{ .name }}
+  namespace: dust-install
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: {{ .wave | quote }}
+    dust-install/part: {{ .part }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .deadline }}
+  template:
+    metadata:
+      labels: {dust-install/step: {{ .name }}}
+    spec:
+      serviceAccountName: installer
+      restartPolicy: Never
+      containers:
+        - name: step
+          image: {{ $img }}/dust-install/installer:latest
+          imagePullPolicy: Always
+          command: [bash, -c]
+          args:
+            - |
+              # the one reviewed commit, checked, not whatever the branch holds by now
+              set -e
+              git init -q /work/repo && cd /work/repo
+              git fetch -q --depth 1 "$REPO_URL" "$REPO_COMMIT" && git checkout -q --detach FETCH_HEAD
+              [ "$(git rev-parse HEAD)" = "$REPO_COMMIT" ] || { echo "the repository did not give commit $REPO_COMMIT"; exit 1; }
+              exec scripts/install-step.sh {{ .name }}
+          env: [{name: HOME, value: /work}]
+          envFrom: [{configMapRef: {name: install-values}}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+          securityContext: {{ toJson $sc }}
+          volumeMounts: [{name: work, mountPath: /work}]
+      volumes: [{name: work, emptyDir: {}}]
+{{- end }}
+{{- end }}
+---
+# Takes the admin right away again: after the last step, and after a failure.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: install-close-{{ .Values.part }}
+  namespace: dust-install
+  annotations:
+    argocd.argoproj.io/hook: PostSync,SyncFail
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      serviceAccountName: installer
+      restartPolicy: Never
+      containers:
+        - name: close
+          image: {{ $img }}/openshift/cli:latest
+          command: [oc, delete, clusterrolebinding, dust-installer-{{ .Values.part }}, --ignore-not-found]
+          securityContext: {{ toJson $sc }}

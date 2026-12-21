@@ -1,0 +1,9 @@
+# The parts of OpenShift AI for the dashboard, the model registry and the traces. scripts/rhoai-enable.sh merges this into
+# the DataScienceCluster and leaves other parts as they are.
+spec:
+  components:
+    dashboard: {managementState: Managed}
+    modelregistry:
+      managementState: Managed
+      registriesNamespace: rhoai-model-registries
+    mlflowoperator: {managementState: Managed}

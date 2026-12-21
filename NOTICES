@@ -1,0 +1,10 @@
+Dust advisor. Licensed under the Apache License 2.0, see LICENSE.
+
+Copied code
+  These files started as copies from https://github.com/mohamedjawad89/sn-agent (Apache License 2.0) and were changed:
+    install.sh
+    gitops/bootstrap/ (chart, installer and operators)
+    scripts/ensure-operators.py
+    scripts/install-step.sh
+    scripts/rhoai-enable.sh
+    scripts/test/script-references-test.sh

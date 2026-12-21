@@ -1,0 +1,4 @@
+apiVersion: v2
+name: dust-install
+description: The two root Applications, dust (base) and dust-gateway. Operators, installer image, and one Job for each step.
+version: 1.0.0

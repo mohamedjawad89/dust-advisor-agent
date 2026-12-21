@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# install-step.sh <step> : one step of the install. A Job in namespace dust-install runs it from a checked copy of one
+# commit (gitops/bootstrap/templates/jobs.yaml). It gets settings from the ConfigMap install-values and never a key.
+# A WARN names what to run again, and the install goes on. Only a step that the next ones need stops it.
+# Steps, in order: operators rhoai
+set -uo pipefail
+cd "$(dirname "$0")/.."
+STEP="${1:?usage: $0 <step>}"
+log(){ printf '\n==> %s\n' "$*"; }
+warn(){ printf 'WARN: %s\n  run again: ./install.sh --step %s\n' "$1" "$STEP"; }
+
+# oc uses the account of this pod. The token stays in its file: it is not an argument and not copied.
+if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
+  t=/var/run/secrets/kubernetes.io/serviceaccount
+  export KUBECONFIG="${HOME:?}/kubeconfig"
+  cat > "$KUBECONFIG" <<YAML
+apiVersion: v1
+kind: Config
+current-context: pod
+clusters: [{name: pod, cluster: {server: "https://kubernetes.default.svc", certificate-authority: $t/ca.crt}}]
+users: [{name: pod, user: {tokenFile: $t/token}}]
+contexts: [{name: pod, context: {cluster: pod, user: pod, namespace: dust-install}}]
+YAML
+fi
+
+case "$STEP" in
+operators)
+  log "Operators"
+  oc kustomize gitops/bootstrap/operators | scripts/ensure-operators.py \
+    || { echo "An operator is not ready, see FAILED above. Then run: ./install.sh --step operators"; exit 1; }
+  ;;
+rhoai)
+  log "OpenShift AI: dashboard, model registry, MLflow"
+  scripts/rhoai-enable.sh gitops/platform/rhoai/dsc-base.yaml || warn "OpenShift AI is not complete"
+  ;;
+*) echo "unknown step: $STEP" >&2; exit 2;;
+esac
+exit 0

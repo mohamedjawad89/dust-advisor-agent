@@ -13,7 +13,11 @@ What exists so far:
 | `scenario/` | The sample manual. The sample day itself is in `contracts/fixtures/` |
 | `apps/tools/` | The tool server: seven read-only tools that apply the rule |
 | `apps/advisor/` | The advisor service. So far: the replay clock, the frozen snapshot and the view of one moment |
+| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, and the dashboard, model registry and MLflow parts of OpenShift AI. **Not run on a cluster yet** |
 | `scripts/test/` | Offline tests |
 | `scripts/test/model-kit/` | A fake model provider with seventeen cases, for work without an account |
 
 Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` and `scripts/test/model-kit-test.sh` (Python 3.9 or later and openssl, no network). `scripts/test/apps-test.sh` builds and tests the two services (Java 21 and Maven; the first build downloads libraries). `apps/README.md` says how they work.
+`scripts/test/install-test.sh` checks the installer without a cluster (Python with PyYAML, helm).
+
+Licence: Apache 2.0, see `LICENSE`. `NOTICES` lists copied code.

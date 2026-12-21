@@ -1,0 +1,15 @@
+# Used only when the cluster has no DataScienceCluster yet: everything else is off. The gateway step switches aigateway on.
+spec:
+  components:
+    aigateway: {managementState: Removed}
+    aipipelines: {managementState: Removed}
+    feastoperator: {managementState: Removed}
+    kserve: {managementState: Removed}
+    kueue: {managementState: Removed}
+    llamastackoperator: {managementState: Removed}
+    mcplifecycleoperator: {managementState: Removed}
+    ogx: {managementState: Removed}
+    ray: {managementState: Removed}
+    trainingoperator: {managementState: Removed}
+    trustyai: {managementState: Removed}
+    workbenches: {managementState: Removed}

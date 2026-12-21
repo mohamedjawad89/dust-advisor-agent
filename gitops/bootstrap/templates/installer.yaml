@@ -1,0 +1,59 @@
+{{- if not (has .Values.part (list "base" "gateway")) }}{{ fail "part must be base or gateway" }}{{ end }}
+# The steps install operators, so their account is cluster admin while an install runs. The last Job of each part removes
+# this binding, also after a failure, and the next run of install.sh brings it back.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dust-installer-{{ .Values.part }}
+  annotations: {argocd.argoproj.io/sync-wave: "-10"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, name: installer, namespace: dust-install}]
+{{- if eq .Values.part "base" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: installer
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-10"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: install-values
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-10"}
+data:
+{{- range $k, $v := .Values.env }}
+  {{ $k }}: {{ toString $v | quote }}
+{{- end }}
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: installer
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-10"}
+---
+# oc comes from the cluster's own command line image, so it has the version of the cluster. Root only during the build.
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: installer
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-10"}
+spec:
+  runPolicy: Serial
+  source:
+    images:
+      - from: {kind: ImageStreamTag, namespace: openshift, name: "cli:latest"}
+        paths: [{sourcePath: /usr/bin/oc, destinationDir: "."}]
+    dockerfile: |
+      FROM registry.access.redhat.com/ubi9/ubi
+      COPY oc /usr/bin/oc
+      RUN dnf -y install jq python3-pyyaml git-core openssl && dnf clean all \
+       && oc version --client && jq --version && git --version && python3 -c 'import yaml'
+      USER 1001
+  strategy: {type: Docker, dockerStrategy: {}}
+  output: {to: {kind: ImageStreamTag, name: "installer:latest"}}
+{{- end }}

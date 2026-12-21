@@ -1,0 +1,8 @@
+# install.sh sets part and env in the root Applications. Nothing here is a secret.
+part: base     # base: Application dust. gateway: Application dust-gateway, so that a gateway fault never holds up the dashboard.
+env: {}        # settings for the steps: REPO_URL, REPO_COMMIT, CLUSTER_DOMAIN and the names of the models
+
+# One Job for each step (scripts/install-step.sh <name>), in this order. deadline: seconds.
+steps:
+  - {part: base, name: operators, wave: 1, deadline: 2700}
+  - {part: base, name: rhoai,     wave: 2, deadline: 3600}
