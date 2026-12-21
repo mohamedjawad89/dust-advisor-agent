@@ -59,6 +59,37 @@
      "issue": "2026-04-15T12:00:00+03:00"
     },
     "airport": "RUH"
+   },
+   {
+    "evidence_id": "e3",
+    "subject": {
+     "type": "flight",
+     "id": "SND 214"
+    },
+    "field": "alternate",
+    "value": "Qassim (ELQ)",
+    "unit": "text",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    },
+    "airport": "ELQ"
+   },
+   {
+    "evidence_id": "e4",
+    "subject": {
+     "type": "flight",
+     "id": "SND 214"
+    },
+    "field": "alternate_visibility",
+    "value": 9.9,
+    "unit": "km",
+    "valid_time": "2026-04-15T13:15:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T12:00:00+03:00"
+    },
+    "airport": "ELQ"
    }
   ],
   "options": [
@@ -73,14 +104,15 @@
     "reason": "already_departed"
    },
    {
-    "option": "depart_with_alternate",
-    "available": false,
+    "option": "use_alternate",
+    "available": true,
     "label": "Illustrative option, not a dispatch clearance",
     "evidence_ids": [
+     "e3",
+     "e4",
      "e1",
      "e2"
-    ],
-    "reason": "already_departed"
+    ]
    },
    {
     "option": "hold",

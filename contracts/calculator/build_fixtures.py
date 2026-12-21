@@ -233,7 +233,7 @@ def ex_options(day, name, **k):
     if status["status"] != "scored":                                  # nothing to offer, and the reason
         why = status["status"]
         put("arrival_visibility", None, "km", None, f["to"], reason=status.get("reason", why))
-        reasons = dict.fromkeys(("delay", "depart_with_alternate", "hold"), why)
+        reasons = dict.fromkeys(("delay", "use_alternate", "hold"), why)
     else:
         flying, reasons = x.now >= dep, {}
         if not flying:
@@ -246,7 +246,7 @@ def ex_options(day, name, **k):
         ahead = [timedelta(minutes=15 * n) for n in range(25)]
         late = next((d for d in ahead if min(vis(f["from"], dep + d) or 0, vis(f["to"], arr + d) or 0) >= enough), None)
         if flying:
-            reasons["delay"] = reasons["depart_with_alternate"] = "already_departed"
+            reasons["delay"] = "already_departed"                    # the alternate stays open: divert to it
         elif late is None:
             reasons["delay"] = "none_in_forecast_window"
         elif not late:
@@ -259,17 +259,17 @@ def ex_options(day, name, **k):
             put("new_arrival_visibility", vis(f["to"], arr + late), "km", risk.next_step(arr + late), f["to"])
         if v >= enough:
             reasons["hold"] = "arrival_not_affected"
-            reasons.setdefault("depart_with_alternate", "arrival_not_affected")
-        elif "depart_with_alternate" not in reasons:
+            reasons.setdefault("use_alternate", "arrival_not_affected")
+        elif "use_alternate" not in reasons:
             alt = f["alternate"]
             if alt:
                 put("alternate", "%s (%s)" % (AIRPORTS[alt][0], alt), "text", None, alt, "schedule")
                 put("alternate_visibility", vis(alt, arr), "km", risk.next_step(arr), alt)
             else:
-                reasons["depart_with_alternate"] = "no_sample_alternate"
+                reasons["use_alternate"] = "no_sample_alternate"
     departure, arrival = (["%s_visibility" % e, "%s_below_sample_minimum" % e] for e in ("departure", "arrival"))
     cite = {"delay": (["delay", "new_departure", "new_arrival", "new_departure_visibility", "new_arrival_visibility"], departure + arrival),
-            "depart_with_alternate": (["alternate", "alternate_visibility"] + arrival, arrival), "hold": (arrival, arrival)}
+            "use_alternate": (["alternate", "alternate_visibility"] + arrival, arrival), "hold": (arrival, arrival)}
     x.options = []
     for option, (offered, refused) in cite.items():
         o = {"option": option, "available": option not in reasons, "label": "Illustrative option, not a dispatch clearance",
@@ -388,6 +388,8 @@ def broken(calls):
          lambda c: c["result"]["options"][0].update(reason="delay_not_needed"), ("other-options-snd305-11.00",))
     case("hold-although-arrival-clear", "options", "A hold is offered although the arrival has 3 km or more.",
          lambda c: (c["result"]["options"][2].pop("reason"), c["result"]["options"][2].update(available=True)), ("other-options-snd305-11.00",))
+    case("alternate-refused-in-the-air", "options", "A flight in the air can still divert, but its alternate is refused.",
+         lambda c: c["result"]["options"][1].update(available=False, reason="already_departed", evidence_ids=ids(c, "arrival_visibility", "arrival_below_sample_minimum")), ("other-options-in-the-air",))
     case("option-left-out", "options", "Only two of the three options.", lambda c: c["result"]["options"].pop(), opt)
     case("snapshot-set-by-model", "arguments", "The model tries to set the replay time.", lambda c: c["request"]["arguments"].update(replay_time="2026-04-15T15:00:00+03:00"))
     case("unknown-tool", "tool", "A tool that does not exist.", lambda c: [c[k].update(tool="cancel_flight") for k in ("request", "result")])

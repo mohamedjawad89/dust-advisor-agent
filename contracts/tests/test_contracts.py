@@ -193,6 +193,17 @@ class Contract(unittest.TestCase):
         self.assertEqual([o.get("reason") for o in call["result"]["options"]], [None, "no_sample_alternate", None])
         self.assertEqual(seen | {"no_sample_alternate"}, set(check.SCHEMA["$defs"]["option"]["properties"]["reason"]["enum"]))
 
+    def test_a_flight_in_the_air_keeps_its_alternate(self):
+        r = read(FIX / "tools/other-options-in-the-air.json")["result"]
+        self.assertEqual([(o["option"], o["available"], o.get("reason")) for o in r["options"]], [("delay", False, "already_departed"), ("use_alternate", True, None), ("hold", True, None)])
+        ev = {e["evidence_id"]: e["field"] for e in r["evidence"]}
+        self.assertEqual([ev[i] for i in r["options"][1]["evidence_ids"]], ["alternate", "alternate_visibility", "arrival_visibility", "arrival_below_sample_minimum"])
+        reasons = lambda day, name, now: [o.get("reason") for o in build_fixtures.ex_options(day, name, now=now)["result"]["options"]]
+        day = read(FIX / "sample-day.json")
+        self.assertEqual(reasons(day, "SND 305", "13:00"), ["already_departed", "arrival_not_affected", "arrival_not_affected"])
+        next(f for f in day["flights"] if f["flight"] == "SND 214")["alternate"] = None
+        self.assertEqual(reasons(day, "SND 214", "12:00"), ["already_departed", "no_sample_alternate", None])
+
     def test_options_of_every_flight_at_every_step(self):
         day, t = read(FIX / "sample-day.json"), at("06:00")
         while t <= at("18:00"):
@@ -204,7 +215,7 @@ class Contract(unittest.TestCase):
 
     def test_broken_examples_are_rejected_for_their_reason(self):
         files = sorted((FIX / "invalid").glob("*.json"))
-        self.assertGreaterEqual(len(files), 51)
+        self.assertGreaterEqual(len(files), 52)
         for p in files:
             d = read(p)
             found = check.check_calls(d["calls"])

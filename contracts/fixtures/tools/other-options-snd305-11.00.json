@@ -107,7 +107,7 @@
     "reason": "none_in_forecast_window"
    },
    {
-    "option": "depart_with_alternate",
+    "option": "use_alternate",
     "available": false,
     "label": "Illustrative option, not a dispatch clearance",
     "evidence_ids": [

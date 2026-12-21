@@ -400,7 +400,7 @@
   },
   {
    "name": "flight_options",
-   "description": "Three illustrative options for one flight: delay, depart with the sample alternate, hold. An option that does not apply says why. Not a dispatch clearance.",
+   "description": "Three illustrative options for one flight: delay, use the sample alternate (plan with it before departure, divert to it in the air), hold. An option that does not apply says why. Not a dispatch clearance.",
    "read_only": true,
    "arguments": {
     "type": "object",
@@ -538,7 +538,7 @@
      ]
     },
     {
-     "option": "depart_with_alternate",
+     "option": "use_alternate",
      "needs": [
       "alternate",
       "alternate_visibility",

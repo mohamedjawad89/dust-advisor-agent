@@ -57,7 +57,7 @@
     "reason": "not_scored"
    },
    {
-    "option": "depart_with_alternate",
+    "option": "use_alternate",
     "available": false,
     "label": "Illustrative option, not a dispatch clearance",
     "evidence_ids": [

@@ -119,13 +119,13 @@ class Facts:
         """Why an option is not available, or None when it is."""
         if self.result["status"] != "scored":
             return self.result["status"]
-        if self.now >= self.dep and option != "hold":
+        if self.now >= self.dep and option == "delay":
             return "already_departed"
         if option == "delay":
             return "none_in_forecast_window" if self.delay is None else None if self.delay else "delay_not_needed"
         if self.clear(self.flight["to"], self.arr):
             return "arrival_not_affected"
-        return "no_sample_alternate" if option == "depart_with_alternate" and not self.flight["alternate"] else None
+        return "no_sample_alternate" if option == "use_alternate" and not self.flight["alternate"] else None
 
     def missing_reason(self):
         """The only reason a missing value of this call may give."""
@@ -289,7 +289,7 @@ def check_calls(calls, day=None):
         scored = "flight" not in asked or facts.result["status"] == "scored"
         offered = lambda option: "options" in tool and facts.option_reason(option) is None
         given = {"always": True, "with_time": "time" in asked, "when_scored": scored, "before_departure": bool(scored and facts.flight and facts.now < facts.dep),
-                 "with_delay": offered("delay"), "with_alternate": offered("depart_with_alternate")}    # a field is there exactly when this says so
+                 "with_delay": offered("delay"), "with_alternate": offered("use_alternate")}    # a field is there exactly when this says so
         for e in r["evidence"]:
             f, src, name = fields.get(e["field"]), e["source"], e["evidence_id"] + " " + e["field"]
             if not f:

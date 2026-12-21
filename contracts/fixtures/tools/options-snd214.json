@@ -215,7 +215,7 @@
     ]
    },
    {
-    "option": "depart_with_alternate",
+    "option": "use_alternate",
     "available": true,
     "label": "Illustrative option, not a dispatch clearance",
     "evidence_ids": [

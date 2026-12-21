@@ -481,7 +481,7 @@
     "option": {
      "enum": [
       "delay",
-      "depart_with_alternate",
+      "use_alternate",
       "hold"
      ]
     },

@@ -44,10 +44,11 @@ Comparisons such as "below the sample minimum" are fields of their own, so the m
 All three options are always listed, in the order delay, alternate, hold. One that is not available gives the first reason that applies:
 
 1. `landed` or `not_scored`, for all three.
-2. `already_departed`, for delay and alternate. A flight in the air can still hold.
-3. Delay: `none_in_forecast_window` or `delay_not_needed`.
-4. Alternate and hold: `arrival_not_affected`, when the planned arrival has 3 km or more.
-5. Alternate: `no_sample_alternate`.
+2. Delay: `already_departed`, then `none_in_forecast_window` or `delay_not_needed`.
+3. Alternate and hold: `arrival_not_affected`, when the planned arrival has 3 km or more.
+4. Alternate: `no_sample_alternate`.
+
+`use_alternate` means planning with the alternate before departure and diverting to it in the air. So a flight in the air can still use its alternate or hold.
 
 ## Points the rule text leaves open, and what is decided
 

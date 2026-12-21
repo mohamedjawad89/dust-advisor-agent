@@ -111,7 +111,7 @@
       "reason": "delay_not_needed"
      },
      {
-      "option": "depart_with_alternate",
+      "option": "use_alternate",
       "available": false,
       "label": "Illustrative option, not a dispatch clearance",
       "evidence_ids": [
