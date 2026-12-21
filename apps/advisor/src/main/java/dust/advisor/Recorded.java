@@ -21,6 +21,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 final class Recorded {
     /** calls: tool and arguments, in the order of the recording, so that the references fit. */
     record Entry(String question, String scenarioVersion, String replayTime, String ruleVersion, String model, String modelInReply, JsonNode calls, String text) {
+        boolean namesItsFlights() {
+            for (JsonNode c : calls) {
+                JsonNode flight = c.path("arguments").path("flight");
+                if (flight.isTextual() && !question.contains(flight.textValue())) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     private static final Logger LOG = Logger.getLogger(Recorded.class);
@@ -28,6 +37,9 @@ final class Recorded {
 
     Recorded(JsonNode all) {
         for (JsonNode n : all.required("answers")) {
+            if (n.required("calls").size() > Assistant.CALLS) {
+                throw new IllegalStateException("a recorded answer has more tool calls than a model may make");
+            }
             entries.add(new Entry(n.required("question").textValue(), n.required("scenario_version").textValue(), n.required("replay_time").textValue(), n.required("rule_version").textValue(),
                     n.required("model").textValue(), n.required("model_in_reply").textValue(), n.required("calls"), n.required("text").textValue()));
         }
@@ -42,19 +54,26 @@ final class Recorded {
         }
     }
 
-    /** The recording for this question at this moment, or null. All four must be the same: question, scenario version, replay time and rule version. */
-    private Entry find(String question, Snapshot s) {
-        return entries.stream().filter(e -> e.question.equals(question.strip()) && e.scenarioVersion.equals(s.scenarioVersion()) && e.replayTime.equals(s.replayTime())
+    /**
+     * The recording for this question at this moment, or null. All four must be the same: question, scenario version, replay
+     * time and rule version. With a selected flight the question must also name every flight that the recording looks at:
+     * "this flight" would be another one each time.
+     */
+    private Entry find(String question, String flight, Snapshot s) {
+        return entries.stream().filter(e -> (flight == null || e.namesItsFlights()) && e.question.equals(question.strip()) && e.scenarioVersion.equals(s.scenarioVersion()) && e.replayTime.equals(s.replayTime())
                 && e.ruleVersion.equals(s.ruleVersion())).findFirst().orElse(null);
     }
 
     /** What to show instead of an answer that failed: a recording if there is one that fits and still passes the check. */
-    Assistant.Outcome instead(Assistant.Outcome failed, String question, AnswerCheck check, Answer answer, Trace trace) {
-        Entry e = find(question, answer.snapshot());
+    Assistant.Outcome instead(Assistant.Outcome failed, String question, String flight, AnswerCheck check, Answer answer, Trace trace) throws InterruptedException {
+        Entry e = find(question, flight, answer.snapshot());
         if (e == null) {
             return failed;
         }
         for (JsonNode c : e.calls) {
+            if (Thread.interrupted()) {
+                throw new InterruptedException();   // the time is over
+            }
             long start = trace.now();
             JsonNode result = answer.call(c.required("tool").textValue(), c.required("arguments").deepCopy());
             trace.tool(c.get("tool").textValue(), start, result, c.get("arguments"));

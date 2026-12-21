@@ -211,6 +211,12 @@ class Assistant(unittest.TestCase):
                 else:
                     self.assertEqual((["The assistant is unavailable.", []]), [out["message"], out["calls"]])
                     self.assertNotIn("text", out)
+            # a selected flight changes what "this flight" means, so the question must name the one that was looked at
+            for question, flight, outcome in ((QUESTION, "SND 214", "recorded"), ("Why is this flight red?", "SND 214", "unavailable"), ("Why is this flight red?", None, "recorded")):
+                pathlib.Path(path).write_text(json.dumps({"answers": [dict(good, question=question)]}))
+                ask = {"question": question, **({"flight": flight} if flight else {})}
+                _, out, _, _, _ = self.play({**case(down, fallback=[down]), "question": question}, ask=ask, ADVISOR_RECORDED_FILE=path)
+                self.assertEqual(outcome, out["outcome"], ask)
             pathlib.Path(path).write_text(json.dumps({"answers": [good]}))
             _, out, _, _, _ = self.play(case(GOOD_WITHOUT_TOOLS, GOOD_WITHOUT_TOOLS), ADVISOR_RECORDED_FILE=path)
             self.assertEqual("withheld", out["outcome"], "a recording is only for when no model answers")

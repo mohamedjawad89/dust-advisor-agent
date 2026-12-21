@@ -33,7 +33,7 @@ class SnapshotTest {
              "rule_versions": ["1.0", "1.1"], "flights": [{"flight": "SND 214"}], "airports": [{"code": "RUH"}, {"code": "JED"}]}""";
 
     /** Answers every call with one value and the snapshot it was sent. The change is made on the result before it goes back. */
-    private static ToolServer tools(Consumer<ObjectNode> change) {
+    static ToolServer tools(Consumer<ObjectNode> change) {
         return new ToolServer() {
             @Override
             public JsonNode scenario() {

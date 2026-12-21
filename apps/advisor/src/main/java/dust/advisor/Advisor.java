@@ -26,6 +26,7 @@ public class Advisor {
             Assistant.Kind.OUTSIDE, "I can only answer questions about the sample flights and the sample dust storm.",
             Assistant.Kind.UNAVAILABLE, "The assistant is unavailable.",
             Assistant.Kind.RECORDED, "Recorded answer");
+    private static final Logger LOG = Logger.getLogger(Advisor.class);
     private static final Logger TRACES = Logger.getLogger("dust.trace");
     private final ObjectMapper json;
     private final ToolServer tools;
@@ -134,13 +135,15 @@ public class Advisor {
         Trace trace = new Trace(s.scenario());
         Snapshot snapshot = s.freeze();
         limiter.enter(user);
+        long end = assistant.deadline();   // for the models, a recorded answer, their tools and the checks together
         Assistant.Outcome o = null;
         String ended = "failed";
         try {
             AnswerCheck check = new AnswerCheck(s.scenario());
-            o = assistant.ask(question, flight, check, () -> new Answer(json, s, tools, snapshot), trace);
+            o = assistant.ask(question, flight, check, () -> new Answer(json, s, tools, snapshot), trace, end);
             if (o.kind() == Assistant.Kind.UNAVAILABLE) {
-                o = recorded.instead(o, question, check, new Answer(json, s, tools, snapshot), trace);
+                Assistant.Outcome failed = o;
+                o = assistant.until(end, () -> recorded.instead(failed, question, flight, check, new Answer(json, s, tools, snapshot), trace), failed);
             }
             ObjectNode out = show(o, s, snapshot);
             ended = out.get("outcome").textValue();
@@ -150,7 +153,11 @@ public class Advisor {
             throw e;
         } finally {
             limiter.leave(user);
-            traces.accept(trace.finish(json, snapshot, flight, ended, o));
+            try {
+                traces.accept(trace.finish(json, snapshot, flight, ended, o));
+            } catch (RuntimeException e) {
+                LOG.errorf("a trace is lost: %s", e.getClass().getName());   // never a reason to lose the answer
+            }
         }
     }
 

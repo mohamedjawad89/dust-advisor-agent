@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -160,9 +161,38 @@ final class Assistant {
         return out;
     }
 
-    /** start makes a fresh set of tool calls, all on the same snapshot. flight is one of the schedule, or null. */
-    Outcome ask(String question, String flight, AnswerCheck check, Supplier<Answer> start, Trace trace) {
-        long end = System.nanoTime() + limits.total().toNanos();
+    /** When a question that starts now must have its answer, on the clock of System.nanoTime(). */
+    long deadline() {
+        return System.nanoTime() + limits.total().toNanos();
+    }
+
+    /** What instead gives, or failed when it takes longer than until end. Nothing starts when no time is left. */
+    Outcome until(long end, Callable<Outcome> instead, Outcome failed) {
+        long time = end - System.nanoTime();
+        if (time <= 0) {
+            return failed;
+        }
+        Future<Outcome> running = threads.submit(instead);
+        try {
+            return running.get(time, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            LOG.warn("there was no time left for a recorded answer");
+            return failed;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return failed;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Refused r) {
+                throw r;
+            }
+            throw new IllegalStateException("the recorded answer failed: " + e.getCause().getClass().getName());
+        } finally {
+            running.cancel(true);
+        }
+    }
+
+    /** start makes a fresh set of tool calls, all on the same snapshot. flight is one of the schedule, or null. end is from deadline(). */
+    Outcome ask(String question, String flight, AnswerCheck check, Supplier<Answer> start, Trace trace, long end) {
         Budget budget = new Budget();
         List<Failure> failures = new ArrayList<>();
         for (int i = 0; i < 2; i++) {
