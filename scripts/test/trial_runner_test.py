@@ -171,46 +171,88 @@ class Runner(unittest.TestCase):
 
     def test_who_has_no_right(self):
         self.quick()
+        self.world["objects"]["httproute models-as-a-service maas"] = {"metadata": {"name": "maas"}}
         self.up()
         code, out = self.run_it("closed")
         self.assertEqual(0, code, out)
         self.assertIn("ok: route from a namespace without the label", out)
         self.assertEqual(14, len(re.findall("^ok: route in .* may not make one$", out, re.M)), out)
-        self.assertEqual(21, len(re.findall("^ok: .* may not (?:change a route|label)", out, re.M)), out)
+        self.assertEqual(7, len(re.findall("^ok: .* may not make or change a route in models-as-a-service .5 questions.$", out, re.M)), out)
+        self.assertEqual(7, len(re.findall("^ok: .* may not make a namespace or change its label .15 questions.$", out, re.M)), out)
         self.assertEqual(25, len(re.findall(r"^ok: .* is refused \(status 40[13]\)$", out, re.M)), out)
+        self.assertEqual(2, out.count("ok: control: the account that has the right gets a key"))
         self.assertNotIn("httproute dust-trial trial-route", self.world["objects"])
+        self.assertEqual({}, self.world["strangers"])
 
     def test_who_has_a_right_too_many(self):
         self.quick()
+        self.world["objects"]["httproute redhat-ai-gateway-infra maas"] = {"metadata": {"name": "maas"}}
         self.up()
         sa = "system:serviceaccount:"
         # in one run what does not hide the other, and each kind of check also alone
         for change, texts in (({"route": "True/Accepted "}, ["PROBLEM: route from a namespace without the label"]),
-                              ({"route": "", "may": [sa + "dust-app:advisor route in models-as-a-service", "trial-person route in redhat-ai-gateway-infra", sa + "dust-model:default namespaces/dust-model",
-                                                     "trial-person httproutes.gateway.networking.k8s.io"], "open": ["dust-model/default key-any", "dust-app/advisor key-dust", "dust-install/default call-nothing"]},
+                              ({"route": "", "may": [sa + "dust-app:advisor route in models-as-a-service", "trial-person route in redhat-ai-gateway-infra"], "open": ["dust-model/default key-any", "dust-app/advisor key-dust", "dust-install/default call-nothing"],
+                                "rights": [[sa + "dust-model:default", "update", "namespaces", "dust-app"], ["system:authenticated:oauth", "patch", "httproutes", ""], ["system:serviceaccounts:dust-install", "update", "httproutes", "maas"]]},
                                ["the gateway says nothing about it", "PROBLEM: route in models-as-a-service: dust-app/advisor may make one", "PROBLEM: route in redhat-ai-gateway-infra: person may make one",
-                                "PROBLEM: dust-model/default may label namespace dust-model", "PROBLEM: person may change a route in models-as-a-service", "PROBLEM: arrivals: 1 requests came",
+                                "PROBLEM: dust-model/default may make a namespace or change its label (update dust-app)", "PROBLEM: person may make or change a route in redhat-ai-gateway-infra (patch, patch maas)",
+                                "PROBLEM: dust-install/default may make or change a route in redhat-ai-gateway-infra (update maas)", "PROBLEM: arrivals: 1 requests came",
                                 "PROBLEM: dust-model/default: it got a new key without a named subscription, which is revoked again", "PROBLEM: dust-app/advisor: it got a new key for the subscription dust, which is revoked",
                                 "PROBLEM: dust-install/default: a call without a key was answered"]),
-                              ({"may": [sa + "dust-app:default namespaces/dust-app"]}, ["PROBLEM: dust-app/default may label"]),
-                              ({"open": ["dust-app/advisor key-dust"], "fault2": "stays", "route": "False/NoMatchingParent "}, ["is NOT revoked and may work for 30 days, id: stranger-1", "the gateway says False/NoMatchingParent"])):
+                              ({"rights": [["system:serviceaccounts", "update", "httproutes", ""]], "route": "False/NoMatchingParent "}, ["PROBLEM: dust-app/default may make or change", "the gateway says False/NoMatchingParent"])):
             self.not_passed(change, texts)
 
     def test_a_refusal_that_shows_nothing(self):
         self.quick()
         self.up()
-        for change, texts in (({"can_i": ""}, ["unknown: whether person may label namespace dust-app"]), ({"fault": "no routes"}, ["an admin cannot make one either"]),
-                              ({"fault": "other refusal"}, ["It failed for another reason"]), ({"fault": "broken"}, ["got status 500. That is not a refusal in so many words"]),
-                              ({"fault": "tries end early"}, ["unknown: tries: the list of them is not complete"])):
+        for change, texts in (({"fault": "no rights known"}, ["unknown: whether person may make a namespace"]), ({"fault": "an answer is missing"}, ["unknown: whether person may make a namespace"]),
+                              ({"fault": "no routes"}, ["an admin cannot make one either"]), ({"fault": "other refusal"}, ["It failed for another reason"]),
+                              ({"fault": "no new keys"}, ["unknown: control: the account that has the right gets no key either (status 403)"]),
+                              ({"groups": "dust-app/advisor"}, ["unknown: dust-app/advisor: the cluster gives its token another name or other groups"])):
             self.not_passed(change, texts)
 
     def not_passed(self, change, texts):
-        self.world.update({"fault": "", "fault2": "", "may": [], "open": [], "route": "False/NotAllowedByListeners ", "can_i": "no", **change})
+        self.world.update({"fault": "", "may": [], "open": [], "rights": [], "groups": "", "route": "False/NotAllowedByListeners ", **change})
         code, out = self.run_it("closed")
         self.assertEqual(1, code, change)
         for text in texts + ["NOT PASSED"]:
             self.assertIn(text, out)
-        self.assertNotIn("SECRET", out)
+        self.assertEqual({}, self.world["strangers"])
+
+    def test_a_key_that_a_stranger_got_is_not_forgotten(self):
+        self.quick()
+        self.up()
+        note = lambda: self.world["objects"]["namespace  dust-trial"]["metadata"]["annotations"].get("dust/unsettled")
+        self.world.update(fault="cut", open=["dust-app/advisor key-dust"])   # the pod ends while it revokes: the next one does it
+        code, out = self.run_it("closed")
+        self.assertEqual(1, code)
+        for text in ('"what": "issued", "name": "key-dust", "id": "stranger-2"', "no key of dust-app/advisor is left", "PROBLEM: dust-app/advisor: it got a new key for the subscription dust, and that key is NOT known to be revoked",
+                     "unknown: dust-app/advisor: its tries broke off", "NOT PASSED"):
+            self.assertIn(text, out)
+        self.assertEqual(({}, ""), (self.world["strangers"], note()))
+        for fault in ("stays", "broken for others"):   # not settled: nobody else tries, and neither a new try nor "down" forgets it
+            self.world["fault"] = fault
+            code, out = self.run_it("closed")
+            self.assertEqual(1, code)
+            self.assertIn("it is not known whether a key of", out)
+            owner, left = note(), dict(self.world["strangers"])
+            self.assertTrue(owner)
+            for command, text in (("closed", "an earlier try is not settled"), ("down", "so nothing is removed")):
+                self.world["fault"] = "no list"
+                code, out = self.run_it(command)
+                self.assertEqual((1, owner, left), (code, note(), self.world["strangers"]))
+                self.assertIn(text, out)
+                self.assertIn('"what": "asking"', out, "what the pod wrote is still there")
+            self.world["fault"] = ""
+            whole = json.dumps(self.world)
+            self.run_it("closed")
+            self.assertEqual(({}, ""), (self.world["strangers"], note()))
+        self.world = json.loads(whole)
+        code, out = self.run_it("down")
+        self.assertEqual((0, {}), (code, self.world["strangers"]), out)
+        self.world = {**json.loads(whole), "fault": "no list"}
+        code, out = self.run_it("down", "leave-keys")
+        self.assertEqual(0, code, out)
+        self.assertIn("WARN: a key that an account without the right got can be left", out)
 
     def test_nobody_is_refused_by_a_gateway_that_works_for_nobody(self):
         self.quick()
@@ -369,7 +411,7 @@ class Runner(unittest.TestCase):
             self.refuses("namespace %s is missing" % ns, "calls")
         self.world["objects"] = json.loads(whole)
         for d in self.world["objects"].values():
-            if d["kind"] == "ExternalProvider":
+            if d.get("kind") == "ExternalProvider":
                 d["spec"]["endpoint"] = "model.example.com"
         self.refuses("leads to another address", "down")
         self.world["objects"] = {}

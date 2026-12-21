@@ -53,29 +53,50 @@ def send(w, plan):
     return "\n".join(out) + "\n"
 
 
-def tries(w, account):
-    """What refused_check.py gets for one account. What is in "open" is let in, the fault "broken" answers 500."""
+def tries(w, account, mode):
+    """What refused_check.py gets for one account. What is in "open" is let in. The fault "broken" answers 500, "no new keys"
+    refuses everybody a new key, "cut" ends the pod while a key is being revoked, and "stays" revokes none."""
     sys.path.insert(0, os.path.join(HERE, "trial"))
     import refused_check as r
-    out, names = [], iter(r.TRIES)
+    out, keys, fault = [], w.setdefault("strangers", {}), w.get("fault")
+    right = account == "dust-model/dust-model-client"
+
+    class Cut(Exception):
+        pass
 
     def gateway(method, path, bearer, body=None):
-        if method == "DELETE":
-            return 200, {"status": "active" if w.get("fault2") == "stays" else "revoked"}
-        name = next(names)
-        if w.get("fault") == "broken":
+        if path == r.REVIEW:
+            user, groups = r.identity(account)
+            return 201, {"status": {"userInfo": {"username": user, "groups": groups + ["more"] * (w.get("groups") == account)}}}
+        if fault == "broken" or fault == "broken for others" and not right:
             return 500, {}
-        if "%s %s" % (account, name) not in w.get("open", []):
+        if method == "DELETE":
+            if fault == "cut" and mode == "try":
+                raise Cut
+            if fault == "stays":
+                return 500, {}
+            keys.pop(path.split("/")[-1])
+            return 200, {"status": "revoked"}
+        if path.endswith("/search"):
+            return (403, {}) if fault == "no list" else (200, {"data": [{"id": "from-before", "name": "x"}] + [{"id": k, "name": v[1]} for k, v in keys.items() if v[0] == account]})
+        name = ("key-dust" if "subscription" in body else "key-any") if path == r.KEYS_PATH else {"x": "token-call", "": "call-nothing"}.get(bearer, "call-wrong")
+        if not (right and fault != "no new keys") and "%s %s" % (account, name) not in w.get("open", []):
             return 401 if name in ("call-nothing", "call-wrong") else 403, {}
         if name.startswith("key"):
-            return 201, {"key": "sk-oai-SECRET-of-a-stranger", "id": "stranger-1"}
+            w["issued"] = w.get("issued", 0) + 1
+            keys["stranger-%d" % w["issued"]] = [account, body["name"]]
+            return 201, {"key": "sk-oai-SECRET-of-a-stranger", "id": "stranger-%d" % w["issued"]}
         w["arrivals"] += 1
         w["log"] += [{"n": len(w["log"]), "what": "arrival", "id": w["arrivals"], "port": "right", "method": "POST", "path": "chat", "key": "first"},
                      {"n": len(w["log"]) + 1, "what": "outcome", "id": w["arrivals"], "status": 200, "case": "ok", "checksum": "x"}]
         return 200, {}
 
-    r.attempt(account, "x", lambda line: out.append(json.dumps(line)), gateway, 0)
-    return "\n".join(out[:-1] if w.get("fault") == "tries end early" else out) + "\n"
+    write = lambda line: out.append(json.dumps(line))
+    try:
+        r.clean(account, "x", write, gateway, 0) if mode == "clean" else r.attempt(account, "x", write, gateway, 0, ("key-dust",) if mode == "allow" else tuple(r.TRIES))
+    except Cut:
+        return "\n".join(out) + "\n", "Failed"
+    return "\n".join(out) + "\n", "Complete"
 
 
 def note_of(objects, name, note):
@@ -88,7 +109,8 @@ def make_key(w, objects, args):
 
     def put(name, key_id="", pending=""):
         value = base64.b64encode(("sk-oai-SECRET-of-" + key_id).encode()).decode() if key_id else ""
-        objects["secret dust-app " + name] = {"metadata": {"name": name, "annotations": {"dust/key-id": key_id, "dust/key-pending": pending}}, "data": {"key": value}}
+        old = objects.get("secret dust-app " + name, {"metadata": {}})["metadata"]
+        objects["secret dust-app " + name] = {"metadata": {**old, "name": name, "annotations": {"dust/key-id": key_id, "dust/key-pending": pending}}, "data": {"key": value}}
 
     def new():
         w["made"] = w.get("made", 0) + 1
@@ -137,9 +159,13 @@ def oc(w, args, stdin):
         words[1:2] = words[1].split("/", 1)
     if a == "whoami --show-server":
         return 0, API
-    if a.startswith("auth can-i patch"):
-        who = [x for x in args if x.startswith("--as=")][0][5:]
-        return (0, "yes") if who + " " + args[3] in w.get("may", []) else (1, w.get("can_i", "no"))
+    if a == "create -f - -o json":   # the questions about rights. "rights": who or group, verb, resource, name
+        out = []
+        for x in json.loads(stdin)["items"]:
+            t = x["spec"]["resourceAttributes"]
+            yes = [r for r in w.get("rights", []) if r[0] in [x["spec"]["user"]] + x["spec"]["groups"] and r[1:3] == [t["verb"], t["resource"]] and r[3] in ("", t.get("name"))]
+            out.append(json.dumps({**x, "status": {"allowed": bool(yes), **({"evaluationError": "x"} if w.get("fault") == "no rights known" else {})}}))
+        return 0, "\n".join(out[:-1] if w.get("fault") == "an answer is missing" else out)
     if "--dry-run=server" in args:
         who, where = ([x[5:] for x in args if x.startswith("--as=")] or [""])[0], json.loads(stdin)["metadata"]["namespace"]
         if w.get("fault") == "no routes" or who and w.get("fault") == "other refusal":
@@ -191,11 +217,12 @@ def oc(w, args, stdin):
                         w["pod"] = "trial-model-2/0 "
                 if d["metadata"]["name"] == "trial-watch":
                     d["holds"] = note_of(objects, "advisor-model-next", "key-id")
-                if d["metadata"]["name"] == "trial-refused":
+                if d["metadata"]["name"] in ("trial-refused", "trial-clean"):
                     pod = d["spec"]["template"]["spec"]
                     account = "%s/%s" % (d["metadata"]["namespace"], pod["serviceAccountName"])
                     assert {"name": "ACCOUNT", "value": account} in pod["containers"][0]["env"]
-                    d["log"], d["state"] = tries(w, account), "Complete"
+                    assert w["objects"]["namespace  dust-trial"]["metadata"]["annotations"]["dust/unsettled"] == account
+                    d["log"], d["state"] = tries(w, account, pod["containers"][0]["command"][-1])
                 if d["metadata"]["name"] == "trial-key":
                     env = {e["name"]: e["value"] for e in d["spec"]["template"]["spec"]["containers"][0]["env"]}
                     d["state"] = "Failed" if w.get("fault") == "gateway down" or w.get("fault") == "one key stays" and env["MODE"] == "drop" else "Complete"
@@ -275,7 +302,7 @@ def oc(w, args, stdin):
             return 0, "there " + cell(found[0], "labels", "app.kubernetes.io/managed-by") if found else ""
         if ".status.phase" in form:
             return 0, "there Ready/True" if found else ""
-        for n in ("keys-before", "keys", "windows"):
+        for n in ("keys-before", "keys", "windows", "unsettled"):
             if form == "jsonpath={.metadata.annotations.dust/%s}" % n:
                 return 0, note(found[0], n) if found else ""
         if form == "name":

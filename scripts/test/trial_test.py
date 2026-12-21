@@ -16,16 +16,23 @@ KEYS = {"first": "trial-key-SECRET-1", "second": "trial-key-SECRET-2"}
 
 
 class Refused(unittest.TestCase):
-    """The verdict of refused_check.py."""
+    """The verdicts of refused_check.py."""
     LOG = [{"n": 0, "what": "ready"}]
 
-    def said(self, account="a/x", answer=lambda method, path, bearer, body=None: (403, {})):
-        out = []
-        r.attempt(account, "TOKEN", out.append, answer, 0)
+    def said(self, account="a/x", answer=lambda method, path, bearer, body=None: (403, {}), names=tuple(r.TRIES), run=r.attempt):
+        out, (user, groups) = [], r.identity(account)
+        send = lambda method, path, bearer, body=None: (201, {"status": {"userInfo": {"username": user, "groups": groups}}}) if path == r.REVIEW else answer(method, path, bearer, body)
+        run(account, "TOKEN", out.append, send, 0, **({"names": names} if run is r.attempt else {}))
         return out
 
-    def words(self, *a):
-        out = r.judge(*a)
+    def both(self, *some, revoked="revoked"):
+        """These tries between two controls."""
+        answer = lambda method, path, *_: (200, {"status": revoked}) if method == "DELETE" else (201, {"key": "SECRET", "id": "mine"})
+        control = self.said("a/right", answer, ("key-dust",))
+        return control + [x for one in some for x in one] + control
+
+    def words(self, said, lines=LOG, since=1, accounts=("a/x",)):
+        out = r.judge(said, lines, since, "a/right", list(accounts))
         self.assertNotIn("SECRET", " ".join(out))
         return [x.split(":")[0] for x in out], "\n".join(out)
 
@@ -34,49 +41,110 @@ class Refused(unittest.TestCase):
         self.said(answer=lambda method, path, bearer, body=None: (asked.append((method, path, bearer, body)), (403, {}))[1])
         self.assertEqual([r.KEYS_PATH] * 2 + [r.CHAT] * 3, [x[1] for x in asked])
         with open(os.path.join(HERE, "../../gitops/platform/model/model-key.py")) as f:
-            self.assertIn(json.dumps(r.WANTED), f.read(), "the same request as the one that works")
+            self.assertIn(json.dumps({**r.WANTED, "name": "dust-advisor"}), f.read(), "but for the name it is the request that works")
         self.assertEqual({k: v for k, v in r.WANTED.items() if k != "subscription"}, asked[1][3])
         self.assertEqual(["TOKEN"] * 3 + [""], [x[2] for x in asked[:4]])
         self.assertNotIn(asked[4][2], ("", "TOKEN"))
 
     def test_refused(self):
-        words, _ = self.words(self.said() + self.said("b/y"), self.LOG, 1, ["b/y", "a/x"])
-        self.assertEqual(["ok"] * 11, words)
+        words, _ = self.words(self.both(self.said(), self.said("b/y")), accounts=("a/x", "b/y"))
+        self.assertEqual(["ok"] * 13, words)
 
     def test_not_a_refusal(self):
         for status in (0, 200, 302, 400, 404, 429, 500, 503):
-            words, text = self.words(self.said(answer=lambda *a: (status, {})), self.LOG, 1, ["a/x"])
-            self.assertEqual({"PROBLEM" if status == 200 else "unknown"}, set(words[:5]), text)
+            words, text = self.words(self.both(self.said(answer=lambda *a: (status, {}))))
+            self.assertEqual({"PROBLEM" if status == 200 else "unknown", "ok"}, set(words), text)
+            self.assertNotIn("a/x: a new key for the subscription dust is refused", text)
+
+    def test_the_control(self):
+        no = self.said("a/right", names=("key-dust",))
+        for said in (no + self.said() + no, self.both(self.said())[:-len(no) - 1] + no):
+            self.assertIn("unknown: control", self.words(said)[1])
+        self.assertIn("PROBLEM: a/right: it got a new key for the subscription dust, and that key is NOT known", self.words(self.both(self.said(), revoked="active"))[1])
+        self.assertIn("unknown: tries", self.words(self.said())[1])
 
     def test_a_key_for_a_stranger(self):
-        for gone, key_id, text in (("revoked", "id-1", "is revoked again"), ("active", "id-1", "NOT revoked and may work for 30 days, id: id-1"), ("revoked", "../x", "id: not known"), ("revoked", None, "id: not known")):
+        for gone, key_id, text in (("revoked", "id-1", "is revoked again"), ("active", "id-1", "NOT known to be revoked. It may work for 30 days, id: id-1"), ("revoked", "../x", "id: not known"), ("revoked", None, "id: not known")):
             for status in (201, 500):   # an answer with a key in it counts, whatever its status
-                words, out = self.words(self.said(answer=lambda method, path, *a: (200, {"status": gone}) if method == "DELETE" else (status, {"key": "SECRET", "id": key_id}) if path == r.KEYS_PATH else (403, {})), self.LOG, 1, ["a/x"])
+                said = self.said(answer=lambda method, path, *a: (200, {"status": gone}) if method == "DELETE" else (status, {"key": "SECRET", "id": key_id}) if path == r.KEYS_PATH else (403, {}))
+                words, out = self.words(self.both(said))
                 self.assertEqual(["PROBLEM", "PROBLEM"], words[:2])
                 self.assertIn(text, out)
+                self.assertEqual("revoked again" in text, r.settled(said))
+
+    def test_a_pod_that_ends_at_any_point(self):
+        whole = self.said(answer=lambda method, path, *a: (200, {"status": "revoked"}) if method == "DELETE" else (201, {"key": "SECRET", "id": "id-1"}) if path == r.KEYS_PATH else (403, {}))
+        self.assertTrue(r.settled(whole))
+        self.assertIn({"what": "issued", "name": "key-dust", "id": "id-1"}, whole)
+        for n in range(len(whole)):
+            self.assertFalse(r.settled(whole[:n]), n)
+            self.assertIn("unknown", self.words(self.both(whole[:n]))[0])
+        self.assertIn("NOT known to be revoked", self.words(self.both(whole[:4]))[1])
+        self.assertTrue(r.settled(self.said()))
+        for status in (0, 302, 500, 504):   # the key can have been made all the same
+            self.assertFalse(r.settled(self.said(answer=lambda *a: (status, {}))))
+
+    def test_clean(self):
+        for name, stays, listed, good in ((r.NAME, False, 200, True), ("other", False, 200, True), (r.NAME, True, 200, False), (r.NAME, False, 403, False), (None, False, 200, False)):
+            there = {"id-1": name, "id-2": "other"}
+            def answer(method, path, bearer, body=None):
+                if method == "DELETE":
+                    if not stays:
+                        del there[path.split("/")[-1]]
+                    return 200, {"status": "revoked"}
+                n = body["pagination"]["offset"]
+                return listed, {"data": [{"id": k, "name": v} for k, v in there.items()][n:n + 1], "has_more": n + 1 < len(there)}
+            said = self.said(answer=answer, run=r.clean)
+            self.assertEqual(good, r.settled(said), said)
+            self.assertIn("id-2", there)
+            self.assertEqual("id-1" in there, name != r.NAME or stays or listed != 200)
+
+    def test_rights(self):
+        who, routes = ["a/x", "person"], ["models-as-a-service/one", "redhat-ai-gateway-infra/two"]
+        asked = r.ask(who, routes)["items"]
+        self.assertEqual(2 * (2 * 5 + 15), len(asked))
+        text = lambda change=lambda i, x: {"allowed": False}, some=asked: "\n".join(json.dumps({**x, "status": change(i, x)}, indent=1) for i, x in enumerate(some))
+        judged = lambda *a: [x.split(":")[0] for x in r.rights(text(*a), who, routes)]
+        self.assertEqual(["ok"] * 6, judged())
+        self.assertEqual(["ok"] * 6, [x.split(":")[0] for x in r.rights(json.dumps({"items": [{**x, "status": {"allowed": False}} for x in asked]}), who, routes)])
+        for i, x in enumerate(asked):   # each question counts by itself
+            for status, word in (({"allowed": True}, "PROBLEM"), ({"allowed": False, "evaluationError": "x"}, "unknown"), ({}, "unknown")):
+                self.assertEqual(1, judged(lambda n, _: status if n == i else {"allowed": False}).count(word))
+        self.assertIn("unknown", judged(lambda i, x: {"allowed": False}, asked[1:]))
+        self.assertIn("unknown", [x.split(":")[0] for x in r.rights(text().replace('"system:serviceaccounts:a"', '"other"'), who, routes)])
 
     def test_what_arrived_or_is_not_whole(self):
         said = self.said()
         arrived = self.LOG + [{"n": 1, "what": "arrival", "id": 1}, {"n": 2, "what": "outcome", "id": 1, "status": 401}]
-        self.assertEqual("PROBLEM", self.words(said, arrived, 1, ["a/x"])[0][0])
-        self.assertNotIn("PROBLEM", self.words(said, arrived, 3, ["a/x"])[0])
-        for bad in (said[:-1], said[:2] + said[3:], said + said, [], said + self.said("b/y")):
-            self.assertIn("unknown", self.words(bad, self.LOG, 1, ["a/x"])[0], bad)
+        self.assertEqual("PROBLEM", self.words(self.both(said), arrived)[0][0])
+        self.assertNotIn("PROBLEM", self.words(self.both(said), arrived, 3)[0])
+        for bad in (said[:-1], said[:2] + said[4:], said + said, [], said + self.said("b/y")):
+            self.assertIn("unknown", self.words(self.both(bad))[0], bad)
         for lines, since in ((self.LOG, 0), (self.LOG, 2), ([], 1), (arrived[:2], 2), ([{"n": 1, "what": "ready"}], 1)):
-            self.assertIn("unknown", self.words(said, lines, since, ["a/x"])[0])
-        self.assertIn("unknown", self.words(said, self.LOG, 1, ["a/x", "b/y"])[0])
+            self.assertIn("unknown", self.words(self.both(said), lines, since)[0])
+        self.assertIn("unknown", self.words(self.both(said), accounts=("a/x", "b/y"))[0])
+        said[1]["same"] = False
+        self.assertIn("unknown: a/x: the cluster gives its token another name", self.words(self.both(said))[1])
 
     def test_as_a_command(self):
         with tempfile.TemporaryDirectory() as d:
-            for name, lines in (("tries", self.said()), ("log", self.LOG), ("broken", ["x"])):
+            for name, lines in (("tries", self.both(self.said())), ("one", self.said()), ("log", self.LOG), ("broken", ["x"]), ("cut", self.said()[:-1])):
                 with open(d + "/" + name, "w") as f:
                     f.write("".join(json.dumps(x) + "\n" for x in lines))
-            run = lambda *a: subprocess.run([sys.executable, "-I", os.path.join(HERE, "trial/refused_check.py"), *a], stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode
-            self.assertEqual(0, run("judge", d + "/tries", d + "/log", "since=1", "a/x"))
-            self.assertEqual(2, run("judge", d + "/broken", d + "/log", "since=1", "a/x"))
-            self.assertEqual(2, run("judge", d + "/tries", d + "/none", "since=1", "a/x"))
-            for wrong in ((), ("judge", d + "/tries", d + "/log", "since=1"), ("judge", d + "/tries", d + "/log", "a/x", "b/y"), ("try", "x")):
-                self.assertEqual(3, run(*wrong))
+            run = lambda *a: subprocess.run([sys.executable, "-I", os.path.join(HERE, "trial/refused_check.py"), *a], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            code = lambda *a: run(*a).returncode
+            self.assertEqual(0, code("judge", d + "/tries", d + "/log", "since=1", "allowed=a/right", "a/x"))
+            self.assertEqual(2, code("judge", d + "/broken", d + "/log", "since=1", "allowed=a/right", "a/x"))
+            self.assertEqual(2, code("judge", d + "/tries", d + "/none", "since=1", "allowed=a/right", "a/x"))
+            self.assertEqual([0, 1, 2], [code("settled", d + "/" + n) for n in ("one", "cut", "broken")])
+            asked = json.loads(run("ask", "a/x", "person", "route=models-as-a-service/one").stdout)
+            with open(d + "/answers", "w") as f:
+                f.write("".join(json.dumps({**x, "status": {"allowed": False}}) for x in asked["items"]))
+            self.assertEqual(0, code("rights", d + "/answers", "a/x", "person", "route=models-as-a-service/one"))
+            self.assertEqual(2, code("rights", d + "/answers", "a/x", "person", "route=models-as-a-service/two"))
+            self.assertEqual(2, code("rights", d + "/log", "a/x"))
+            for wrong in ((), ("judge", d + "/tries", d + "/log", "since=1", "allowed=a/right"), ("judge", d + "/tries", d + "/log", "a/x", "b/y"), ("try", "x"), ("ask",), ("ask", "x"), ("rights", d + "/log")):
+                self.assertEqual(3, code(*wrong), wrong)
 
 
 class Client(unittest.TestCase):

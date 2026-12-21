@@ -207,14 +207,14 @@ J
 }
 
 # ---- who has no right --------------------------------------------------------------------------------------------
-GW_LABEL=maas.opendatahub.io/gateway-access-default-tenant ROUTES=httproutes.gateway.networking.k8s.io
+ROUTES=httproutes.gateway.networking.k8s.io ENTITLED=dust-model/dust-model-client
 STRANGERS="dust-model/default dust-app/default dust-app/advisor dust-app/model-key dust-install/default"   # advisor: the backend, later
 route() {   # $1 namespace. A route to nothing: also where it is accepted, it leads nowhere
   echo '{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": {"name": "trial-route", "namespace": "'"$1"'", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
     "spec": {"parentRefs": [{"name": "maas-default-gateway", "namespace": "openshift-ingress"}], "rules": [{"matches": [{"path": {"type": "Exact", "value": "/trial-closed"}}]}]}}'
 }
-routes_closed() {   # one line for each question, as the judge writes them
-  local i state="" ns who as out
+routes_closed() {   # one line for each question, as the judge writes them. $1 where the answers about rights go
+  local i state="" ns who user out names="" got
   oc delete $ROUTES trial-route -n dust-trial --ignore-not-found --wait --timeout=60s >/dev/null || fail "cannot remove the last trial-route"
   route dust-trial | oc create -f - >/dev/null || fail "cannot write a route in dust-trial"
   for i in $(seq 1 24); do
@@ -228,76 +228,110 @@ routes_closed() {   # one line for each question, as the judge writes them
     *) echo "unknown: route from a namespace without the label: the gateway says ${state:-nothing about it}";;
   esac
   oc delete $ROUTES trial-route -n dust-trial --wait --timeout=60s >/dev/null || fail "cannot remove trial-route in dust-trial"
-  for ns in $KEYNS redhat-ai-gateway-infra; do   # asked for with --dry-run=server: rights and rules are looked at, nothing is written
+  for ns in $KEYNS redhat-ai-gateway-infra; do   # tried with --dry-run=server: rights and rules are looked at, nothing is written
+    got="$(oc get $ROUTES -n $ns -o name)" || fail "cannot read the routes in $ns"
+    for i in $got; do names="$names route=$ns/${i##*/}"; done
     if ! route $ns | oc create --dry-run=server -f - >/dev/null 2>&1; then echo "unknown: route in $ns: an admin cannot make one either, so a refusal shows nothing"; continue; fi
-    for who in $STRANGERS dust-model/dust-model-client person; do
-      as="system:serviceaccount:${who/\//:}"; set -- "--as=$as"
-      if [ $who = person ]; then as=trial-person; set -- --as=$as --as-group=system:authenticated --as-group=system:authenticated:oauth; fi
-      if out="$(route $ns | oc create --dry-run=server "$@" -f - 2>&1)"; then echo "PROBLEM: route in $ns: $who may make one"
+    for who in $STRANGERS $ENTITLED person; do
+      if [ $who = person ]; then user=trial-person; set -- --as-group=system:authenticated --as-group=system:authenticated:oauth
+      else user="system:serviceaccount:${who/\//:}"; set -- --as-group=system:authenticated --as-group=system:serviceaccounts "--as-group=system:serviceaccounts:${who%/*}"; fi
+      if out="$(route $ns | oc create --dry-run=server "--as=$user" "$@" -f - 2>&1)"; then echo "PROBLEM: route in $ns: $who may make one"
       else case "$out" in
-        *"(Forbidden)"*"User \"$as\" cannot create resource \"httproutes\""*) echo "ok: route in $ns: $who may not make one";;
+        *"(Forbidden)"*"User \"$user\" cannot create resource \"httproutes\""*) echo "ok: route in $ns: $who may not make one";;
         *) echo "unknown: route in $ns: whether $who may make one. It failed for another reason";;
       esac; fi
-      may "$who" "change a route in $ns" patch $ROUTES -n $ns "$@"
     done
   done
-  for who in $STRANGERS dust-model/dust-model-client person; do   # with the label its own namespace could have routes
-    as="system:serviceaccount:${who/\//:}"; set -- "--as=$as"
-    [ $who != person ] || set -- --as=trial-person --as-group=system:authenticated --as-group=system:authenticated:oauth
-    ns="${who%%/*}"; [ $who != person ] || ns=dust-app
-    may "$who" "label namespace $ns" patch "namespaces/$ns" "$@"
-  done
+  # Every verb and every name by itself, in one request
+  "$PY" -I $HERE/refused_check.py ask $STRANGERS $ENTITLED person $names | oc create -f - -o json > "$1" || fail "the cluster does not answer the questions about rights"
+  "$PY" -I $HERE/refused_check.py rights "$1" $STRANGERS $ENTITLED person $names || true   # its lines say it
 }
-may() {   # $1 who, $2 what, the rest: for oc auth can-i. It ends with 1 for "no" and also for an error, so the word counts
-  local who="$1" what="$2" word; shift 2
-  word="$(oc auth can-i "$@" 2>/dev/null)" || true
-  case "$word" in no|"no - "*) echo "ok: $who may not $what";; yes) echo "PROBLEM: $who may $what";; *) echo "unknown: whether $who may $what";; esac
-}
-tries() {   # $1 namespace, $2 account. Its own token and nothing else is in the pod
-  local i state=""
-  oc delete job trial-refused -n "$1" --ignore-not-found --cascade=foreground --wait --timeout=60s >/dev/null || fail "cannot remove the last Job trial-refused in $1"
-  oc create -f - >/dev/null <<J || fail "cannot start the tries of $1/$2"
-{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "trial-refused", "namespace": "$1", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
- "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 300, "template": {"spec": {"restartPolicy": "Never", "serviceAccountName": "$2",
+refused_job() {   # $1 Job, $2 <namespace>/<account>, $3 try, allow or clean. Its own token and nothing else is in the pod
+  local ns="${2%/*}"
+  oc create -f - >/dev/null <<J
+{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "$1", "namespace": "$ns", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
+ "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 300, "template": {"metadata": {"labels": {"dust/job": "model-key"}}, "spec": {"restartPolicy": "Never", "serviceAccountName": "${2#*/}",
   "containers": [{"name": "tries", "image": "image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest",
-    "command": ["python3", "-I", "/code/refused_check.py", "try"],
-    "env": [{"name": "GATEWAY", "value": "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local"}, {"name": "ACCOUNT", "value": "$1/$2"}],
+    "command": ["python3", "-I", "/code/refused_check.py", "$3"],
+    "env": [{"name": "GATEWAY", "value": "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local"}, {"name": "ACCOUNT", "value": "$2"}],
     "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}},
     "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}, "readOnlyRootFilesystem": true, "runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}},
     "volumeMounts": [{"name": "code", "mountPath": "/code", "readOnly": true}]}],
   "volumes": [{"name": "code", "configMap": {"name": "trial-code"}}]}}}}
 J
+}
+job_ended() {   # $1 Job, $2 namespace. Waits. Also true when there is none
+  local i state
   for i in $(seq 1 70); do
-    state="$(oc get job trial-refused -n "$1" -o jsonpath='there {range .status.conditions[?(@.status=="True")]}{.type} {end}' 2>/dev/null)" || state=""
-    case "$state" in *" Complete "*|*" Failed "*) break;; esac
+    state="$(oc get job "$1" -n "$2" --ignore-not-found -o jsonpath='there {range .status.conditions[?(@.status=="True")]}{.type} {end}')" || return 1
+    case "$state" in ""|*" Complete "*|*" Failed "*) return 0;; esac
     sleep "${WAIT_S:-5}"
   done
-  # Also after a failure: a key that was made is in this log. The judge sees that the list is not whole
-  oc logs job/trial-refused -n "$1" >> "$3" || fail "cannot read what $1/$2 got"
+  return 1
+}
+no_job() { oc delete job "$1" -n "$2" --ignore-not-found --cascade=foreground --wait --timeout=60s >/dev/null; }
+# The note dust/unsettled on namespace dust-trial: the accounts of which a key can be left. An account is written there before
+# its tries start, and taken off only when it is known that none is left. As long as one is there, "down" removes nothing
+unsettled() { oc get namespace dust-trial -o jsonpath='{.metadata.annotations.dust/unsettled}'; }
+unsettled_is() { oc annotate namespace dust-trial --overwrite "dust/unsettled=$1" >/dev/null; }
+tries() {   # $1 <namespace>/<account>, $2 try or allow, $3 file for what it printed
+  local ns="${1%/*}" part
+  part="$(mktemp "${TMPDIR:-/tmp}/trial.XXXXXX")" || fail "cannot write a temporary file"
+  no_job trial-refused "$ns" || fail "cannot remove the last Job trial-refused in $ns"
+  unsettled_is "$1" || fail "cannot write down that $1 may get a key, so it does not try"
+  refused_job trial-refused "$1" "$2" || fail "cannot start the tries of $1"
+  job_ended trial-refused "$ns" || fail "the tries of $1 did not come to their end"
+  oc logs job/trial-refused -n "$ns" > "$part" || fail "cannot read what $1 got"
+  cat "$part" >> "$3"
+  if "$PY" -I $HERE/refused_check.py settled "$part" >/dev/null; then unsettled_is "" || fail "cannot write on namespace dust-trial"
+  else rm -f "$part"; settle || fail "so no other account tries. When the gateway answers run the part closed again, or trial.sh down"; fi
+  rm -f "$part"
+}
+settle() {   # the accounts in the note: revokes what they got. 1: it is not known that nothing is left
+  local who ns part rc=0
+  who="$(unsettled)" || return 1
+  [ -n "$who" ] || return 0
+  [[ "$who" =~ ^[a-z0-9-]+/[a-z0-9-]+$ ]] || { echo "the note dust/unsettled on namespace dust-trial cannot be understood"; return 1; }
+  ns="${who%/*}"
+  job_ended trial-refused "$ns" || { echo "the tries of $who are still running, or cannot be read"; return 1; }
+  echo "the tries of $who did not end well. What they wrote:"
+  oc logs job/trial-refused -n "$ns" 2>/dev/null || echo "nothing that can be read"
+  part="$(mktemp "${TMPDIR:-/tmp}/trial.XXXXXX")" || return 1
+  if code "$ns" && no_job trial-clean "$ns" && refused_job trial-clean "$who" clean && job_ended trial-clean "$ns" && oc logs job/trial-clean -n "$ns" > "$part" \
+    && "$PY" -I $HERE/refused_check.py settled "$part" >/dev/null && unsettled_is ""; then echo "no key of $who is left"
+  else echo "it is not known whether a key of $who is left"; rc=1; fi
+  rm -f "$part"
+  return $rc
 }
 closed() {
-  local name who ns rc=0 since before bound=""
+  local name who ns rc=0 since before bound="" all
   part unchanged || return 1   # the gateway works, and with the right key it answers
-  key_job list || fail "the gateway does not list the keys of the account that has the right, so a refusal of the others shows nothing"
   owned all
+  settle || fail "an earlier try is not settled, so no new one is made"
+  key_job list && all="$(sorted)" || fail "the gateway does not list the keys of the account that has the right, so a refusal of the others shows nothing"
   name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-closed"
-  routes_closed > "$name-routes.txt"
   oc apply -f - >/dev/null <<<'{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "advisor", "namespace": "dust-app", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}}}' || fail "cannot make the account of the backend"
+  routes_closed "$name-rights.json" > "$name-routes.txt"
   for who in $STRANGERS; do bound="$bound${bound:+, }{\"kind\": \"ServiceAccount\", \"namespace\": \"${who%/*}\", \"name\": \"${who#*/}\"}"; done
   oc apply -f - >/dev/null <<<'{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "trial-refused-image", "namespace": "dust-install", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
     "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "system:image-puller"}, "subjects": ['"$bound"']}' || fail "cannot give the accounts the image"
   for ns in dust-app dust-model dust-install; do code $ns || fail "cannot write the code in $ns"; done
+  # The account that has the right gets a key too, before and after the others. "down" must know that
+  oc annotate namespace dust-trial --overwrite dust/keys=possible >/dev/null || fail "cannot write down that there will be a key, so none is made"
   service_log "$name-before.log"; before="$POD"; since="$(wc -l < "$name-before.log" | tr -d ' ')"
   : > "$name-tries.jsonl"
-  for who in $STRANGERS; do tries "${who%/*}" "${who#*/}" "$name-tries.jsonl"; done
+  tries $ENTITLED allow "$name-tries.jsonl"
+  for who in $STRANGERS; do tries "$who" try "$name-tries.jsonl"; done
+  tries $ENTITLED allow "$name-tries.jsonl"
   sleep "$SETTLE"
   service_log "$name-after.log"
   [ "$POD" = "$before" ] || fail "the made-up service was replaced during the tries, so its log is not complete"
-  "$PY" -I $HERE/refused_check.py judge "$name-tries.jsonl" "$name-after.log" "since=$since" $STRANGERS > "$name-judge.txt" || rc=$?
+  "$PY" -I $HERE/refused_check.py judge "$name-tries.jsonl" "$name-after.log" "since=$since" "allowed=$ENTITLED" $STRANGERS > "$name-judge.txt" || rc=$?
   { echo "==> closed"; cat "$name-routes.txt" "$name-judge.txt"; } | tee "$name-verdict.txt"; rm -f "$name-routes.txt" "$name-judge.txt"
   grep -q '^ok: route from a namespace without the label' "$name-verdict.txt" && ! grep -Eq '^(PROBLEM|unknown):' "$name-verdict.txt" || rc=1
   # and still: so a gateway that broke in between, and refuses everybody, does not pass
-  key_job list && part unchanged || { echo "the gateway does not work any more for the account that has the right, so the refusals show nothing"; rc=1; }
+  key_job list && [ "$(sorted)" = "$all" ] || { echo "the account that has the right has other keys than before, or the gateway does not list them"; rc=1; }
+  part unchanged || { echo "the gateway does not work any more for the account that has the right, so the refusals show nothing"; rc=1; }
   [ $rc = 0 ] && echo "passed: $name-verdict.txt" || { echo "NOT PASSED: $name-verdict.txt"; return 1; }
 }
 
@@ -516,6 +550,8 @@ down() {
   ours || fail "there is no trial. Nothing is changed"
   owned
   keys="$(oc get namespace dust-trial -o jsonpath='{.metadata.annotations.dust/keys}')" || fail "cannot read namespace dust-trial. Nothing is changed"
+  settle || { [ "${1:-}" = leave-keys ] && echo "WARN: a key that an account without the right got can be left. It works until it ends, 30 days at most"; } \
+    || fail "it is not known whether all keys of the trial are revoked, so nothing is removed. To go on without that: trial.sh down leave-keys"
   case "$keys" in
     ""|revoked) ;;   # none was ever made, or an earlier run got this far
     *)
