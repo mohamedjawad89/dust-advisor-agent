@@ -9,12 +9,16 @@ reaches any more is not looked at, because a push does not send it.
                                                         names that must not be public there, outside this repository
 
 It names the place and the kind of a finding, never the text. A path or a branch name that is itself a finding is not
-printed either: it gets the id of a commit or object, or its number in a list of git. It also lists who wrote the commits, how many large files
-and archives there are, and branches and tags, for the person who approves the push. It cannot find everything.
+printed either: it gets the id of a commit or object, or its number in a list of git. A commit or tag by anybody but the
+expected author is a finding too: without an author set, git takes the name of the computer. It also lists how many authors,
+large files and archives there are, and branches and tags, for the person who approves the push. It cannot find everything.
 Python 3.9 and git, no network."""
-import os, re, subprocess, sys
+import hashlib, os, re, subprocess, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+# Who may be author, committer or tagger: the SHA-256 of "Name <address>", as printed by
+# git log -1 --format="%an <%ae>" | tr -d "\n" | shasum -a 256
+AUTHORS = {"63702254b75977ac8da379f6b06ccafbb3fdbd83f2a1291613b18c1d02a4e90d"}
 KINDS = {
     "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     "key of a model service": r"\bsk-[A-Za-z0-9_-]{12,}",
@@ -129,8 +133,12 @@ def scan(root, private=()):
             if int(size) > LARGE or re.search(ARCHIVE, names[sha], re.I):
                 big.add("%s (%d kB)" % (shown, int(size) // 1024))
             check("%s in history (%s)" % (shown, sha[:10]), body.decode("utf-8", "replace"))
-        elif kind in ("commit", "tag"):   # without its first lines: those name the author, who is listed below
+        elif kind in ("commit", "tag"):   # its first lines name the author, who is only compared
             head, _, text = body.decode("utf-8", "replace").partition("\n\n")
+            for role in ("author", "committer") if kind == "commit" else ("tagger",):
+                who = re.search((r"^%s (.*) \d+ [+-]\d+$" % role).encode(), body.partition(b"\n\n")[0], re.M)
+                if not who or hashlib.sha256(who[1]).hexdigest() not in AUTHORS:
+                    findings.add("%s %s: the %s is not the expected one" % (kind, sha[:10], role))
             check("message of %s %s" % (kind, sha[:10]), text)
             for line in head.splitlines():
                 if kind == "tag" and line.startswith("tag "):

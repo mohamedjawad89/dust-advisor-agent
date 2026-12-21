@@ -1071,6 +1071,7 @@ class Status(unittest.TestCase):
 
 class Public(unittest.TestCase):
     """scripts/test/public-test.py on a repository made here. The findings are put together here, so that this file has none."""
+    ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}   # an author that is set here would win over -c
     FOUND = {"private key": "-----BEGIN RSA " + "PRIVATE KEY-----", "key of a model service": "sk-" + "or-v1-0a1b2c3d4e5f", "token of a Git host": "ghp_" + "a1" * 18, "key of a cloud": "AKIA" + "ABCDEFGH12345678",
              "token of a chat service": "xoxb-" + "1234567890-ab", "token of OpenShift": "sha256~" + "Ab1" * 14, "signed token": "eyJ" + "hbGciOiJSUzI1NiJ9." + "eyJ" + "zdWIiOiIxMjM0In0", "sign-in in an address": "https://me:" + "pw1@host.invalid/x",
              "password or key in a setting": "PROVIDER_KEY=" + "qwertyuiop", "address of a model service": "PROVIDER_ENDPOINT=" + "https://models.real-service.net/v1", "local path": "/Users/" + "somebody/work", "private address": "10." + "20.30.40", "e-mail address": "me@" + "company.com", "address of a cluster": "https://console.apps." + "real-cluster.net"}
@@ -1081,11 +1082,13 @@ class Public(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("public_test", os.path.join(ROOT, "scripts/test/public-test.py"))
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
+        self.expected, = self.m.AUTHORS
+        self.m.AUTHORS = {hashlib.sha256(b"t <t@example.com>").hexdigest()}
         self.git("init", "-q", "-b", "main")
         self.put("a.txt", "fine: sk-test-0123456789ab, noreply@anthropic.com, me@example.com, https://x.apps.example.com, 11.20.30.40\n")
 
     def git(self, *a):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", self.dir, *a], check=True, stdout=subprocess.PIPE)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", self.dir, *a], check=True, stdout=subprocess.PIPE, env=self.ENV)
 
     def put(self, name, text, message="more"):
         with open(self.dir + "/" + name, "w") as f:
@@ -1152,7 +1155,8 @@ class Public(unittest.TestCase):
         key = "sk-" + "or-v1-0a1b2c3d4e5f"
         out = lambda *env: subprocess.run([sys.executable, self.dir + "/scripts/test/public-test.py"], env={"PATH": os.environ["PATH"], **dict(env)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         os.makedirs(self.dir + "/scripts/test")
-        shutil.copy(os.path.join(ROOT, "scripts/test/public-test.py"), self.dir + "/scripts/test")
+        with open(os.path.join(ROOT, "scripts/test/public-test.py")) as f, open(self.dir + "/scripts/test/public-test.py", "w") as g:
+            g.write(f.read().replace(self.expected, *self.m.AUTHORS))
         self.git("add", "-A")
         self.git("commit", "-qm", "the test")
         r = out()
@@ -1171,6 +1175,27 @@ class Public(unittest.TestCase):
             f.write("Somebody(\n")
         r = out(("PRIVATE_WORDS", self.dir + "/words"))
         self.assertEqual((1, "private word 1 is not a regular expression\n"), (r.returncode, r.stdout))
+
+    def test_a_wrong_author(self):
+        """As author, committer or tagger, also in an older commit, on another branch, and when only the address differs."""
+        def commit(**who):
+            env = {"GIT_%s_%s" % (role.upper(), part): v for role, (name, mail) in who.items() for part, v in (("NAME", name), ("EMAIL", mail))}
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", self.dir, "commit", "-q", "--allow-empty", "-m", "x"], check=True, env={**self.ENV, **env})
+            return subprocess.check_output(["git", "-C", self.dir, "rev-parse", "HEAD"], universal_newlines=True)[:10]
+        self.git("checkout", "-q", "-b", "side")
+        want = ["commit %s: the author is not the expected one" % commit(author=("t", "t@machine.example.com")), "commit %s: the committer is not the expected one" % commit(committer=("T", "t@example.com"))]
+        both = commit(author=("t", "me@example.com"), committer=("t", "me@example.com"))
+        want += ["commit %s: the %s is not the expected one" % (both, role) for role in ("author", "committer")]
+        commit()
+        self.git("checkout", "-q", "main")
+        self.assertEqual(sorted(want), self.m.scan(self.dir)[0])
+        self.assertNotIn("machine", "".join(self.m.scan(self.dir)[0]))
+        self.git("branch", "-D", "side")
+        self.git("tag", "-am", "fine", "v1")
+        self.assertEqual([], self.m.scan(self.dir)[0])
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=me@example.com", "-C", self.dir, "tag", "-am", "x", "v2"], check=True, env=self.ENV)
+        found, = self.m.scan(self.dir)[0]
+        self.assertRegex(found, r"^tag \w{10}: the tagger is not the expected one$")
 
     def test_links_are_not_followed(self):
         with tempfile.TemporaryDirectory() as other:
