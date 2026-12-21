@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Installs the dust advisor demo on OpenShift 4.22. Needs oc, signed in as a cluster admin, and git.
 #   ./install.sh                 install, or run every step again
-#   ./install.sh --step <name>   run one step again: operators rhoai secrets
-#                                (secrets writes the model keys from install.env to the cluster again)
+#   ./install.sh --step <name>   run one step again: operators rhoai gateway secrets model-key
+#                                secrets writes the model keys from install.env to the cluster again. After a change of
+#                                an address or a model name run ./install.sh without --step
+#                                model-key makes a new gateway key, switches to it and revokes the old one
 # It starts two Argo CD applications and watches them. Their steps run as Jobs in the cluster (scripts/install-step.sh).
 # Settings: install.env (see install.env.example), or the file named in INSTALL_ENV.
 # A model key goes from install.env to one Secret, through standard input. It is never an argument, a setting of Argo CD,
@@ -157,6 +159,7 @@ write_keys() {
 if [ "$MODE" = step ]; then
   # The Job of the last install, started again: same commit, same settings.
   lock
+  if [ "$STEP" = model-key ]; then scripts/model-key.sh renew; exit; fi   # small Jobs of its own, without the admin right
   if [ "$STEP" = secrets ]; then
     write_keys
     there="$(oc get job install-secrets -n $NS --ignore-not-found -o name)" || die "cannot read the Jobs in $NS"

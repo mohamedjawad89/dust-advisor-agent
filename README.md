@@ -13,7 +13,7 @@ What exists so far:
 | `scenario/` | The sample manual. The sample day itself is in `contracts/fixtures/` |
 | `apps/tools/` | The tool server: seven read-only tools that apply the rule |
 | `apps/advisor/` | The advisor service. So far: the replay clock, the frozen snapshot and the view of one moment |
-| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, the dashboard, model registry and MLflow parts of OpenShift AI, and its model gateway with what that needs (Connectivity Link, a database, monitoring of user workloads). The models and the gateway key are not there yet. **Not run on a cluster yet** |
+| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, the dashboard, model registry and MLflow parts of OpenShift AI, and its model gateway with what that needs (Connectivity Link, a database, monitoring of user workloads). It puts up to two models behind that gateway and makes the gateway key, which works for 30 days. **Not run on a cluster yet** |
 | `scripts/test/` | Offline tests |
 | `scripts/test/model-kit/` | A fake model provider with seventeen cases, for work without an account |
 
@@ -21,5 +21,7 @@ Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` and
 `scripts/test/install-test.sh` checks the installer without a cluster (Python with PyYAML, helm).
 
 Rights on the cluster: the installer's own account is cluster admin while its steps run, and is meant to lose that at the end. If the last step does not take it away, a CronJob in the cluster does: it looks every five minutes and removes the right when the work is over or the right is older than four hours. It can only do that while the cluster runs it and lets it read. To check: `oc get clusterrolebinding | grep dust-installer-`. The controller of OpenShift GitOps (Argo CD) becomes cluster admin and stays it. Use a cluster of your own for this demo.
+
+New gateway key, for example before a demo: `./install.sh --step model-key`. It makes a key, tests it with one short call, switches to it, and only then revokes the old one. Small Jobs do this with rights on the three Secrets of the key; none of them is cluster admin.
 
 Licence: Apache 2.0, see `LICENSE`. `NOTICES` lists copied code.

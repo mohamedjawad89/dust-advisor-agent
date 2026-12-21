@@ -1,0 +1,141 @@
+# The accounts, rights and Jobs that make and renew the gateway key. What each part does: model-key.py.
+apiVersion: v1
+kind: Namespace
+metadata: {name: dust-app}   # the dashboard, the backend and the Secrets of the key
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dust-model   # only creates and revokes keys
+  labels: {pod-security.kubernetes.io/enforce: restricted}
+---
+# The one account that the gateway lets create keys and call the models (models.py). It cannot read any Secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: dust-model-client, namespace: dust-model}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: model-key, namespace: dust-app}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: model-key-next, namespace: dust-app}
+rules: [{apiGroups: [""], resources: [secrets], resourceNames: [advisor-model-next], verbs: [patch]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: model-key-next, namespace: dust-app}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: model-key-next}
+subjects: [{kind: ServiceAccount, name: dust-model-client, namespace: dust-model}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: model-key, namespace: dust-app}
+rules: [{apiGroups: [""], resources: [secrets], resourceNames: [advisor-model, advisor-model-next, advisor-model-previous], verbs: [get, patch]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: model-key, namespace: dust-app}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: model-key}
+subjects: [{kind: ServiceAccount, name: model-key, namespace: dust-app}]
+---
+# The Jobs use the image of the installer, for its Python.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: model-key-image, namespace: dust-install}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:image-puller"}
+subjects:
+  - {kind: ServiceAccount, name: dust-model-client, namespace: dust-model}
+  - {kind: ServiceAccount, name: model-key, namespace: dust-app}
+---
+# The Jobs of the key reach the gateway, the cluster's own API and DNS. Nothing reaches them. The API is not a pod, so
+# only its port can be named here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: model-key, namespace: dust-model}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-ingress}}, podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: maas-default-gateway}}}]
+      ports: [{port: 443}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
+      ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
+    - ports: [{port: 6443}]
+---
+# The Jobs of the key reach the gateway, the cluster's own API and DNS. Nothing reaches them. The API is not a pod, so
+# only its port can be named here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: model-key, namespace: dust-app}
+spec:
+  podSelector: {matchLabels: {dust/job: model-key}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-ingress}}, podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: maas-default-gateway}}}]
+      ports: [{port: 443}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
+      ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
+    - ports: [{port: 6443}]
+---
+# Never runs by itself. scripts/model-key.sh starts a Job from it for each part of the work.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: model-key
+  namespace: dust-model
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels: {dust/job: model-key}
+        spec:
+          serviceAccountName: dust-model-client
+          restartPolicy: Never
+          containers:
+            - name: model-key
+              image: image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest
+              command: [python3, -I, /code/model-key.py]
+              env: [{name: MODELS, valueFrom: {configMapKeyRef: {name: dust-models, key: names}}}]
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+              volumeMounts: [{name: code, mountPath: /code, readOnly: true}]
+          volumes: [{name: code, configMap: {name: model-key-code}}]
+---
+# Never runs by itself. scripts/model-key.sh starts a Job from it for each part of the work.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: model-key
+  namespace: dust-app
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels: {dust/job: model-key}
+        spec:
+          serviceAccountName: model-key
+          restartPolicy: Never
+          containers:
+            - name: model-key
+              image: image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest
+              command: [python3, -I, /code/model-key.py]
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+              volumeMounts: [{name: code, mountPath: /code, readOnly: true}]
+          volumes: [{name: code, configMap: {name: model-key-code}}]
