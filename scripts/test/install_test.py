@@ -674,15 +674,22 @@ class Images(unittest.TestCase):
     URL = "https://git.example.com/dust.git"
     WRITES = ("apply", "create", "start-build", "patch", "delete", "replace")
 
-    def run_it(self, *state, script="images.sh", code=0, **env):
+    def image(self, app, number, live=None, **other):
+        """What the cluster says of an image and its build. live: the digest under the tag, when it is another one."""
+        b = {"phase": "Complete", "digest": "sha256:" + str(number) * 64, "to": app + ":" + COMMIT, "uri": self.URL, "ref": COMMIT, "commit": COMMIT, "file": "apps/Containerfile", "args": "APP=%s," % app, "sent": "", **other}
+        return [["get istag %s:" % app, 0, b["digest"] if live is None else live], ["get builds .*buildconfig=%s " % app, 0, "Failed||||||||\n" + "|".join(b.values()) + "\n"]]
+
+    def run_it(self, *state, script="images.sh", code=0, there=False, **env):
+        """there: the images are there before. Else each one appears when its build was started."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        for name, text in (("oc", FAKE), ("sleep", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
+        fake = FAKE if there else FAKE.replace("for pattern, code", "if args.startswith('get istag') and 'start-build ' + args.split()[2].split(':')[0] + ' ' not in open(here + '/calls').read():\n    sys.exit(0)\nfor pattern, code", 1)
+        for name, text in (("oc", fake), ("sleep", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
             with open(d + "/" + name, "w") as f:
                 f.write(text)
             os.chmod(d + "/" + name, 0o755)
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + [["start-build tools", 0, "build.build.openshift.io/tools-7"], ["start-build advisor", 0, "build.build.openshift.io/advisor-4"], ["get build ", 0, "Complete|" + COMMIT]], f)
+            json.dump(list(state) + self.image("advisor", 2) + self.image("tools", 1) + [["start-build tools", 0, "build.build.openshift.io/tools-7"], ["start-build advisor", 0, "build.build.openshift.io/advisor-4"], ["get build ", 0, "Complete|" + COMMIT]], f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "REPO_URL": self.URL, "REPO_COMMIT": COMMIT, "BUILD_TRIES": "3", **env},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         self.calls = []
@@ -709,21 +716,58 @@ class Images(unittest.TestCase):
         self.assertEqual(["start-build tools -n dust-build -o name", "start-build advisor -n dust-build -o name"], self.writes[1:])
 
     def test_an_image_that_is_there_is_not_built_again(self):
-        self.run_it(["get istag tools:" + COMMIT, 0, "imagestreamtag/x"])
+        out = self.run_it(there=True)
+        self.assertEqual(1, len(self.writes), out)
+        self.assertIn("tools: the image of this commit is there (sha256:111", out)
+        self.run_it(["get istag advisor", 0, ""], there=True, code=1)
         self.assertEqual(["start-build advisor -n dust-build -o name"], self.writes[1:])
+
+    def test_a_tag_without_proof_is_built_again(self):
+        other = "f" * 40
+        for change in (dict(live="sha256:" + "9" * 64), dict(commit=other), dict(commit=""), dict(ref="main"), dict(uri="https://git.example.com/other.git"), dict(to="advisor:latest"), dict(phase="Failed"), dict(digest="", live="sha256:" + "9" * 64),
+                       dict(args="APP=tools,"), dict(args="APP=advisor,X=1,"), dict(file="Containerfile"), dict(sent='{"asFile":""}')):
+            out = self.run_it(*self.image("advisor", 2, **change), there=True, code=1)   # and what is there stays wrong
+            self.assertEqual(["start-build advisor -n dust-build -o name"], self.writes[1:], change)
+            self.assertIn("no build that proves where it is from", out)
+            self.assertIn("FAILED: no image for: advisor", out)
+        self.run_it(["get builds .*=advisor ", 0, ""], there=True, code=1)   # its build is gone
+        self.assertEqual(1, len(self.writes[1:]))
+        for what in ("get istag advisor", "get builds .*=advisor "):
+            self.assertIn("cannot read the images and builds", self.run_it([what, 1, "forbidden"], there=True, code=1))
+            self.assertEqual(1, len(self.writes))
+
+    def test_an_image_that_does_not_appear_after_the_build(self):
+        self.assertIn("the image with the tag of this commit is missing", self.run_it(["get istag advisor:", 0, ""], code=1))
+        out = self.run_it(*self.image("advisor", 2, live="sha256:" + "9" * 64), code=1)   # somebody moved the tag
+        self.assertIn("is sha256:" + "9" * 64 + ", which is not from it", out)
+        self.assertIn("tools: built (sha256:111", out)
+
+    @unittest.skipUnless(shutil.which("oc"), "needs oc")
+    def test_what_oc_makes_of_the_question(self):
+        self.run_it()
+        with open(os.path.join(ROOT, "gitops/platform/build/build.yaml")) as f:
+            config = next(d for d in yaml.safe_load_all(f.read().replace("@REPO_URL@", self.URL).replace("@REPO_COMMIT@", COMMIT)) if d["kind"] == "BuildConfig" and d["metadata"]["name"] == "advisor")
+        spec = {**{k: config["spec"][k] for k in ("source", "strategy", "output")}, "revision": {"type": "Git", "git": {"commit": COMMIT}}}
+        build = {"spec": spec, "status": {"phase": "Complete", "output": {"to": {"imageDigest": "sha256:" + "2" * 64}}}}
+        sent = {"spec": {**spec, "source": {**spec["source"], "binary": {"asFile": "x"}}}, "status": build["status"]}
+        question, = {c["args"].split("-o jsonpath=")[1] for c in self.calls if c["args"].startswith("get builds")}
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/list.json", "w") as f:   # one level deeper, because oc takes a list apart
+                json.dump({"apiVersion": "example.com/v1", "kind": "Any", "metadata": {"name": "x"}, "spec": {"items": [build, sent]}}, f)
+            r = subprocess.run([shutil.which("oc"), "label", "--local", "-f", d + "/list.json", "x=y", "-o", "jsonpath=" + question.replace("{range .items[*]}", "{range .spec.items[*]}")],
+                               env={"PATH": "/usr/bin:/bin", "HOME": d, "KUBECONFIG": d + "/nowhere"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        first, second = r.stdout.splitlines()
+        self.assertEqual(self.image("advisor", 2)[1][2].splitlines()[1], first)
+        self.assertTrue(second.startswith(first) and second != first, r.stdout)
 
     def test_a_build_that_does_not_give_the_image(self):
         for now, message in (("Failed|" + COMMIT, "advisor: the build ended with Failed"), ("Cancelled|", "ended with Cancelled"), ("Running|", "not finished: advisor=advisor-4"), ("", "not finished: advisor=advisor-4")):
             out = self.run_it(["get build advisor-4", 0, now], code=1)
             self.assertIn(message, out)
             self.assertIn("tools: built", out)
-            self.assertFalse([w for w in self.writes if w.startswith("delete")])
         out = self.run_it(["get build advisor-4", 0, "Complete|" + "f" * 40], code=1)
         self.assertIn("the build used commit " + "f" * 40, out)
-        self.assertEqual("delete istag advisor:%s -n dust-build --ignore-not-found" % COMMIT, self.writes[-1], "else the next run would take it")
         self.run_it(["start-build", 1, "no"], code=1)
-        self.run_it(["get istag", 1, "forbidden"], code=1)
-        self.assertEqual(1, len(self.writes))
 
     def test_nothing_changes_when_something_belongs_to_somebody_else(self):
         for name in ("namespace/dust-build", "imagestream.image.openshift.io/tools", "buildconfig.build.openshift.io/advisor"):
