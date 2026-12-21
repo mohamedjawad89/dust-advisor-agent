@@ -1,0 +1,93 @@
+# The made-up model service of the gateway's trial (model_service.py). It is not part of the demo and is removed after the
+# trial. Everything has the label dust-trial, so that the cleanup finds these things and no others.
+# Not here, because they are made on the spot: ConfigMap trial-code with model_service.py and Secret trial-keys with test keys.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dust-trial
+  labels: {pod-security.kubernetes.io/enforce: restricted, app.kubernetes.io/managed-by: dust-trial}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: trial-model, namespace: dust-trial, labels: {app.kubernetes.io/managed-by: dust-trial}}
+---
+# The pod uses the image of the installer, for its Python and openssl.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dust-trial-image, namespace: dust-install, labels: {app.kubernetes.io/managed-by: dust-trial}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:image-puller"}
+subjects: [{kind: ServiceAccount, name: trial-model, namespace: dust-trial}]
+---
+# The cluster's service CA makes the certificate. Whether the gateway trusts that authority is a question of the trial.
+apiVersion: v1
+kind: Service
+metadata:
+  name: trial-model
+  namespace: dust-trial
+  labels: {app.kubernetes.io/managed-by: dust-trial}
+  annotations: {service.beta.openshift.io/serving-cert-secret-name: trial-model-tls}
+spec:
+  selector: {app: trial-model}
+  ports: [{name: right, port: 8443}, {name: unknown-authority, port: 8444}, {name: other-name, port: 8445}]
+---
+# Only for its certificate: the same authority, another host name. trial-model shows it on port 8445.
+apiVersion: v1
+kind: Service
+metadata:
+  name: trial-other
+  namespace: dust-trial
+  labels: {app.kubernetes.io/managed-by: dust-trial}
+  annotations: {service.beta.openshift.io/serving-cert-secret-name: trial-other-tls}
+spec:
+  selector: {app: trial-model}
+  ports: [{name: right, port: 8443}]
+---
+# Only the gateway reaches it, and it reaches nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: trial-model, namespace: dust-trial, labels: {app.kubernetes.io/managed-by: dust-trial}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-ingress}}, podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: maas-default-gateway}}}]
+      ports: [{port: 8443}, {port: 8444}, {port: 8445}]
+  egress: []
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: trial-model, namespace: dust-trial, labels: {app.kubernetes.io/managed-by: dust-trial}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # one log
+  selector: {matchLabels: {app: trial-model}}
+  template:
+    metadata: {labels: {app: trial-model}}
+    spec:
+      serviceAccountName: trial-model
+      automountServiceAccountToken: false
+      containers:
+        - name: service
+          image: image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest
+          command: [python3, -I, /code/model_service.py]
+          env:
+            - {name: HOST, value: trial-model.dust-trial.svc.cluster.local}
+            - {name: KEYS, value: /keys}
+            - {name: CERTS, value: /certs}
+          ports: [{containerPort: 8443}, {containerPort: 8444}, {containerPort: 8445}]
+          # A look at the process, not at a port: every connection is written in the log and would be counted
+          readinessProbe: {exec: {command: [python3, -I, -c, "import sys; t = open('/proc/net/tcp').read() + open('/proc/net/tcp6').read(); sys.exit(':20FB ' not in t)"]}, periodSeconds: 5}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts:
+            - {name: code, mountPath: /code, readOnly: true}
+            - {name: keys, mountPath: /keys, readOnly: true}
+            - {name: right, mountPath: /certs/right, readOnly: true}
+            - {name: other-name, mountPath: /certs/other-name, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: code, configMap: {name: trial-code}}
+        - {name: keys, secret: {secretName: trial-keys}}
+        - {name: right, secret: {secretName: trial-model-tls}}
+        - {name: other-name, secret: {secretName: trial-other-tls}}
+        - {name: tmp, emptyDir: {}}
