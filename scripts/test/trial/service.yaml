@@ -75,8 +75,8 @@ spec:
             - {name: KEYS, value: /keys}
             - {name: CERTS, value: /certs}
           ports: [{containerPort: 8443}, {containerPort: 8444}, {containerPort: 8445}]
-          # A look at the process, not at a port: every connection is written in the log and would be counted
-          readinessProbe: {exec: {command: [python3, -I, -c, "import sys; t = open('/proc/net/tcp').read() + open('/proc/net/tcp6').read(); sys.exit(':20FB ' not in t)"]}, periodSeconds: 5}
+          # Looks at the list of open ports and connects to none: a connection would be written in the log
+          readinessProbe: {exec: {command: [python3, -I, /code/model_service.py, --ready]}, periodSeconds: 5, timeoutSeconds: 5}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
           volumeMounts:
