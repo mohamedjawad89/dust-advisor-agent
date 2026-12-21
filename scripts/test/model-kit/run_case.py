@@ -16,9 +16,9 @@ from fake_endpoint import check, example, tool_problem
 
 TOTAL, FIRST, SECOND = 30, 18, 10                                    # seconds: the whole answer, then each provider within it
 ROUNDS, CALLS = 4, 8                                                 # for one question, both providers together
-WORDS = {"timeout", "unreachable", "certificate", "not_https", "redirect", "key_refused", "rate_limited", "server_error", "rejected",
+WORDS = {"timeout", "unreachable", "certificate", "not_https", "redirect", "key_refused", "rate_limited", "server_error", "rejected", "unknown_model",
          "malformed_reply", "invalid_tool_call", "too_many_rounds", "too_many_tool_calls", "tool_failed"}
-SETTING_WRONG = {"redirect", "key_refused"}                          # a retry cannot fix these: the provider is not ready
+SETTING_WRONG = {"redirect", "key_refused", "unknown_model"}         # a retry cannot fix these: the provider is not ready
 
 
 class Failed(Exception):
@@ -96,6 +96,19 @@ class Memory:
         return reply["status"], json.dumps(reply["body"]).encode()
 
 
+def unknown_model(status, data):
+    """Whether an error reply says that the provider does not offer the model. Only this answer leaves here, not the text."""
+    if status != 400:
+        return status == 404
+    try:
+        d = json.loads(data)
+        e = d.get("error", d)
+        text = "%s %s" % (e.get("code"), e.get("message"))
+    except (ValueError, AttributeError):
+        return False
+    return bool(re.search(r"model_not_found|\b(unknown|invalid) model\b|\bmodel\b.*\b(not exist|not found|unknown|not available)\b", text, re.I))
+
+
 def post(link, endpoint, key, body, until):
     """One request. Returns the reply, or raises Failed."""
     if link.now() >= until:
@@ -105,6 +118,8 @@ def post(link, endpoint, key, body, until):
     status, data = link.send(endpoint + "/chat/completions", {"Authorization": "Bearer " + key, "Content-Type": "application/json"}, json.dumps(body).encode(), until)
     if link.now() > until:
         raise Failed("timeout")
+    if unknown_model(status, data):
+        raise Failed("unknown_model", status)
     if status != 200:
         raise Failed({401: "key_refused", 403: "key_refused", 429: "rate_limited"}.get(status, {3: "redirect", 5: "server_error"}.get(status // 100, "rejected")), status)
     try:
@@ -128,16 +143,22 @@ def read(reply):
 
 def ask(link, settings, prefix, question, until, used):
     """One provider, from a fresh conversation. Returns the model, the text, the evidence and the tool calls.
+    The text is None when the check rejected the answer and there was no second try, or it was rejected too.
     used counts the rounds and tool calls of the whole question."""
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["arguments"]}} for t in check.TOOLS.values()]
-    messages, evidence, made, corrected = [{"role": "user", "content": question}], {}, [], False
+    messages, evidence, made, corrected, rejected = [{"role": "user", "content": question}], {}, [], False, False
     while True:
         if used["rounds"] >= ROUNDS:
             raise Failed("too_many_rounds")
         used["rounds"] += 1
         model, m, calls = read(post(link, settings[prefix + "ENDPOINT"], settings[prefix + "KEY"], {"model": settings[prefix + "MODEL"], "messages": messages, "tools": tools, "max_tokens": 800}, until))
         if not calls:
-            return model, m["content"], evidence, made
+            problem = text_problem(m["content"], evidence)
+            if not problem or rejected or used["rounds"] >= ROUNDS:
+                return model, None if problem else m["content"], evidence, made
+            rejected = True
+            messages += [{"role": "assistant", "content": m["content"]}, {"role": "user", "content": "This answer was not accepted: %s. Write it again." % problem}]
+            continue
         problems = [tool_problem(c) for c in calls]
         if any(problems):
             if corrected:
@@ -164,12 +185,12 @@ def ask(link, settings, prefix, question, until, used):
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(content)})
 
 
-def text_problems(text, evidence, made):
+def text_problem(text, evidence):
+    """Why the check rejects an answer, or None. A small part of the real check, enough for these cases."""
     named = re.findall(r"\{\{(e\d+)\}\}", text)
-    out = []
     if not named or not set(named) <= set(evidence) or re.search(r"\d", re.sub(r"\{\{e\d+\}\}|SND \d+", "", text)):
-        out.append("the answer names unknown evidence or writes a number itself")
-    return out + ["the tool results break the contract: " + code for code, _ in check.check_calls(made)]
+        return "it names unknown evidence, names none, or writes a number itself instead of a reference such as {{e1}}"
+    return None
 
 
 def answer(link, settings, question, scale=1):
@@ -187,17 +208,17 @@ def answer(link, settings, question, scale=1):
             if str(e) in SETTING_WRONG:
                 out[name + "_ready"] = False
             continue
-        problems = text_problems(text, evidence, made)
+        problems = ["the tool results break the contract: " + code for code, _ in check.check_calls(made)]
         if link.now() > end:                                         # the check is inside the deadline too
             out["log"].append("the answer was too late")
             break
-        return dict(out, outcome="answer", model=model, text=text, evidence=evidence, calls=made, problems=problems)
+        return dict(out, outcome="withheld" if text is None else "answer", model=model, text=text, evidence=evidence, calls=made, problems=problems)
     return dict(out, outcome="unavailable")
 
 
 def shown(value):
     """A value as it may be printed: our own words and numbers only."""
-    known = WORDS | {"other", "answer", "unavailable"} | set(fake_endpoint.MODELS.values())
+    known = WORDS | {"other", "answer", "withheld", "unavailable"} | set(fake_endpoint.MODELS.values())
     return str(value) if value is None or isinstance(value, (bool, int)) or value in known else "something unexpected"
 
 

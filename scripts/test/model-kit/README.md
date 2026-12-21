@@ -13,9 +13,11 @@ A fake model provider, for building and testing the assistant without an account
 | `bad-key` | 401, with the key repeated in the error text | Second; first marked not ready; key not passed on |
 | `forbidden` | 403 | Second; first marked not ready |
 | `redirect` | 307 to another origin (same address, another port) | Second; first marked not ready; the other origin gets no request; the log names the status, not the new address |
-| `malformed-reply` | 200, with a tool call that names no function | Second, with no correction round: there is no call to correct |
+| `unknown-model` | 404, the model name is not offered | Second; first marked not ready. A 400 that says so counts the same |
+| `malformed-reply` | 200, with a tool call that names no function | Second, with no correction round: there is no call to correct. First stays ready |
 | `invalid-tool-call` | An argument the tool does not have, then a correct call | First provider, after one correction |
 | `invalid-tool-call-twice` | Broken JSON, then an unknown tool | Second provider, starting again |
+| `rejected-answer` | The first answer types a number instead of a reference, the second is right | First provider, after one retry with the reason |
 | `both-down` | 503, and a closed port | Assistant unavailable |
 
 ## Use it
@@ -36,9 +38,10 @@ scripts/test/model-kit-test.sh InMemory Deadline         # only tests that need 
 A request the case does not expect gets a 400 with the reason, and the case fails. Each provider checks:
 
 - the path, the model from the settings, no streaming, and exactly the tools of `contracts/tools.json` with their arguments
-- the question, word for word, as the first message after any system messages. Extra context belongs in a system message
-- at the first request, the question alone. The second provider starts again and gets nothing from the first
+- the question, word for word, as the first message after any system messages. Extra context belongs in a system message, which must not repeat the question. It may hold only values the backend has checked, and the kit cannot see whether it did
+- at the first request, the question alone. The second provider starts again and gets nothing from the first. Earlier questions are not sent: every question stands alone
 - after that, the conversation so far: the same call ids, names and arguments, and one tool message for each
+- after an answer the check rejected: that answer as an assistant message, then one user message with the reason
 - for a valid call, a JSON object whose `evidence` holds the values of that call, numbered from e1 in the order of the calls
 - for a call round with an invalid call, a JSON object with an `error` for every call, and no evidence
 - no part of the snapshot and no key anywhere in the request
@@ -47,8 +50,8 @@ A refused request does not use up the reply, so a correct one can follow.
 
 ## Limits and output
 
-The question has one deadline of 30 seconds, and the check of the answer is inside it. The first provider gets up to 18 of them and the second up to 10, for all their requests together and to the last byte. Four model rounds and eight tool calls are shared by both providers. Calls that would go over eight are not run.
+The question has one deadline of 30 seconds, and the check of the answer is inside it. The first provider gets up to 18 of them and the second up to 10, for all their requests together and to the last byte. Four model rounds and eight tool calls are shared by both providers. The retry after a rejected answer is one of the four. Calls that would go over eight are not run.
 
 Nothing here prints a key, an address of a redirect or text from a provider. If a key still appears in the output of the tests, `model-kit-test.sh` withholds that output and fails. Only the 401 reply of `bad-key` repeats the key, inside the connection.
 
-`run_case.py` holds a small test client that follows the failure rules. It is not the application. With `--in-memory` it hands the same requests to the same provider code without a port. The tool results come from `contracts/fixtures/tools`.
+`run_case.py` holds a small test client that follows the failure rules. It is not the application, and its check of an answer is a small part of the real one. An answer rejected twice, or with no round left, is withheld: the tool results stay, and the second provider is not asked. With `--in-memory` it hands the same requests to the same provider code without a port. The tool results come from `contracts/fixtures/tools`.

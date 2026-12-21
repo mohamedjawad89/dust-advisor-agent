@@ -9,7 +9,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fake_endpoint, run_case
 
-CASES = {"normal", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down"}
+CASES = {"normal", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down", "rejected-answer", "unknown-model"}
 FILES = {n: fake_endpoint.load(n) for n in CASES}
 
 
@@ -78,6 +78,7 @@ class InMemory(Safe):
                     ("the tools are not those", lambda b, p, n: b["tools"].pop()),
                     ("the tools are not those", lambda b, p, n: b["tools"][0]["function"]["parameters"].update(description="changed")),
                     ("streaming", lambda b, p, n: b.update(stream=True)),
+                    ("must not hold text the user typed", lambda b, p, n: b["messages"].insert(0, {"role": "system", "content": "Asked: " + b["messages"][0]["content"]})),
                     ("must not see the snapshot", lambda b, p, n: b["messages"].insert(0, {"role": "system", "content": "session_epoch 1"})),
                     ("starts with the question alone", lambda b, p, n: b["messages"].append({"role": "user", "content": "And SND 305?"}) if n == 1 else None)):
                 self.refused(name, reason, change)
@@ -92,7 +93,7 @@ class InMemory(Safe):
             elif n == 1:
                 b["messages"] = first["messages"]
         self.refused("invalid-tool-call-twice", "the fallback provider refused a request: a provider starts with the question alone", carried)
-        for name in ("timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply"):
+        for name in ("timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "unknown-model"):
             self.refused(name, "the fallback provider refused a request: the first message is not the question",
                          lambda b, p, n: b["messages"][0].update(content="Another question") if p == "fallback" else None)
             self.refused(name, "the fallback provider refused a request: a tool message does not hold the result",
@@ -126,6 +127,48 @@ class InMemory(Safe):
             for content in ({"evidence": []}, {}, {"error": ""}, {"error": "bad", "evidence": []}):
                 self.refused(name, "an invalid tool call needs an error",
                              lambda b, p, n: tool_messages(b)[0].update(content=json.dumps(content)) if p == "primary" and n == 2 else None)
+
+    def test_a_rejected_answer_is_asked_again_once(self):
+        third = lambda change: lambda b, p, n: change(b["messages"]) if n == 3 else None
+        for reason, change in (
+                ("needs one user message with the reason", lambda m: m.pop()),
+                ("needs one user message with the reason", lambda m: m[-1].update(content=" ")),
+                ("needs one user message with the reason", lambda m: m[-1].update(role="system")),
+                ("needs one user message with the reason", lambda m: m[-1].update(content="Why is SND 214 red?")),
+                ("the history is not", lambda m: m.pop(-2)),
+                ("the history is not", lambda m: m[-2].update(content="SND 214 is {{e4}}.")),
+                ("exactly one tool message", lambda m: m.pop(2)),
+                ("after the expected ones", lambda m: m.append({"role": "user", "content": "go on"}))):
+            self.refused("rejected-answer", reason, third(change))
+        c = case("rejected-answer")
+        replies = c["primary"]["exchanges"]
+        _, got, log = run_case.run(c, memory=True)
+        self.assertEqual((got["outcome"], got["used"]["rounds"], len(log), got["primary_ready"]), ("answer", 3, 3, True))
+        replies[2] = replies[1]                                      # rejected again: no third try, and no second provider
+        _, got, log = run_case.run(c, memory=True)
+        self.assertEqual((got["outcome"], got["used"]["rounds"], len(log)), ("withheld", 3, 3))
+        self.assertTrue(got["text"] is None and got["evidence"], "the rejected text is shown, or the tool results are not")
+        replies[:] = [replies[0]] + [copy.deepcopy(replies[0]) for _ in range(2)] + [replies[1], replies[1]]
+        for i, x in enumerate(replies[:3]):                          # the fourth round is the rejected answer, so there is none left to ask again
+            for call in x["body"]["choices"][0]["message"]["tool_calls"]:
+                call["id"] += "_%d" % i
+        _, got, log = run_case.run(c, memory=True)
+        self.assertEqual((got["outcome"], got["used"]["rounds"], len(log)), ("withheld", 4, 4))
+
+    def test_only_an_unknown_model_name_marks_not_ready(self):
+        for status, body, word, ready in (
+                (404, {"error": {"message": "The model `x` does not exist.", "code": "model_not_found"}}, "unknown_model", False),
+                (404, {}, "unknown_model", False),
+                (400, {"error": {"message": "The model `x` does not exist.", "code": None}}, "unknown_model", False),
+                (400, {"object": "error", "message": "Unknown model: x"}, "unknown_model", False),
+                (400, {"error": {"message": "max_tokens is too large for this model", "code": "invalid_value"}}, "rejected", True),
+                (400, {"error": "bad request"}, "rejected", True), (400, [], "rejected", True), (503, {}, "server_error", True)):
+            c = case("unknown-model")
+            c["primary"]["exchanges"][0].update(status=status, body=body)
+            _, got, log = run_case.run(c, memory=True)
+            self.assertEqual((got["primary_failed"], got["primary_ready"], got["outcome"], len(log)), (word, ready, "answer", 3), (status, word))
+        for name in ("malformed-reply", "timeout", "rate-limited", "invalid-tool-call-twice"):
+            self.assertTrue(run_case.run(name, memory=True)[1]["primary_ready"], name)
 
     def test_a_refused_request_does_not_use_up_the_exchange(self):
         with fake_endpoint.Kit("normal", memory=True) as kit:
@@ -179,7 +222,7 @@ class Deadline(Safe):
         self.assertEqual((got["outcome"], got["fallback_failed"], got["seconds"]), ("unavailable", "timeout", 28))
 
     def test_the_check_is_inside_the_deadline(self):
-        real = run_case.text_problems
+        real = run_case.text_problem
         for seconds, outcome in ((2, "answer"), (2.2, "unavailable")):
             links = []
 
@@ -191,7 +234,7 @@ class Deadline(Safe):
             def slow(*a):
                 links[-1].time += seconds
                 return real(*a)
-            with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problems", slow):
+            with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problem", slow):
                 self.assertEqual(self.played(fallback=[5, 4.9])["outcome"], outcome)
 
     def calls(self, model, first, count):

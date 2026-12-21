@@ -100,7 +100,8 @@ def fault(body, question, model, played):
         return "the model must not see the snapshot"
     messages = list(body["messages"])
     while messages and messages[0].get("role") == "system":
-        messages.pop(0)
+        if question in json.dumps(messages.pop(0), ensure_ascii=False):
+            return "a system message must not hold text the user typed"
     if not messages or messages[0].get("role") != "user" or messages[0].get("content") != question:
         return "the first message is not the question"
     rest, number = messages[1:], 0
@@ -108,9 +109,14 @@ def fault(body, question, model, played):
         return "a provider starts with the question alone"
     for reply in played:
         said = reply["body"]["choices"][0]["message"]
-        calls = said["tool_calls"]
-        if not rest or rest[0].get("role") != "assistant" or called(rest[0]) != called(said):
+        calls = said.get("tool_calls") or []
+        if not rest or rest[0].get("role") != "assistant" or called(rest[0]) != called(said) or not calls and rest[0].get("content") != said["content"]:
             return "the history is not the conversation so far"
+        if not calls:                                                # asked again after an answer: the check rejected it
+            why, rest = rest[1] if len(rest) > 1 else {}, rest[2:]
+            if why.get("role") != "user" or not isinstance(why.get("content"), str) or not why["content"].strip() or question in why["content"]:
+                return "a rejected answer needs one user message with the reason"
+            continue
         results, rest = rest[1:1 + len(calls)], rest[1 + len(calls):]
         if [m.get("role") for m in results] != ["tool"] * len(calls) or {m.get("tool_call_id") for m in results} != {c["id"] for c in calls}:
             return "every tool call needs exactly one tool message with its id"
