@@ -50,7 +50,7 @@ subjects:
   - {kind: ServiceAccount, name: model-key, namespace: dust-app}
 ---
 # The Jobs of the key reach the gateway, the cluster's own API and DNS. Nothing reaches them. The API is not a pod, so
-# only its port can be named: these Jobs can reach any address on port 6443. Kept as an exception.
+# its servers are named by their addresses, which scripts/model-setup.sh reads and puts in.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: model-key, namespace: dust-model, labels: {app.kubernetes.io/managed-by: dust-install}}
@@ -63,10 +63,11 @@ spec:
       ports: [{port: 443}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
       ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
-    - ports: [{port: 6443}]
+    - to: "@API_SERVERS@"
+      ports: [{port: 6443}]
 ---
 # The Jobs of the key reach the gateway, the cluster's own API and DNS. Nothing reaches them. The API is not a pod, so
-# only its port can be named: these Jobs can reach any address on port 6443. Kept as an exception.
+# its servers are named by their addresses, which scripts/model-setup.sh reads and puts in.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: model-key, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
@@ -79,7 +80,8 @@ spec:
       ports: [{port: 443}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
       ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
-    - ports: [{port: 6443}]
+    - to: "@API_SERVERS@"
+      ports: [{port: 6443}]
 ---
 # Never runs by itself. scripts/model-key.sh starts a Job from it for each part of the work.
 apiVersion: batch/v1

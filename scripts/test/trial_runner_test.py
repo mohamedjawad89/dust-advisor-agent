@@ -41,7 +41,7 @@ class Runner(unittest.TestCase):
         repo = self.repo = self.dir + "/repo"
         for part in ("scripts/test/trial", "gitops/bootstrap/templates"):
             shutil.copytree(ROOT + "/" + part, repo + "/" + part, ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("model-objects.py", "model-setup.sh", "owner.sh", "ready.sh"):
+        for name in ("model-objects.py", "model-setup.sh", "owner.sh", "ready.sh", "cluster-api.sh"):
             shutil.copy(ROOT + "/scripts/" + name, repo + "/scripts/")
         shutil.copytree(ROOT + "/gitops/platform/model", repo + "/gitops/platform/model")
         os.mkdir(self.dir + "/bin")

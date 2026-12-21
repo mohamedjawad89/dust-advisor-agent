@@ -180,6 +180,8 @@ def oc(w, args, stdin):
         if not who or "%s route in %s" % (who, where) in w.get("may", []):
             return 0, ""
         return 1, 'Error from server (Forbidden): error when creating "STDIN": httproutes.gateway.networking.k8s.io is forbidden: User "%s" cannot create resource "httproutes" in API group' % who
+    if a.startswith("get endpointslices"):
+        return 0, json.dumps({"items": [{"ports": [{"port": 6443}], "endpoints": [{"addresses": ["192.0.2.11"]}]}]})
     if a.startswith("auth can-i"):
         return 0, w.get("admin", "yes")
     if a.startswith("create configmap"):

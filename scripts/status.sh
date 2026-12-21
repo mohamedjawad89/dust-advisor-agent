@@ -10,6 +10,8 @@ cd "$(dirname "$0")/.."
 . scripts/outside.sh
 . scripts/ready.sh
 . scripts/answers.sh
+. scripts/cluster-api.sh
+. scripts/closed.sh
 CALL="" INSTALLING=""
 for a in "$@"; do case "$a" in --call) CALL=call;; --installing) INSTALLING=yes;; *) echo "usage: $0 [--call]" >&2; exit 2;; esac; done
 GW=maas-default-gateway GWNS=openshift-ingress SVC=maas-default-gateway-openshift-default KNS=kuadrant-system INFRA=redhat-ai-gateway-infra KEYNS=models-as-a-service
@@ -49,6 +51,7 @@ is "model registry" True "Run ./install.sh --step rhoai" "$AVAILABLE" modelregis
 is "guide" True "Run ./install.sh --step showroom" "$AVAILABLE" deployment showroom -n dust-showroom
 is "tool server" True "Run ./install.sh --step demo" "$AVAILABLE" deployment tools -n dust-app
 is "advisor service" True "Run ./install.sh --step demo" "$AVAILABLE" deployment advisor -n dust-app
+is "sign-in proxy" True "Run ./install.sh --step demo" "$AVAILABLE" deployment sign-in -n dust-app
 answers; case $? in
   0) say ok "the advisor service answers with data of the tool server";;
   1) say PROBLEM "the advisor service gets no data from the tool server. See: oc logs deployment/advisor -n dust-app -c advisor";;
@@ -57,6 +60,18 @@ esac
 if ! there="$(oc get route advisor -n dust-app --ignore-not-found -o name 2>/dev/null)"; then say unknown "address of the dashboard: cannot be read"
 elif [ -z "$there" ]; then say PROBLEM "the dashboard has no address. Run ./install.sh --step demo"
 else say ok "the dashboard has an address"; fi
+if ! others="$(other_policies)"; then say unknown "network policies in dust-app: cannot be read"
+elif [ -n "$others" ]; then say PROBLEM "other network policies in dust-app could let somebody in without a sign-in: ${others% }"
+else say ok "no other network policies are in dust-app"; fi
+api_is() {   # $1 what, $2 namespace, $3 policy, $4 step: whether the policy names the servers of the cluster's API as they are now
+  local now
+  if ! now="$(oc get networkpolicy "$3" -n "$2" --ignore-not-found -o jsonpath='there {range .spec.egress[*].to[*]}{.ipBlock.cidr}{" "}{end}' 2>/dev/null)" || [ -z "$servers" ]; then say unknown "$1: whether it reaches the cluster's API"
+  elif [ -z "$now" ]; then say PROBLEM "$1: its network policy is not there. Run ./install.sh --step $4"
+  elif [ "$(tr ' ' '\n' <<<"${now#there }" | grep . | LC_ALL=C sort)" = "$servers" ]; then say ok "$1: may reach the servers of the cluster's API"
+  else say PROBLEM "$1: the cluster's API has other addresses than at the install, so it cannot be asked. Run ./install.sh --step $4"; fi
+}
+servers="$(api_servers)" || servers=""
+api_is "advisor service" dust-app advisor demo
 
 echo "Gateway"
 again="Run ./install.sh --step gateway"
@@ -91,6 +106,7 @@ elif [ -z "$names" ]; then say PROBLEM "the models are not set up. Run ./install
 elif [ "$names" = "there " ]; then say "not yet" "no model is set in install.env, so the assistant is not ready"
 else
   names="${names#there }"
+  for ns in dust-app dust-model; do api_is "Jobs of the key in $ns" $ns model-key secrets; done
   for n in $names; do
     for kind in externalmodels.inference.opendatahub.io maasmodelrefs.maas.opendatahub.io; do
       if ! now="$(oc get $kind "$n" -n $KEYNS --ignore-not-found -o jsonpath="$READY_STATE" 2>/dev/null)"; then say unknown "${kind%%.*} $n: cannot be read"; continue; fi

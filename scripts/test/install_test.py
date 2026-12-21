@@ -23,6 +23,12 @@ with open(here + "/calls", "a") as f:
 for pattern, code, out in json.load(open(here + "/state.json")):
     if re.search(pattern, name + " " + args):
         out = out.replace("@stdin", stdin)
+        if out.startswith("@rights"):   # one answer for each question: yes when it fits what follows
+            asked = [(q["spec"]["user"], q["spec"]["resourceAttributes"]) for q in json.loads(stdin)["items"]]
+            lines = ["%%s may %%s %%s %%s" %% (u, a["verb"], a["resource"], a["subresource"]) for u, a in asked]
+            out = "".join("%%s||%%s\n" %% ("true" if re.search(out[8:] or "^$", line) else "false", line) for line in lines)
+        if out == "@unsure":
+            out = "false|a rule cannot be read|x may y\n" * len(json.loads(stdin)["items"])
         if "@run" in out or "@commit" in out:   # the run and the commit that the last sync was started with
             with open(here + "/calls") as f:
                 sync = [json.loads(a[a.index("{"):])["operation"] for a in (json.loads(l)["args"] for l in f) if a.startswith("patch application")]
@@ -30,6 +36,9 @@ for pattern, code, out in json.load(open(here + "/state.json")):
         (sys.stderr if code else sys.stdout).write(out)
         sys.exit(code)
 ''' % sys.executable
+
+SERVERS = ["get endpointslices", 0, json.dumps({"items": [{"ports": [{"name": "https", "port": 6443}], "endpoints": [{"addresses": ["192.0.2.12"]}, {"addresses": ["192.0.2.11"]}]}]})]
+RANGES = ["192.0.2.11/32", "192.0.2.12/32"]
 
 READY = [
     ["^oc auth can-i", 0, "yes\n"],
@@ -817,92 +826,171 @@ class Demo(unittest.TestCase):
                 f.write(text)
             os.chmod(d + "/" + name, 0o755)
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"], ["get route advisor -n dust-app -o jsonpath", 0, "advisor.example.test"]], f)
+            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"], ["get route advisor -n dust-app -o jsonpath", 0, "advisor.example.test"], SERVERS, ["create -f - -o jsonpath", 0, "@rights"]], f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "REPO_URL": Images.URL, "REPO_COMMIT": COMMIT, **env},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         self.calls = []
         if os.path.exists(d + "/calls"):
             with open(d + "/calls") as f:
                 self.calls = [json.loads(line) for line in f]
-        self.writes = [c for c in self.calls if c["args"].startswith(Images.WRITES)]
+        self.writes = [c for c in self.calls if c["args"].startswith(Images.WRITES) and not c["args"].startswith("create -f - -o jsonpath")]   # that one only asks
         self.made = {(o["kind"], o["metadata"]["name"]): o for c in self.writes for o in yaml.safe_load_all(c["stdin"])}
         self.assertEqual(code, r.returncode, r.stdout)
         return r.stdout
 
-    def test_the_two_services(self):
+    def pod(self, name):
+        return self.made["Deployment", name]["spec"]["template"]["spec"]
+
+    def test_the_services(self):
         out = self.run_it()
         self.assertIn("the advisor gets data from the tool server", out)
         self.assertIn("behind the sign-in: https://advisor.example.test", out)
         self.assertEqual(["apply -f -"], [c["args"] for c in self.writes])
-        self.assertNotRegex(json.dumps(list(self.made.values())), "@[a-z]*_?DIGEST")
-        self.assertEqual({"Namespace", "ServiceAccount", "RoleBinding", "NetworkPolicy", "Service", "Deployment", "Route", "ClusterRole", "ClusterRoleBinding"}, {k for k, _ in self.made})
-        self.assertEqual({"tools", "advisor"}, {n for k, n in self.made if k == "Service"})
+        self.assertNotRegex(json.dumps(list(self.made.values())), "@[a-z]*_?DIGEST|@API")
+        self.assertEqual({"Namespace", "ServiceAccount", "Role", "RoleBinding", "NetworkPolicy", "Service", "Deployment", "Route", "ClusterRole", "ClusterRoleBinding"}, {k for k, _ in self.made})
         for o in self.made.values():
             self.assertEqual("dust-install", o["metadata"]["labels"]["app.kubernetes.io/managed-by"])
-        for app, number in (("tools", 1), ("advisor", 2)):
-            pod = self.made["Deployment", app]["spec"]["template"]["spec"]
-            c = pod["containers"][0]
-            self.assertEqual([app] + ["sign-in"] * (app == "advisor"), [c["name"] for c in pod["containers"]])
-            self.assertEqual(self.IMAGE % (app, str(number) * 64), c["image"])
-            self.assertEqual((app, app == "advisor"), (pod["serviceAccountName"], pod["automountServiceAccountToken"]))
+        for app, number in (("tools", 1), ("advisor", 2), ("sign-in", None)):
+            pod = self.pod(app)
+            c, = pod["containers"]
+            self.assertEqual(app, c["name"])
+            if number:
+                self.assertEqual(self.IMAGE % (app, str(number) * 64), c["image"])
+            self.assertEqual((app, app != "tools"), (pod["serviceAccountName"], pod["automountServiceAccountToken"]))
             self.assertIs(False, self.made["ServiceAccount", app]["automountServiceAccountToken"])
+            self.assertEqual({"app": app}, self.made["Deployment", app]["spec"]["template"]["metadata"]["labels"])
+            self.assertEqual({"app": app}, self.made["Service", app]["spec"]["selector"])
             for c in pod["containers"] + pod.get("initContainers", []):
                 self.assertEqual({"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}, c["securityContext"])
-        self.assertNotIn("secret", json.dumps(self.made["Deployment", "tools"]).lower())
-        self.assertEqual((1, {"type": "Recreate"}), tuple(self.made["Deployment", "advisor"]["spec"][k] for k in ("replicas", "strategy")), "one clock")
-        binding, = [o for (k, _), o in self.made.items() if k == "RoleBinding"]
-        self.assertEqual(("dust-build", "system:image-puller"), (binding["metadata"]["namespace"], binding["roleRef"]["name"]))
+        self.assertNotIn("secret", json.dumps(self.pod("tools")).lower())
+        self.assertNotRegex(json.dumps(self.pod("sign-in")), "advisor-model|advisor-tls|secretKeyRef|secretName", "no key in the pod that reaches any address")
+        for app in ("advisor", "sign-in"):
+            self.assertEqual((1, {"type": "Recreate"}), tuple(self.made["Deployment", app]["spec"][k] for k in ("replicas", "strategy")), "one clock, and one secret of the cookie")
+        self.assertEqual(("dust-build", "system:image-puller"), (self.made["RoleBinding", "dust-app-images"]["metadata"]["namespace"], self.made["RoleBinding", "dust-app-images"]["roleRef"]["name"]))
 
     def test_the_network(self):
         self.run_it()
-        tools, advisor = (self.made["NetworkPolicy", n]["spec"] for n in ("tools", "advisor"))
-        for app, policy in (("tools", tools), ("advisor", advisor)):
-            self.assertEqual(({"matchLabels": {"app": app}}, ["Ingress", "Egress"]), (policy["podSelector"], policy["policyTypes"]))
-            self.assertEqual({"app": app}, self.made["Deployment", app]["spec"]["template"]["metadata"]["labels"])
-        self.assertEqual([], tools["egress"])
-        self.assertEqual([{"from": [{"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}], "ports": [{"port": 4180}]}], advisor["ingress"], "the router, and only to the sign-in proxy")
-        port = self.made["Service", "tools"]["spec"]["ports"][0]["port"]
-        self.assertEqual([{"from": [{"podSelector": {"matchLabels": {"app": "advisor"}}}], "ports": [{"port": port}]}], tools["ingress"])
-        self.assertEqual({"to": [{"podSelector": {"matchLabels": {"app": "tools"}}}], "ports": [{"port": port}]}, advisor["egress"][0])
-        self.assertEqual(["openshift-dns"], [p["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] for e in advisor["egress"][1:-1] for p in e["to"]])
-        self.assertEqual({"ports": [{"port": 443}, {"port": 6443}]}, advisor["egress"][-1])
-        env = {e["name"]: e.get("value") for e in self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]["env"]}
-        self.assertEqual("http://tools.dust-app.svc.cluster.local:%d" % port, env["DUST_TOOLS_URL"])
+        policy = {n: o["spec"] for (k, n), o in self.made.items() if k == "NetworkPolicy"}
+        self.assertEqual({"deny-all", "tools", "advisor", "sign-in"}, set(policy))
+        self.assertEqual({"podSelector": {}, "policyTypes": ["Ingress", "Egress"], "ingress": [], "egress": []}, policy["deny-all"])
+        for app in ("tools", "advisor", "sign-in"):
+            self.assertEqual(({"matchLabels": {"app": app}}, ["Ingress", "Egress"]), (policy[app]["podSelector"], policy[app]["policyTypes"]))
+        space = lambda n: {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": n}}}
+        label = lambda n: {"podSelector": {"matchLabels": {"app": n}}}
+        dns = {"to": [space("openshift-dns")], "ports": [{"port": 5353, "protocol": "UDP"}, {"port": 5353, "protocol": "TCP"}]}
+        self.assertEqual([{"from": [{"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}], "ports": [{"port": 4180}]}], policy["sign-in"]["ingress"], "the router reaches the proxy")
+        self.assertEqual([{"from": [{**space("dust-app"), **label("sign-in")}], "ports": [{"port": 8443}]}], policy["advisor"]["ingress"], "namespace and label together, and one port")
+        self.assertEqual([{"from": [label("advisor")], "ports": [{"port": 8081}]}], policy["tools"]["ingress"])
+        self.assertEqual([], policy["tools"]["egress"])
+        gateway = {**space("openshift-ingress"), "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "maas-default-gateway"}}}
+        self.assertEqual([{"to": [label("tools")], "ports": [{"port": 8081}]}, {"to": [gateway], "ports": [{"port": 443}]}, dns, {"to": [{"ipBlock": {"cidr": c}} for c in RANGES], "ports": [{"port": 6443}]}], policy["advisor"]["egress"], "no port without an address")
+        self.assertEqual([{"to": [label("advisor")], "ports": [{"port": 8443}]}, dns, {"ports": [{"port": 443}, {"port": 6443}]}], policy["sign-in"]["egress"])
+        env = {e["name"]: e.get("value") for e in self.pod("advisor")["containers"][0]["env"]}
+        self.assertEqual("http://tools.dust-app.svc.cluster.local:8081", env["DUST_TOOLS_URL"])
         with open(os.path.join(ROOT, "apps/tools/src/main/resources/application.properties")) as f:
-            self.assertIn("quarkus.http.port=%d\n" % port, f.read())
+            self.assertIn("quarkus.http.port=8081\n", f.read())
 
     def test_the_way_in(self):
         """Route, Service and proxy, and what the proxy is told. Both proxies of the demo are the same image."""
         self.run_it()
-        pod = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]
-        proxy = pod["containers"][1]
+        proxy, advisor = self.pod("sign-in")["containers"][0], self.pod("advisor")["containers"][0]
         said = dict(a[2:].partition("=")[::2] for a in proxy["args"])
         port, = [p["containerPort"] for p in proxy["ports"]]
-        self.assertEqual((":%d" % port, "", "http://127.0.0.1:8080", "advisor"), tuple(said[k] for k in ("http-address", "https-address", "upstream", "openshift-service-account")))
-        self.assertEqual(("true", "false", "true", "lax"), tuple(said[k] for k in ("pass-user-headers", "pass-basic-auth", "cookie-secure", "cookie-samesite")))
-        self.assertFalse([k for k in said if k.startswith(("skip-auth", "openshift-delegate", "openshift-group", "htpasswd", "bypass", "pass-access"))], "no way past the sign-in, and nothing that does nothing")
+        self.assertEqual((":%d" % port, "", "https://advisor.dust-app.svc:8443", "sign-in"), tuple(said[k] for k in ("http-address", "https-address", "upstream", "openshift-service-account")))
+        self.assertEqual(("true", "true", "true", "false", "true", "lax"), tuple(said[k] for k in ("pass-access-token", "pass-host-header", "pass-user-headers", "pass-basic-auth", "cookie-secure", "cookie-samesite")))
+        self.assertFalse([k for k in said if k.startswith(("skip-auth", "openshift-delegate", "openshift-group", "htpasswd", "bypass", "pass-user-bearer", "ssl-insecure", "scope"))], "no way past the sign-in, and nothing that does nothing")
         self.assertEqual("60s", said["upstream-timeout"])
+        gate = json.loads(said["openshift-sar"])
+        role, binding = self.made["Role", "sign-in-user"], self.made["RoleBinding", "sign-in-user"]
+        self.assertEqual({"namespace": "dust-app", "resource": "services", "resourceName": "sign-in", "verb": "get"}, gate)
+        self.assertEqual([{"apiGroups": [""], "resources": [gate["resource"]], "resourceNames": [gate["resourceName"]], "verbs": [gate["verb"]]}], role["rules"])
+        self.assertEqual(("dust-app", "dust-app", "sign-in-user", ["dust-viewers", "dust-presenters"]), (role["metadata"]["namespace"], binding["metadata"]["namespace"], binding["roleRef"]["name"], [s["name"] for s in binding["subjects"]]))
+        self.assertEqual({"Group"}, {s["kind"] for s in binding["subjects"]})
+        # TLS between the two: the certificate of the cluster, and the authority that made it
+        for c, volumes, path in ((proxy, self.pod("sign-in")["volumes"], said["upstream-ca"]), (advisor, self.pod("advisor")["volumes"], "/tls/tls.crt")):
+            mount, = [m for m in c["volumeMounts"] if path.startswith(m["mountPath"] + "/")]
+            volume, = [v for v in volumes if v["name"] == mount["name"]]
+            self.assertIs(True, mount["readOnly"])
+            self.assertEqual({"configMap": {"name": "openshift-service-ca.crt"}} if c is proxy else {"secret": {"secretName": "advisor-tls"}}, {k: v for k, v in volume.items() if k != "name"})
+        service, front, route = self.made["Service", "advisor"], self.made["Service", "sign-in"], self.made["Route", "advisor"]
+        self.assertEqual("advisor-tls", service["metadata"]["annotations"]["service.beta.openshift.io/serving-cert-secret-name"])
+        self.assertEqual(([8443], [port]), tuple([p["targetPort"] for p in s["spec"]["ports"]] for s in (service, front)))
+        env = {e["name"]: e.get("value") for e in advisor["env"] if e["name"].startswith(("QUARKUS_", "DUST_"))}
+        self.assertEqual({"QUARKUS_HTTP_HOST": "0.0.0.0", "QUARKUS_HTTP_INSECURE_REQUESTS": "disabled", "QUARKUS_HTTP_SSL_PORT": "8443", "QUARKUS_HTTP_SSL_CERTIFICATE_FILES": "/tls/tls.crt", "QUARKUS_HTTP_SSL_CERTIFICATE_KEY_FILES": "/tls/tls.key",
+                          "QUARKUS_HTTP_SSL_CERTIFICATE_RELOAD_PERIOD": "1H", "DUST_TOOLS_URL": env["DUST_TOOLS_URL"]}, env, "TLS only, and the settings of the sign-in are not changed")
+        with open(os.path.join(ROOT, "scripts/test/signin_test.py")) as f:
+            tried = f.read()
+        self.assertEqual([], [n for n in env if n.startswith("QUARKUS_") and n + "=" not in tried], "each of these settings is tried there")
+        self.assertEqual({"tcpSocket": {"port": 8443}}, {k: v for k, v in advisor["readinessProbe"].items() if k == "tcpSocket"})
+        self.assertEqual([8443], [p["containerPort"] for p in advisor["ports"]], "the port for the scripts is not named")
         with open(os.path.join(ROOT, "apps/advisor/src/main/resources/application.properties")) as f:
             settings = f.read()
-        for line in ("quarkus.http.host=127.0.0.1", "quarkus.http.port=8080", "dust.inside-port=8082", "dust.sign-in=on", "advisor.limit.total=30s"):
+        for line in ("quarkus.http.host=127.0.0.1", "quarkus.http.port=8080", "quarkus.http.http2=false", "dust.inside-port=8082", "dust.sign-in=on", "advisor.limit.total=30s"):
             self.assertIn("\n%s\n" % line, "\n" + settings)
-        self.assertFalse([e for e in pod["containers"][0]["env"] if e["name"].startswith(("QUARKUS_", "DUST_SIGN", "DUST_CLUSTER", "DUST_INSIDE"))], "the settings of the sign-in are not changed")
-        self.assertFalse(pod["containers"][0].get("ports"))
-        service, route = self.made["Service", "advisor"]["spec"], self.made["Route", "advisor"]
-        self.assertEqual([port], [p["targetPort"] for p in service["ports"]])
-        self.assertEqual(("advisor", "edge", "Redirect", "60s"), (route["spec"]["to"]["name"], route["spec"]["tls"]["termination"], route["spec"]["tls"]["insecureEdgeTerminationPolicy"], route["metadata"]["annotations"]["haproxy.router.openshift.io/timeout"]))
+        self.assertEqual(("sign-in", "edge", "Redirect", "60s"), (route["spec"]["to"]["name"], route["spec"]["tls"]["termination"], route["spec"]["tls"]["insecureEdgeTerminationPolicy"], route["metadata"]["annotations"]["haproxy.router.openshift.io/timeout"]))
         with open(os.path.join(ROOT, "gitops/platform/showroom/showroom.yaml")) as f:
             self.assertIn(proxy["image"] + "\n", f.read())
-        note, = [json.loads(v) for v in self.made["ServiceAccount", "advisor"]["metadata"]["annotations"].values()]
+        note, = [json.loads(v) for v in self.made["ServiceAccount", "sign-in"]["metadata"]["annotations"].values()]
         self.assertEqual({"kind": "Route", "name": "advisor"}, note["reference"])
-        role, binding = self.made["ClusterRole", "dust-groups-reader"], self.made["ClusterRoleBinding", "dust-groups-reader"]
-        self.assertEqual([{"apiGroups": ["user.openshift.io"], "resources": ["groups"], "resourceNames": ["dust-viewers", "dust-presenters"], "verbs": ["get"]}], role["rules"])
-        self.assertEqual(("dust-groups-reader", [{"kind": "ServiceAccount", "name": "advisor", "namespace": "dust-app"}]), (binding["roleRef"]["name"], binding["subjects"]))
+
+    def test_the_rights(self):
+        self.run_it()
+        role, binding = self.made["ClusterRole", "dust-advisor"], self.made["ClusterRoleBinding", "dust-advisor"]
+        self.assertEqual([{"apiGroups": ["authentication.k8s.io"], "resources": ["tokenreviews"], "verbs": ["create"]},
+                          {"apiGroups": ["user.openshift.io"], "resources": ["groups"], "resourceNames": ["dust-viewers", "dust-presenters"], "verbs": ["get"]}], role["rules"])
+        self.assertEqual(("dust-advisor", [{"kind": "ServiceAccount", "name": "advisor", "namespace": "dust-app"}]), (binding["roleRef"]["name"], binding["subjects"]))
+        bound = [(n, s["name"]) for (k, n), o in self.made.items() if k.endswith("RoleBinding") for s in o["subjects"] if s["name"] in ("sign-in", "tools", "default")]
+        self.assertEqual([("dust-app-images", "tools"), ("dust-app-images", "sign-in")], bound)
+
+    def test_another_way_to_the_advisor_stops_it(self):
+        """A policy of somebody else, or an account that may make such pods. Policies add up, and a label proves nothing."""
+        ours = ["get networkpolicies", 0, "advisor\ndeny-all\nmodel-key\nsign-in\ntools\n"]
+        self.run_it(ours)
+        asked, = [json.loads(c["stdin"])["items"] for c in self.calls if c["args"].startswith("create -f - -o")]
+        with open(os.path.join(ROOT, "gitops/platform/model/accounts.yaml")) as f:
+            docs = list(yaml.safe_load_all(f)) + list(self.made.values())
+        self.assertEqual({d["metadata"]["name"] for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["namespace"] == "dust-app"}, set(ours[2].split()))
+        accounts = {"system:serviceaccount:%(namespace)s:%(name)s" % d["metadata"] for d in docs if d["kind"] == "ServiceAccount"}
+        self.assertEqual(accounts | {"system:serviceaccount:dust-app:default", "anybody-with-a-login", "somebody-in-our-groups"}, {q["spec"]["user"] for q in asked})
+        for q in asked:
+            self.assertIn("system:authenticated", q["spec"]["groups"])
+            self.assertEqual("dust-app", q["spec"]["resourceAttributes"]["namespace"])
+        for state, message in ((["get networkpolicies", 0, ours[2] + "allow-all\n"], "could let somebody in: allow-all. Nothing"), (["get networkpolicies", 1, "forbidden"], "cannot read the network policies"),
+                               (["create -f - -o", 0, "@rights somebody-in-our-groups may create pods $"], "  somebody-in-our-groups may create pods"), (["create -f - -o", 0, "@rights :tools may patch pods"], "dust-app:tools may patch pods"),
+                               (["create -f - -o", 0, "@rights default may create pods exec"], "default may create pods exec"), (["create -f - -o", 0, "@rights login may (patch|update) networkpolicies"], "anybody-with-a-login may update networkpolicies"),
+                               (["create -f - -o", 1, "forbidden"], "cannot ask who has rights"), (["create -f - -o", 0, "false||x may y\n"], "cannot ask who has rights"), (["create -f - -o", 0, ""], "cannot ask who has rights"), (["create -f - -o", 0, "@unsure"], "cannot ask who has rights")):
+            out = self.run_it(state, code=1)
+            self.assertIn(message, out)
+            self.assertIn("Nothing is changed", out)
+            self.assertEqual([], self.writes)
+
+    def test_what_oc_makes_of_the_rights(self):
+        """The real oc on local objects: a line for each of them."""
+        self.run_it()
+        asked = next(c for c in self.calls if c["args"].startswith("create -f - -o"))
+        items = json.loads(asked["stdin"])["items"][:2]
+        for i, item in enumerate(items):
+            item.update(metadata={"name": "x%d" % i}, status={"allowed": bool(i), **({"evaluationError": "x"} if i else {})})
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/x.json", "w") as f:
+                json.dump({"apiVersion": "v1", "kind": "List", "items": items}, f)
+            r = subprocess.run([shutil.which("oc"), "label", "--local", "-f", d + "/x.json", "x=y", "-o", asked["args"].split(" -o ")[1]], env={"PATH": "/usr/bin:/bin", "HOME": d, "KUBECONFIG": d + "/nowhere"}, stdout=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual("false||anybody-with-a-login may create pods \ntrue|x|anybody-with-a-login may patch pods \n", r.stdout)
+
+    def test_the_servers_of_the_api(self):
+        def slices(*addresses, port=6443):
+            return ["get endpointslices", 0, json.dumps({"items": [{"ports": [{"port": port}], "endpoints": [{"addresses": [a]} for a in addresses]}]})]
+        self.run_it(slices("2001:db8::1", "192.0.2.9"))
+        self.assertEqual(["192.0.2.9/32", "2001:db8::1/128"], [t["ipBlock"]["cidr"] for t in self.made["NetworkPolicy", "advisor"]["spec"]["egress"][-1]["to"]])
+        for state in (slices(), slices("192.0.2.9", port=443), slices("0.0.0.0/0"), slices("api.example.com"), ["get endpointslices", 0, '{"items": []}'], ["get endpointslices", 0, ""], ["get endpointslices", 1, "forbidden"]):
+            self.assertIn("addresses of the cluster's API cannot be read", self.run_it(state, code=1))
+            self.assertEqual([], self.writes)
 
     def test_the_secret_of_the_cookie(self):
         """Its command, here with a folder of the test. The proxy takes 16, 24 or 32 bytes, also after reading them as base64."""
         self.run_it()
-        first, = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["initContainers"]
+        first, = self.pod("sign-in")["initContainers"]
+        self.assertEqual(self.IMAGE % ("advisor", "2" * 64), first["image"])
         seen = set()
         for _ in range(3):
             with tempfile.TemporaryDirectory() as d:
@@ -931,22 +1019,18 @@ class Demo(unittest.TestCase):
         volumes = {v["name"]: v for v in self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["volumes"]}
         self.assertEqual("openshift-service-ca.crt", volumes[mount["name"]]["configMap"]["name"])
 
-    def test_the_probe_of_the_advisor(self):
-        """The commands that run in the pod, here against a small server on the port of the service."""
+    def test_the_question_to_the_advisor(self):
+        """The command that runs in the pod, here against a small server on the port for the scripts."""
         self.run_it()
-        probe = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]["exec"]["command"]
         ask = next(c["args"] for c in self.calls if c["args"].startswith("exec ")).split("bash -c ")[1]
-        server = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(server.close)
-        port = str(server.getsockname()[1])
-        for text, number in ((probe[2], "8080"), (ask, "8082")):   # 8082: the port for the scripts, which needs no sign-in
-            self.assertIn("/dev/tcp/127.0.0.1/" + number, text)
-        probe[2], ask = probe[2].replace("8080", port), ask.replace("8082", port)
+        self.assertIn("/dev/tcp/127.0.0.1/8082", ask)
         self.assertIn("GET /data ", ask)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            ask = ask.replace("8082", str(server.getsockname()[1]))
 
-        def both(reply):
-            out = []
-            for text in (probe[2], ask):
+            def said():
+                return subprocess.run(["bash", "-c", ask], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20).stdout.strip()
+            for reply, want in ((b"HTTP/1.0 200 OK\r\n\r\n", "HTTP/1.0 200 OK"), (b"HTTP/1.0 503 X\r\n\r\n", "HTTP/1.0 503 X"), (b"", "nothing")):
                 def serve():
                     c, _ = server.accept()
                     with c:
@@ -954,15 +1038,9 @@ class Demo(unittest.TestCase):
                         c.sendall(reply)
                 t = threading.Thread(target=serve)
                 t.start()
-                out.append(subprocess.run(["bash", "-c", text], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20))
+                self.assertEqual(want, said())
                 t.join()
-            return out[0].returncode == 0, out[1].stdout.strip()
-        self.assertEqual((True, "HTTP/1.0 200 OK"), both(b"HTTP/1.0 200 OK\r\n\r\n"))
-        self.assertEqual((True, "HTTP/1.0 503 X"), both(b"HTTP/1.0 503 X\r\n\r\n"))
-        self.assertEqual((False, "nothing"), both(b""))
-        server.close()
-        self.assertNotEqual(0, subprocess.run(["bash", "-c", probe[2]], stderr=subprocess.DEVNULL).returncode)
-        self.assertEqual("closed\n", subprocess.run(["bash", "-c", ask], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout)
+        self.assertEqual("closed", said())
 
     def test_no_image_no_change(self):
         for state in (["get istag advisor:", 0, ""], ["get istag tools:", 1, "forbidden"], ["get builds .*=advisor ", 0, ""], ["get istag advisor:", 0, "sha256:" + "9" * 64]):
@@ -971,7 +1049,7 @@ class Demo(unittest.TestCase):
         for digest in ("latest", "sha256:12", "sha256:" + "9" * 64 + "x"):   # not a digest, although a build says the same
             self.assertIn("Nothing is changed", self.run_it(*Images().image("advisor", 2, digest=digest), code=1))
             self.assertEqual([], self.writes)
-        for name in ("deployment.apps/advisor", "networkpolicy.networking.k8s.io/tools", "rolebinding.rbac.authorization.k8s.io/dust-app-images -n dust-build"):
+        for name in ("deployment.apps/advisor", "networkpolicy.networking.k8s.io/tools", "service/sign-in", "rolebinding.rbac.authorization.k8s.io/dust-app-images -n dust-build"):
             self.assertIn("Nothing is changed", self.run_it(["get " + name, 0, "there somebody"], code=1))
             self.assertEqual([], self.writes)
         for env in ({"REPO_COMMIT": "main"}, {"REPO_URL": "http://git.example.com/x"}):
@@ -980,7 +1058,8 @@ class Demo(unittest.TestCase):
 
     def test_what_does_not_work(self):
         self.assertIn("not up: tools", self.run_it(["rollout status deployment/tools", 1, "timed out"], code=1))
-        self.assertIn("not up: tools advisor", self.run_it(["rollout status", 1, "timed out"], code=1))
+        self.assertIn("not up: sign-in", self.run_it(["rollout status deployment/sign-in", 1, "timed out"], code=1))
+        self.assertIn("not up: tools advisor sign-in", self.run_it(["rollout status", 1, "timed out"], code=1))
         for code, said in ((0, "HTTP/1.0 503 X"), (0, "closed"), (1, "")):
             self.assertIn("gets no data from the tool server, or cannot be asked", self.run_it(["exec deployment/advisor ", code, said], code=1))
         self.assertIn("the address cannot be read", self.run_it(["get route advisor -n dust-app -o jsonpath", 0, ""], code=1))
@@ -1015,7 +1094,7 @@ class Status(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         os.mkdir(d + "/scripts")
-        for name in ("status.sh", "outside.sh", "ready.sh", "answers.sh"):
+        for name in ("status.sh", "outside.sh", "ready.sh", "answers.sh", "cluster-api.sh", "closed.sh"):
             shutil.copy(os.path.join(ROOT, "scripts", name), d + "/scripts")
         with open(d + "/scripts/model-key.sh", "w") as f:
             f.write("#!/bin/sh\necho \"$@\" >> '%s/key'\ncat <<'X'\n%s\nX\n%s\n" % (d, key, "exit 1" if key.startswith("FAILED") else ""))
@@ -1026,7 +1105,7 @@ class Status(unittest.TestCase):
         os.chmod(d + "/scripts/model-key.sh", 0o755)
         gateway = Gateway()
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + [["get application ", 0, "there Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get route advisor ", 0, "route/advisor"], ["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"],
+            json.dump(list(state) + [["get application ", 0, "there Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get route advisor ", 0, "route/advisor"], SERVERS, ["get networkpolicies", 0, "advisor\nsign-in\nmodel-key\n"], ["get networkpolicy ", 0, "there    " + " ".join(RANGES) + " "], ["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"],
                                      ["get services", 0, gateway.services()], ["get routes", 0, gateway.routes("other")], ["get pods .*gateway-name", 0, self.POD + "\n"],
                                      ["exec -n", 0, "wasmcustom.kuadrant.configs: 1"], ["get configmap dust-models", 0, "there dust-main dust-second"],
                                      ["get maas(authpolicies|subscriptions)", 0, "there %s||%s" % (self.CLIENT, self.REFS)], ["status.phase}/", 0, "there Ready/"], ["^oc get ", 0, "there True"]], f)
@@ -1048,6 +1127,9 @@ class Status(unittest.TestCase):
         self.assertNotIn("not a line of its own", out)
         self.assertIn("ok       the advisor service answers with data of the tool server", out)
         self.assertIn("ok       the dashboard has an address", out)
+        self.assertIn("ok       no other network policies are in dust-app", out)
+        for what in ("advisor service", "Jobs of the key in dust-app", "Jobs of the key in dust-model"):
+            self.assertIn("ok       %s: may reach the servers of the cluster's API" % what, out)
         self.assertIn("No model was called", out)
         self.assertIn("not at a question asked in the dashboard", out)
         self.assertEqual("status", self.key)
@@ -1059,6 +1141,9 @@ class Status(unittest.TestCase):
         gateway = Gateway()
         for state, message in ((["get application dust-gateway", 0, "there Failed"], "application dust-gateway: Failed"), (["get clusterrolebindings", 0, "x/dust-installer-base\nx/dust-installer-again\nx/dust-installer-other\nx/my-dust-installer-gateway"], "clusterrolebinding dust-installer-base dust-installer-again\n"),
                                (["get datasciencecluster .*\"Ready\"", 0, "there False"], "OpenShift AI: False"), (["get modelreg", 0, ""], "model registry: not there"), (["get deployment showroom", 0, "there False"], "guide: False"), (["get route advisor ", 0, ""], "the dashboard has no address"),
+                               (["get deployment sign-in", 0, "there False"], "sign-in proxy: False"), (["get networkpolicies", 0, "advisor\nmine\ntools\nyours\n"], "somebody in without a sign-in: mine yours\n"),
+                               (["get networkpolicy advisor", 0, "there  192.0.2.11/32 "], "advisor service: the cluster's API has other addresses than at the install, so it cannot be asked. Run ./install.sh --step demo"),
+                               (["get networkpolicy model-key -n dust-model", 0, "there  192.0.2.11/32 192.0.2.13/32 "], "Jobs of the key in dust-model: the cluster's API has other addresses"), (["get networkpolicy model-key -n dust-app", 0, ""], "Jobs of the key in dust-app: its network policy is not there. Run ./install.sh --step secrets"),
                                (["get gateway", 0, "there False"], "gateway: False"), (["get kuadrant", 0, "there False"], "Kuadrant (the policies): False"), (["get deployment authorino", 0, ""], "Authorino (the key check): not there"),
                                (["get deployment maas-postgres", 0, "there False"], "database of the keys: False"), (["ModelsAsAServiceReady", 0, "there False"], "Models-as-a-Service: False"),
                                (["get routes", 0, gateway.routes(gateway.NAME)], "can be reached from outside"), (["get pods", 0, ""], "the gateway has no pod"),
@@ -1087,7 +1172,7 @@ class Status(unittest.TestCase):
         self.assertIn("unknown  address of the dashboard", self.run_it(["get route advisor ", 1, "forbidden"], code=2))
 
     def test_what_cannot_be_read_is_unknown(self):
-        for what in ("get application dust ", "get clusterrolebindings", "get datasciencecluster .*\"Ready\"", "get deployment advisor", "get kuadrant", "get services", "get routes", "get pods", "exec -n", "get configmap dust-models", "get externalmodels.* dust-main", "get maasauthpolicies"):
+        for what in ("get networkpolicies", "get networkpolicy advisor", "get endpointslices", "get application dust ", "get clusterrolebindings", "get datasciencecluster .*\"Ready\"", "get deployment advisor", "get kuadrant", "get services", "get routes", "get pods", "exec -n", "get configmap dust-models", "get externalmodels.* dust-main", "get maasauthpolicies"):
             out = self.run_it([what, 1, "forbidden"], code=2)
             self.assertIn("unknown ", out)
             self.assertNotIn("PROBLEM", out)
@@ -2272,7 +2357,7 @@ class ModelSetup(unittest.TestCase):
                 f.write(text)
             os.chmod(d + "/" + name, 0o755)
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + [["get secret maas-upstream", 0, "secret/x"], ["dry-run=client -o json", 0, '{"kind": "ConfigMap", "metadata": {}}'], ["status.phase", 0, "there Ready/"]], f)
+            json.dump(list(state) + [["get secret maas-upstream", 0, "secret/x"], ["dry-run=client -o json", 0, '{"kind": "ConfigMap", "metadata": {}}'], ["status.phase", 0, "there Ready/"], SERVERS], f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts/model-setup.sh")], env={"PATH": d + ":" + os.environ["PATH"], **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         with open(d + "/calls") as f:
             self.calls = [json.loads(line) for line in f if '"name": "oc"' in line]
@@ -2301,10 +2386,18 @@ class ModelSetup(unittest.TestCase):
         self.assertEqual(list(NAMES), [s["name"] for s in secrets])
         self.assertTrue(all(s["labels"] == {"app.kubernetes.io/managed-by": "dust-install"} for s in secrets))
         self.assertEqual([], self.deleted())
+        policies = [d["spec"] for c in self.changes if c["args"] == "apply -f -" for d in yaml.safe_load_all(c["stdin"]) if d and d["kind"] == "NetworkPolicy"]
+        self.assertEqual(2, len(policies))
+        for p in policies:
+            self.assertEqual([], p["ingress"])
+            self.assertTrue(all(e.get("to") for e in p["egress"]), "no port without an address")
+            self.assertEqual({"to": [{"ipBlock": {"cidr": c}} for c in RANGES], "ports": [{"port": 6443}]}, p["egress"][-1])
+        self.assertIn("addresses of the cluster's API cannot be read", self.run_it(["get endpointslices", 1, "forbidden"], code=1))
+        self.assertEqual([], self.changes)
 
     def test_a_secret_of_ours_stays(self):
         self.run_it(["get secret(/| )advisor-model", 0, "there dust-install"])
-        self.assertFalse([c for c in self.changes if "Secret" in c["stdin"]])
+        self.assertFalse([c for c in self.changes if '"kind":"Secret"' in c["stdin"]])
 
     def test_nothing_changes_when_something_belongs_to_somebody_else(self):
         for name in ("secret/advisor-model -n dust-app", "secret/advisor-model-next", "secret/advisor-model-previous", "secret/maas-upstream-main-aaaaaaaaaa", "namespace/dust-app", "serviceaccount/dust-model-client", "cronjob.batch/model-key",

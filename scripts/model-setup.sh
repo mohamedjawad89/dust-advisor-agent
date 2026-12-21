@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/owner.sh
 . scripts/ready.sh
+. scripts/cluster-api.sh
 KEYNS=models-as-a-service W="${GATEWAY_WAIT_S:-15}" F=gitops/platform/model/accounts.yaml OURS=app.kubernetes.io/managed-by=dust-install
 PROVIDERS=externalproviders.inference.opendatahub.io MODELS=externalmodels.inference.opendatahub.io REFS=maasmodelrefs.maas.opendatahub.io
 SECRETS="advisor-model advisor-model-next advisor-model-previous"
@@ -19,6 +20,7 @@ names="${names# }"
 
 # ---- look first --------------------------------------------------------------------------------------------------
 models="$(python3 scripts/model-objects.py)" || fail "cannot make the objects of the models"
+accounts="$(with_api_servers < $F)" || fail "the addresses of the cluster's API cannot be read, or its port is not 6443. Nothing is changed"
 objects="$(objects_of $F && objects_of - <<<"$models")" || fail "cannot read the objects of this step"
 for s in $SECRETS; do objects="$objects"$'\n'"secret/$s dust-app"; done
 for k in $keys; do objects="$objects"$'\n'"secret/$k $KEYNS"; done
@@ -36,7 +38,7 @@ for k in $keys; do
 done
 
 # ---- accounts, Secrets, code of the Jobs -------------------------------------------------------------------------
-oc apply -f $F
+oc apply -f - <<<"$accounts"
 config() {   # $1 name, $2 namespace, then where the content comes from. With our label, so that the next run knows it
   local name="$1" ns="$2"; shift 2
   oc create configmap "$name" -n "$ns" "$@" --dry-run=client -o json \

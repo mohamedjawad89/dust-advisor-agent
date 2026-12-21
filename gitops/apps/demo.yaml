@@ -1,5 +1,6 @@
-# The two services of the demo. scripts/demo.sh puts in the digests of the images. The way in is the sign-in proxy in the pod
-# of the advisor. The advisor itself listens to its own pod only, and the tool server to the advisor only.
+# The two services of the demo and the way in. scripts/demo.sh puts in the digests of the images and the addresses of the
+# cluster's API. The router reaches only the sign-in proxy, which has a pod of its own. Only that pod reaches the advisor, and
+# only the advisor reaches the tool server. The proxy must reach the sign-in server at any address, so it holds no key.
 apiVersion: v1
 kind: Namespace
 metadata: {name: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # also in platform/model/accounts.yaml
@@ -11,24 +12,47 @@ automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
+metadata: {name: advisor, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # its rights: dust-advisor, below
+automountServiceAccountToken: false   # the pod asks for it by itself
+---
+apiVersion: v1
+kind: ServiceAccount
 metadata:
-  name: advisor   # the sign-in proxy uses it as its OAuth client, and the advisor to read the two groups. No other rights
+  name: sign-in   # the sign-in proxy uses it as its OAuth client. No rights in the cluster
   namespace: dust-app
   labels: {app.kubernetes.io/managed-by: dust-install}
   annotations:
     serviceaccounts.openshift.io/oauth-redirectreference.advisor: '{"kind":"OAuthRedirectReference","apiVersion":"v1","reference":{"kind":"Route","name":"advisor"}}'
 automountServiceAccountToken: false   # the pod asks for it by itself
 ---
+# What the advisor asks the cluster: whose token this is, and who is in the two groups. Nothing else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
-metadata: {name: dust-groups-reader, labels: {app.kubernetes.io/managed-by: dust-install}}
-rules: [{apiGroups: [user.openshift.io], resources: [groups], resourceNames: [dust-viewers, dust-presenters], verbs: [get]}]
+metadata: {name: dust-advisor, labels: {app.kubernetes.io/managed-by: dust-install}}
+rules:
+  - {apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create]}
+  - {apiGroups: [user.openshift.io], resources: [groups], resourceNames: [dust-viewers, dust-presenters], verbs: [get]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
-metadata: {name: dust-groups-reader, labels: {app.kubernetes.io/managed-by: dust-install}}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dust-groups-reader}
+metadata: {name: dust-advisor, labels: {app.kubernetes.io/managed-by: dust-install}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dust-advisor}
 subjects: [{kind: ServiceAccount, name: advisor, namespace: dust-app}]
+---
+# A first gate at the sign-in: the proxy lets in only who may read this one Service. That is the two groups, and whoever has
+# that right anyway, such as cluster admins. It is asked once, at the sign-in, and the advisor looks at the groups all the same.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: sign-in-user, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
+rules: [{apiGroups: [""], resources: [services], resourceNames: [sign-in], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: sign-in-user, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: sign-in-user}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: dust-viewers}
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: dust-presenters}
 ---
 # The images are in the namespace where they are built.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -38,6 +62,13 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:
 subjects:
   - {kind: ServiceAccount, name: tools, namespace: dust-app}
   - {kind: ServiceAccount, name: advisor, namespace: dust-app}
+  - {kind: ServiceAccount, name: sign-in, namespace: dust-app}   # for its first container
+---
+# Nothing gets in or out of a pod here unless a policy below says so.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-all, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress], ingress: [], egress: []}
 ---
 # The tool server: only the advisor service gets in, and nothing gets out.
 apiVersion: networking.k8s.io/v1
@@ -51,9 +82,9 @@ spec:
       ports: [{port: 8081}]
   egress: []
 ---
-# The advisor: only the router gets in, and only to the sign-in proxy. Out: the tool server, the model gateway, DNS, the API of
-# the cluster (6443) and its sign-in server, which the proxy calls by its outside address (443). These last two are not
-# pods, so only their ports can be named: the pod can reach any address on 443 and 6443. Kept as an exception.
+# The advisor: only the pod of the sign-in proxy gets in, known by its namespace and its label together. Labels prove nothing by
+# themselves, so scripts/demo.sh looks who may make such a pod. Out: the tool server, the model gateway, DNS and the servers of
+# the cluster's API, by their addresses.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: advisor, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
@@ -61,31 +92,63 @@ spec:
   podSelector: {matchLabels: {app: advisor}}
   policyTypes: [Ingress, Egress]
   ingress:
-    - from: [{namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}}]
-      ports: [{port: 4180}]
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: dust-app}}, podSelector: {matchLabels: {app: sign-in}}}]
+      ports: [{port: 8443}]
   egress:
     - to: [{podSelector: {matchLabels: {app: tools}}}]
       ports: [{port: 8081}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-ingress}}, podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: maas-default-gateway}}}]
+      ports: [{port: 443}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
+      ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
+    - to: "@API_SERVERS@"
+      ports: [{port: 6443}]
+---
+# The sign-in proxy: only the router gets in. Out: the advisor, DNS, and any address on 443 and 6443. That is the one broad
+# exception, and a choice: the sign-in server is called by its outside address, which can change. No key is in this pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: sign-in, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
+spec:
+  podSelector: {matchLabels: {app: sign-in}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}}]
+      ports: [{port: 4180}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: advisor}}}]
+      ports: [{port: 8443}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
       ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
     - ports: [{port: 443}, {port: 6443}]
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: advisor, namespace: dust-app, labels: {app: advisor, app.kubernetes.io/managed-by: dust-install}}
+metadata:
+  name: advisor
+  namespace: dust-app
+  labels: {app: advisor, app.kubernetes.io/managed-by: dust-install}
+  annotations: {service.beta.openshift.io/serving-cert-secret-name: advisor-tls}   # the cluster makes the certificate and renews it
 spec:
   selector: {app: advisor}
-  ports: [{name: web, port: 8080, targetPort: 4180}]   # the sign-in proxy
+  ports: [{name: https, port: 8443, targetPort: 8443}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: sign-in, namespace: dust-app, labels: {app: sign-in, app.kubernetes.io/managed-by: dust-install}}
+spec:
+  selector: {app: sign-in}
+  ports: [{name: web, port: 4180, targetPort: 4180}]
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: advisor
   namespace: dust-app
-  labels: {app: advisor, app.kubernetes.io/managed-by: dust-install}
+  labels: {app: sign-in, app.kubernetes.io/managed-by: dust-install}
   annotations: {haproxy.router.openshift.io/timeout: 60s}   # an answer can take 30 seconds, which is also where the router stops
 spec:
-  to: {kind: Service, name: advisor}
+  to: {kind: Service, name: sign-in}
   port: {targetPort: web}
   tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
 ---
@@ -136,17 +199,18 @@ spec:
       automountServiceAccountToken: true
       enableServiceLinks: false
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
-      initContainers:
-        - name: cookie   # a secret for the sign-in cookie, for this pod only
-          image: image-registry.openshift-image-registry.svc:5000/dust-build/advisor@@advisor_DIGEST@
-          command: [bash, -ec, 'head -c 24 /dev/urandom | base64 | tr -d "\n" > /cookie/secret; [ "$(wc -c < /cookie/secret)" -eq 32 ]']
-          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
-          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          volumeMounts: [{name: cookie, mountPath: /cookie}]
       containers:
         - name: advisor
           image: image-registry.openshift-image-registry.svc:5000/dust-build/advisor@@advisor_DIGEST@
           env:
+            # For the pod of the proxy, with TLS only, because the tokens of people come this way. Port 8082, for the scripts, stays on
+            # the own address of the pod.
+            - {name: QUARKUS_HTTP_HOST, value: 0.0.0.0}
+            - {name: QUARKUS_HTTP_INSECURE_REQUESTS, value: disabled}
+            - {name: QUARKUS_HTTP_SSL_PORT, value: "8443"}
+            - {name: QUARKUS_HTTP_SSL_CERTIFICATE_FILES, value: /tls/tls.crt}
+            - {name: QUARKUS_HTTP_SSL_CERTIFICATE_KEY_FILES, value: /tls/tls.key}
+            - {name: QUARKUS_HTTP_SSL_CERTIFICATE_RELOAD_PERIOD, value: 1H}
             - {name: DUST_TOOLS_URL, value: "http://tools.dust-app.svc.cluster.local:8081"}
             # The models. The step secrets writes the ConfigMap, the step model-key the key. Until then the assistant is not ready.
             - {name: ADVISOR_CA_FILE, value: /ca/service-ca.crt}
@@ -159,26 +223,55 @@ spec:
             - {name: ADVISOR_FALLBACK_MODEL, valueFrom: {configMapKeyRef: {name: advisor-models, key: second-model, optional: true}}}
             - {name: ADVISOR_FALLBACK_LABEL, valueFrom: {configMapKeyRef: {name: advisor-models, key: second-label, optional: true}}}
             - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=60"}
-          # It listens to its own pod only, so the probe runs inside. Any answer counts, also "not found": whether the tool
-          # server works is asked apart, so that a fault there never looks like one of this service.
-          readinessProbe:
-            exec: {command: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /ready HTTP/1.0\r\n\r\n" >&3 && read -r line <&3 && [[ "$line" == HTTP/1.* ]]']}
-            periodSeconds: 5
-            timeoutSeconds: 3
+          # Only whether it listens: every request needs a sign-in. Whether the tool server works is asked apart, so that a
+          # fault there never looks like one of this service.
+          ports: [{containerPort: 8443, name: https}]
+          readinessProbe: {tcpSocket: {port: 8443}, periodSeconds: 5, timeoutSeconds: 3}
           resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 512Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: ca, mountPath: /ca, readOnly: true}]
-        # It sends every request to the advisor, port 8080 only, and says who it is from. The advisor checks the groups: this
-        # version of the proxy has a setting for groups that does nothing.
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: ca, mountPath: /ca, readOnly: true}, {name: tls, mountPath: /tls, readOnly: true}]
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: tls, secret: {secretName: advisor-tls}}
+        - {name: ca, configMap: {name: openshift-service-ca.crt}}   # the cluster puts it in every namespace
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sign-in, namespace: dust-app, labels: {app: sign-in, app.kubernetes.io/managed-by: dust-install}}
+spec:
+  replicas: 1   # the secret of the cookie is made in the pod, so a second one would not know the sign-ins of the first
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: sign-in}}
+  template:
+    metadata: {labels: {app: sign-in}}
+    spec:
+      serviceAccountName: sign-in
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: cookie   # a secret for the sign-in cookie, for this pod only
+          image: image-registry.openshift-image-registry.svc:5000/dust-build/advisor@@advisor_DIGEST@
+          command: [bash, -ec, 'head -c 24 /dev/urandom | base64 | tr -d "\n" > /cookie/secret; [ "$(wc -c < /cookie/secret)" -eq 32 ]']
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: cookie, mountPath: /cookie}]
+      containers:
+        # It sends every request to the advisor, with the token of the person. The advisor asks the cluster whose it is and looks
+        # at the groups: this version of the proxy has a setting for groups that does nothing. The names that it also sends are not
+        # used. It keeps the name of the host, which the advisor compares with the origin of a request.
         - name: sign-in
           image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.22@sha256:ecdcee3b48b1aaa83ade9ad70736b04eef5375b5d878d7af97026468de482c9c
           args:
             - --provider=openshift
-            - --openshift-service-account=advisor
-            - --scope=user:info
+            - --openshift-service-account=sign-in
+            - '--openshift-sar={"namespace":"dust-app","resource":"services","resourceName":"sign-in","verb":"get"}'
             - --http-address=:4180
             - --https-address=
-            - --upstream=http://127.0.0.1:8080
+            - --upstream=https://advisor.dust-app.svc:8443
+            - --upstream-ca=/ca/service-ca.crt
+            - --pass-host-header=true
+            - --pass-access-token=true
             - --upstream-timeout=60s
             - --pass-user-headers=true
             - --pass-basic-auth=false
@@ -191,8 +284,7 @@ spec:
           readinessProbe: {httpGet: {path: /oauth/healthz, port: 4180}, initialDelaySeconds: 5, periodSeconds: 10}
           resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          volumeMounts: [{name: cookie, mountPath: /cookie, readOnly: true}]
+          volumeMounts: [{name: cookie, mountPath: /cookie, readOnly: true}, {name: ca, mountPath: /ca, readOnly: true}]
       volumes:
-        - {name: tmp, emptyDir: {}}
         - {name: cookie, emptyDir: {medium: Memory}}
-        - {name: ca, configMap: {name: openshift-service-ca.crt}}   # the cluster puts it in every namespace
+        - {name: ca, configMap: {name: openshift-service-ca.crt}}
