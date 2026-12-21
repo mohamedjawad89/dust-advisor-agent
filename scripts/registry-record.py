@@ -15,6 +15,8 @@ import json, re, ssl, sys, urllib.error, urllib.parse, urllib.request
 DESCRIPTION = "The model behind the assistant of the dust advisor demo. A record only: it does not control what is deployed."
 HOST = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # what an id from the registry may be before it goes into a path or a query
+UNKNOWN = "the registry answered in an unknown form"
 
 
 class Failed(Exception):
@@ -46,7 +48,9 @@ def main(argv):
     context = ssl.create_default_context(cafile=ca) if parts.scheme == "https" else None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
 
-    def call(method, path, body=None, missing_ok=False):
+    def call(op, path, body=None, missing_ok=False):
+        """op is a fixed name such as "GET /model_version": the only thing an error says about the call."""
+        method = op.split(" ")[0]
         request = urllib.request.Request(url + path, method=method, data=None if body is None else json.dumps(body).encode(),
                                          headers={"Authorization": "Bearer " + bearer, "Accept": "application/json", "Content-Type": "application/json"})
         try:
@@ -55,32 +59,39 @@ def main(argv):
         except urllib.error.HTTPError as e:
             if missing_ok and e.code == 404:
                 return None
-            raise Failed("the registry answered %d to %s %s" % (e.code, method, path.split("?")[0]))
+            raise Failed("the registry answered %d to %s" % (e.code, op))
         except (urllib.error.URLError, OSError, ValueError):
             raise Failed("the registry cannot be reached or did not answer with JSON")
 
     q = urllib.parse.quote
+
+    def ident(value):
+        value = str(value)
+        if not ID.match(value):
+            raise Failed(UNKNOWN)
+        return value
+
     want = {"provider_host": {"metadataType": "MetadataStringValue", "string_value": host}}
     try:
-        registered = call("GET", "/registered_model?name=" + q(model), missing_ok=True)
+        registered = call("GET /registered_model", "/registered_model?name=" + q(model, safe=""), missing_ok=True)
         if registered is None:
-            registered = call("POST", "/registered_models", {"name": model, "description": DESCRIPTION})
+            registered = call("POST /registered_models", "/registered_models", {"name": model, "description": DESCRIPTION})
             print("registered model %s: made" % model)
         else:
             print("registered model %s: already there" % model)
-        rid = str(registered["id"])
-        found = call("GET", "/model_version?name=%s&parentResourceId=%s" % (q(version), q(rid)), missing_ok=True)
+        rid = ident(registered["id"])
+        found = call("GET /model_version", "/model_version?name=%s&parentResourceId=%s" % (q(version, safe=""), rid), missing_ok=True)
         if found is None:
-            call("POST", "/model_versions", {"name": version, "registeredModelId": rid, "customProperties": want})
+            call("POST /model_versions", "/model_versions", {"name": version, "registeredModelId": rid, "customProperties": want})
             print("version %s: made, with the provider host" % version)
         elif (found.get("customProperties") or {}).get("provider_host", {}).get("string_value") != host:
             properties = dict(found.get("customProperties") or {}, **want)
-            call("PATCH", "/model_versions/" + q(str(found["id"])), {"customProperties": properties})
+            call("PATCH /model_versions", "/model_versions/" + ident(found["id"]), {"customProperties": properties})
             print("version %s: provider host changed" % version)
         else:
             print("version %s: already there, nothing changed" % version)
-    except (Failed, KeyError, TypeError) as e:
-        print("the record is not complete: %s" % (e if isinstance(e, Failed) else "the registry answered in an unknown form"), file=sys.stderr)
+    except (Failed, KeyError, TypeError, AttributeError) as e:
+        print("the record is not complete: %s" % (e if isinstance(e, Failed) else UNKNOWN), file=sys.stderr)
         return 1
     return 0
 

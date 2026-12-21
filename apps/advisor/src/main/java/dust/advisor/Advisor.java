@@ -46,16 +46,44 @@ public class Advisor {
     }
 
     /** Every trace goes to the log. With an address of MLflow it also goes there, through the queue of TraceStore. */
-    static Consumer<ObjectNode> traces(ObjectMapper json, Optional<String> url, String experiment, Optional<String> tokenFile) {
+    static Traces traces(ObjectMapper json, Optional<String> url, String experiment, Optional<String> tokenFile) {
         if (url.isEmpty() || url.get().isBlank()) {
             LOG.info("traces go to the log only: no address of the trace store is set");
-            return t -> TRACES.info(t);
+            return new Traces(null);
         }
-        TraceStore store = new TraceStore(json, url.get(), experiment, tokenFile.map(java.nio.file.Path::of), java.time.Duration.ofSeconds(5), TraceStore.QUEUE);
-        return t -> {
+        return new Traces(new TraceStore(json, url.get(), experiment, tokenFile.map(java.nio.file.Path::of), java.time.Duration.ofSeconds(5), TraceStore.QUEUE));
+    }
+
+    /** The log line, and the trace store when there is one. Closed when the service stops. */
+    static final class Traces implements Consumer<ObjectNode>, AutoCloseable {
+        private final TraceStore store;
+
+        Traces(TraceStore store) {
+            this.store = store;
+        }
+
+        @Override
+        public void accept(ObjectNode t) {
             TRACES.info(t);
-            store.accept(t);
-        };
+            if (store != null) {
+                store.accept(t);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (store != null) {
+                store.close();
+            }
+        }
+    }
+
+    /** At shutdown the trace store counts and logs what it could not send. */
+    @jakarta.annotation.PreDestroy
+    void stop() {
+        if (traces instanceof Traces t) {
+            t.close();
+        }
     }
 
     /** traces gets what happened during each question. It must not wait for anything. */

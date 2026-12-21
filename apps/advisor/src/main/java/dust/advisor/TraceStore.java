@@ -13,9 +13,13 @@ import java.util.HexFormat;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import org.jboss.logging.Logger;
 
@@ -28,11 +32,15 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * The span carries the trace as it is written to the log, and nothing else: the list of what may be in a trace stays in
  * {@link Trace}. A question only puts its trace into a small queue and never waits. When the queue is full, the new trace is
  * dropped and counted; when MLflow is slow, stopped or refuses, the trace is lost and counted. Answers go on either way.
+ * Each send has one limit for all of it, the answer's body included. Diagnostics are fixed words: never the token, never an
+ * exception's text, never what MLflow answers. When the service stops, the traces still in the queue are counted as lost.
  */
 final class TraceStore implements Consumer<ObjectNode>, AutoCloseable {
     static final int QUEUE = 200;
     private static final Logger LOG = Logger.getLogger(TraceStore.class);
     private static final SecureRandom IDS = new SecureRandom();
+    /** What a bearer token may hold: visible ASCII only, so it can never break or extend a header. */
+    private static final Pattern BEARER = Pattern.compile("[\\x21-\\x7E]{1,8192}");
 
     private final ObjectMapper json;
     private final URI url;
@@ -63,7 +71,7 @@ final class TraceStore implements Consumer<ObjectNode>, AutoCloseable {
     /** Never waits. A full queue drops the new trace. */
     @Override
     public void accept(ObjectNode trace) {
-        if (!queue.offer(trace)) {
+        if (!open || !queue.offer(trace)) {
             long n = dropped.incrementAndGet();
             if (n == 1 || n % 100 == 0) {
                 LOG.warnf("traces dropped because the queue to the trace store is full: %d so far", n);
@@ -86,7 +94,12 @@ final class TraceStore implements Consumer<ObjectNode>, AutoCloseable {
             if (trace == null) {
                 continue;
             }
-            String why = send(trace);
+            String why;
+            try {
+                why = send(trace);
+            } catch (RuntimeException e) {
+                why = "failed";   // the worker goes on with the next trace; the exception's text is not printed
+            }
             if (why == null) {
                 sent.incrementAndGet();
             } else {
@@ -98,21 +111,39 @@ final class TraceStore implements Consumer<ObjectNode>, AutoCloseable {
         }
     }
 
-    /** null when MLflow took it, otherwise a fixed reason word. Never the text of MLflow's answer. */
+    /** null when MLflow took it, otherwise a fixed reason word. Never the text of MLflow's answer, of the token or of an exception. */
     private String send(ObjectNode trace) {
+        HttpRequest request;
         try {
             HttpRequest.Builder r = HttpRequest.newBuilder(url).timeout(wait).header("Content-Type", "application/json").header("x-mlflow-experiment-id", experiment)
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(span(trace))));
             if (tokenFile.isPresent()) {
-                r.header("Authorization", "Bearer " + Files.readString(tokenFile.get()).strip());
+                String bearer;
+                try {
+                    bearer = Files.readString(tokenFile.get()).strip();
+                } catch (IOException e) {
+                    return "token file cannot be read";
+                }
+                if (!BEARER.matcher(bearer).matches()) {
+                    return "token file not usable";
+                }
+                r.header("Authorization", "Bearer " + bearer);
             }
-            int status = http.send(r.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+            request = r.build();
+        } catch (IOException | RuntimeException e) {
+            return "request not made";
+        }
+        CompletableFuture<HttpResponse<Void>> answer = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+        try {
+            int status = answer.get(wait.toMillis(), TimeUnit.MILLISECONDS).statusCode();
             return status / 100 == 2 ? null : "status " + status;
-        } catch (java.net.http.HttpTimeoutException e) {
+        } catch (TimeoutException e) {
+            answer.cancel(true);
             return "timeout";
-        } catch (IOException e) {
-            return "no connection";
+        } catch (ExecutionException e) {
+            return e.getCause() instanceof java.net.http.HttpTimeoutException ? "timeout" : "no connection";
         } catch (InterruptedException e) {
+            answer.cancel(true);
             Thread.currentThread().interrupt();
             return "stopped";
         }
@@ -141,9 +172,25 @@ final class TraceStore implements Consumer<ObjectNode>, AutoCloseable {
         return HexFormat.of().formatHex(b);
     }
 
+    /** Stops the sender. The trace being sent and the traces still in the queue are counted as lost, and the totals logged. */
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (!open) {
+            return;
+        }
         open = false;
         worker.interrupt();
+        try {
+            worker.join(wait.toMillis() + 1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        java.util.List<ObjectNode> left = new java.util.ArrayList<>();
+        queue.drainTo(left);
+        if (!left.isEmpty()) {
+            lost.addAndGet(left.size());
+            LOG.warnf("traces not sent because the service is stopping: %d", left.size());
+        }
+        LOG.infof("trace store closed: %d sent, %d dropped, %d lost", sent.get(), dropped.get(), lost.get());
     }
 }
