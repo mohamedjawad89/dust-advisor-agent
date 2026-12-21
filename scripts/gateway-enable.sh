@@ -46,17 +46,20 @@ case "$kuadrant" in ""|"$KNS") ;; *) fail "Kuadrant is already in: $kuadrant. It
 # Authorino. The guide names the first trust file; without that volume the copy of the account is used.
 AUTHSVC=authorino-authorino-authorization CERT=authorino-server-cert
 CA1=/etc/ssl/certs/openshift-service-ca/service-ca-bundle.crt CA2=/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+BOX='.spec.template.spec.containers[?(@.name=="authorino")]'   # its own container, by name: a sidecar may stand first
 known="$(oc get crd authorinos.operator.authorino.kuadrant.io --ignore-not-found -o name)" || fail "cannot read the cluster. Nothing is changed"
 authorino_conflict() {   # prints what somebody else has set and this installer would replace. 1: cannot read
-  local note cert secret name env
+  local note cert secret name env boxes
   note="$(oc get service $AUTHSVC -n $KNS --ignore-not-found -o jsonpath='{.metadata.annotations.service\.beta\.openshift\.io/serving-cert-secret-name}')" || return 1
   cert="$(oc get authorino authorino -n $KNS --ignore-not-found -o jsonpath='{.spec.listener.tls.certSecretRef.name}')" || return 1
   secret="$(oc get secret $CERT -n $KNS --ignore-not-found -o name)" || return 1
   case "$note" in ""|$CERT) ;; *) echo "its Service has certificate $note";; esac
   case "$cert" in ""|$CERT) ;; *) echo "it uses certificate $cert";; esac
   [ -z "$secret" ] || [ -n "$note" ] || echo "Secret $CERT is there, but does not belong to its Service"
+  boxes="$(oc get deployment authorino -n $KNS --ignore-not-found -o jsonpath='{.spec.template.spec.containers[*].name}')" || return 1
+  case " $boxes " in "  "|*" authorino "*) ;; *) echo "its Deployment has no container with the name authorino";; esac
   for name in SSL_CERT_FILE REQUESTS_CA_BUNDLE; do
-    env="$(oc get deployment authorino -n $KNS --ignore-not-found -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=="'$name'")]}set:{.value}{end}')" || return 1
+    env="$(oc get deployment authorino -n $KNS --ignore-not-found -o jsonpath="{range $BOX.env[?(@.name==\"$name\")]}set:{.value}{end}")" || return 1
     case "$env" in ""|set:$CA1|set:$CA2) ;; *) echo "it has its own $name";; esac
   done
 }
@@ -158,14 +161,15 @@ conflict="$(authorino_conflict)" || fail "cannot read the settings of Authorino.
 oc annotate service $AUTHSVC -n $KNS service.beta.openshift.io/serving-cert-secret-name=$CERT --overwrite
 wait_for "the certificate of Authorino" 20 oc get secret $CERT -n $KNS
 oc patch authorino authorino -n $KNS --type merge -p '{"spec":{"listener":{"tls":{"enabled":true,"certSecretRef":{"name":"'$CERT'"}}}}}'
-mounts="$(oc get deployment authorino -n $KNS -o jsonpath='{.spec.template.spec.containers[0].volumeMounts[*].mountPath}')" || fail "cannot read Authorino"
+mounts="$(oc get deployment authorino -n $KNS -o jsonpath="{$BOX.volumeMounts[*].mountPath}")" || fail "cannot read Authorino"
 case " $mounts " in *" ${CA1%/*} "*) ca=$CA1;; *) ca=$CA2;; esac
-oc set env deployment/authorino -n $KNS SSL_CERT_FILE=$ca REQUESTS_CA_BUNDLE=$ca
+oc set env deployment/authorino -c authorino -n $KNS SSL_CERT_FILE=$ca REQUESTS_CA_BUNDLE=$ca
 wait_oc "Authorino" 300 oc rollout status deployment/authorino -n $KNS
 authorino_ok() {
   local now
-  now="$(oc get authorino authorino -n $KNS -o jsonpath='{.spec.listener.tls.enabled}') $(oc get deployment authorino -n $KNS -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SSL_CERT_FILE")].value}')"
-  [ "$now" = "true $ca" ] || fail "the TLS settings of Authorino did not stay: $now"
+  now="$(oc get authorino authorino -n $KNS -o jsonpath='{.spec.listener.tls.enabled}')"
+  now="$now $(oc get deployment authorino -n $KNS -o jsonpath="{$BOX.env[?(@.name==\"SSL_CERT_FILE\")].value} {$BOX.env[?(@.name==\"REQUESTS_CA_BUNDLE\")].value}")"
+  [ "$now" = "true $ca $ca" ] || fail "the TLS settings of Authorino did not stay: $now"
 }
 authorino_ok
 

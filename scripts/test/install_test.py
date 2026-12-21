@@ -609,7 +609,7 @@ class Gateway(unittest.TestCase):
     CA = "/etc/ssl/certs/openshift-service-ca"
     WRITES = ("apply", "create", "replace", "patch", "delete", "annotate", "set ", "label")
 
-    def run_it(self, state=(), script="gateway-enable.sh", bash=(), secret=False, late=None, limit="3200"):
+    def run_it(self, state=(), script="gateway-enable.sh", bash=(), secret=False, late=None, limit="3200", first=None):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         fake = FAKE
@@ -631,12 +631,21 @@ class Gateway(unittest.TestCase):
                 ["get services -n openshift-ingress", 0, self.services()], ["get routes", 0, self.routes("other-service")],
                 ["get kuadrant .*Ready", 0, "True"],
                 ["get deployment authorino .*mountPath", 0, "/tmp " + self.CA],
-                ["get deployment authorino .*range", 0, ""], ["get deployment authorino .*SSL_CERT_FILE", 0, self.CA + "/service-ca-bundle.crt"],
+                ["get deployment authorino .*range", 0, ""], ["get deployment authorino .*SSL_CERT_FILE", 0, " ".join([self.CA + "/service-ca-bundle.crt"] * 2)],
                 ["get authorino .*tls.enabled", 0, "true"], ["get secret authorino-server-cert .*ignore-not-found", 0, ""],
                 ["get dscinitialization", 0, "dsci/x"], ["get datasciencecluster .*ModelsAsAServiceReady", 0, "True"],
                 ["get datasciencecluster .*conditions", 0, "True/2/2"], ["get datasciencecluster .*-o json$", 0, self.DSC], ["get datasciencecluster -o", 0, "mine"]], f)
-        r = subprocess.run(["bash", *bash, os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "password": "from-outside", "GATEWAY_LIMIT_S": limit},
+        for name, text in (first or {}).items():   # programs that come before the fake ones, with their files
+            os.makedirs(d + "/first", exist_ok=True)
+            with open(d + "/first/" + name, "w") as f:
+                f.write(text)
+            os.chmod(d + "/first/" + name, 0o755)
+        r = subprocess.run(["bash", *bash, os.path.join(ROOT, "scripts", script)], env={"PATH": d + "/first:" + d + ":" + os.environ["PATH"], "password": "from-outside", "GATEWAY_LIMIT_S": limit},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        self.after = {}
+        for name in first or {}:
+            with open(d + "/first/" + name) as f:
+                self.after[name] = f.read()
         with open(d + "/calls") as f:
             self.calls = [json.loads(line) for line in f]
         self.writes = [c for c in self.calls if c["name"] == "oc" and c["args"].startswith(self.WRITES)]
@@ -695,6 +704,7 @@ class Gateway(unittest.TestCase):
                                ([crd, ["get deployment authorino .*range.*SSL_CERT_FILE", 0, "set:/their/ca.crt"]], "it has its own SSL_CERT_FILE"),
                                ([crd, ["get deployment authorino .*range.*REQUESTS_CA", 0, "set:"]], "it has its own REQUESTS_CA_BUNDLE"),
                                ([crd, ["get secret authorino-server-cert", 0, "secret/authorino-server-cert"]], "does not belong to its Service"),
+                               ([crd, ["get deployment authorino .*containers\\[\\*\\]", 0, "proxy server"]], "no container with the name authorino"),
                                ([crd, ["get service authorino", 1, "forbidden"]], "cannot read the settings of Authorino"),
                                ([["get secret/maas-db-config", 0, "there somebody"]], "maas-db-config in redhat-ai-gateway-infra was not made"),
                                ([["get deployment.apps/maas-postgres", 1, "forbidden"]], "cannot read deployment.apps/maas-postgres"),
@@ -754,7 +764,8 @@ class Gateway(unittest.TestCase):
 
     def test_what_is_not_ready_is_an_error(self):
         for state, message in ((["get datasciencecluster .*ModelsAsAServiceReady", 0, "False"], "Models-as-a-Service: not there"),
-                               (["get deployment authorino .*SSL_CERT_FILE", 0, ""], "TLS settings of Authorino did not stay"),
+                               (["get deployment authorino .*SSL_CERT_FILE.*REQUESTS_CA", 0, ""], "TLS settings of Authorino did not stay"),
+                               (["get deployment authorino .*SSL_CERT_FILE.*REQUESTS_CA", 0, self.CA + "/service-ca-bundle.crt /other"], "TLS settings of Authorino did not stay"),
                                (["wait gateway", 1, "timed out"], "timed out"), (["rollout status deployment/maas-postgres", 1, "timed out"], "timed out"),
                                (["get secret authorino-server-cert -n kuadrant-system$", 1, "not found"], "the certificate of Authorino: not there")):
             r = self.run_it([state])
@@ -764,9 +775,36 @@ class Gateway(unittest.TestCase):
 
     def test_authorino_without_the_volume_of_the_guide(self):
         file = "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
-        r = self.run_it([["get deployment authorino .*mountPath", 0, "/tmp"], ["get deployment authorino .*env\\[\\?.*value}$", 0, file]])
+        r = self.run_it([["get deployment authorino .*mountPath", 0, "/tmp"], ["get deployment authorino .*env\\[\\?.*value}$", 0, file + " " + file]])
         self.assertEqual(0, r.returncode, r.stdout)
         self.assertIn("SSL_CERT_FILE=" + file, self.calls[self.first("set env")]["args"])
+
+    @unittest.skipUnless(shutil.which("oc"), "needs the program oc; no cluster")
+    def test_a_sidecar_of_authorino_is_left_alone(self):
+        """The real oc works on a file here, so that its own rules for paths and containers count."""
+        real, ca = shutil.which("oc"), self.CA + "/service-ca-bundle.crt"
+        ours = lambda *env: {"name": "authorino", "image": "a", "env": [{"name": n, "value": v} for n, v in env], "volumeMounts": [{"name": "v", "mountPath": self.CA}]}
+        side = {"name": "sidecar", "image": "b", "env": [{"name": "SSL_CERT_FILE", "value": "/their/ca.crt"}]}
+        wrapper = """#!/bin/bash
+f="${0%%/*}/authorino.json"
+export KUBECONFIG="${0%%/*}/nowhere"   # oc wants one, also for a file
+case "$*" in
+  "get deployment authorino "*) exec %s label --local -f "$f" x=y -o "${@: -1}";;
+  "set env deployment/authorino "*) a=(); for x in "$@"; do case "$x" in set|env|deployment/authorino|-n|kuadrant-system) ;; *) a+=("$x");; esac; done
+    %s set env --local -f "$f" "${a[@]}" -o json > "$f.new" && mv "$f.new" "$f";;
+  *) exec "${0%%/*}/../oc" "$@";;
+esac
+""" % (real, real)
+        nowhere = json.dumps({"apiVersion": "v1", "kind": "Config", "current-context": "none", "clusters": [{"name": "none", "cluster": {"server": "https://127.0.0.1:1"}}],
+                              "users": [{"name": "none", "user": {}}], "contexts": [{"name": "none", "context": {"cluster": "none", "user": "none"}}]})
+        for boxes, code in (([side, ours()], 0), ([ours(), side], 0), ([side, ours(("SSL_CERT_FILE", ca))], 0), ([side, ours(("SSL_CERT_FILE", "/own"))], 1), ([ours(("REQUESTS_CA_BUNDLE", "/own")), side], 1)):
+            files = {"oc": wrapper, "nowhere": nowhere, "authorino.json": json.dumps({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "authorino"}, "spec": {"selector": {}, "template": {"spec": {"containers": boxes}}}})}
+            r = self.run_it([["get crd authorinos", 0, "crd/x"]], first=files)
+            self.assertEqual(code, r.returncode, r.stdout)
+            after = {c["name"]: c for c in json.loads(self.after["authorino.json"])["spec"]["template"]["spec"]["containers"]}
+            self.assertEqual(side["env"], after["sidecar"]["env"])
+            want = {"SSL_CERT_FILE": ca, "REQUESTS_CA_BUNDLE": ca} if not code else {e["name"]: e["value"] for c in boxes if c["name"] == "authorino" for e in c["env"]}
+            self.assertEqual(want, {e["name"]: e["value"] for e in after["authorino"]["env"]})
 
     def test_other_monitoring_settings_stay(self):
         cm = lambda text: json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "cluster-monitoring-config", "resourceVersion": "7"}, "data": {"config.yaml": text}})
@@ -784,13 +822,20 @@ class Gateway(unittest.TestCase):
     def test_the_kuadrant_operator_restarts_only_when_it_is_not_ready(self):
         self.assertEqual(0, self.run_it(script="kuadrant-ready.sh").returncode)
         self.assertEqual([], self.writes)
+        thing = lambda kind, name, owner=None, controller=True: {"kind": kind, "metadata": {"name": name, "uid": "uid-" + name, **({"ownerReferences": [{"kind": owner[0], "name": "any", "uid": "uid-" + owner[1], "controller": controller}]} if owner else {})}}
+        ours, prefix = "kuadrant-operator-controller-manager", "kuadrant-operator-controller-manager-"
+        pods = [thing("ReplicaSet", prefix + "5f", ("Deployment", ours)), thing("ReplicaSet", prefix + "canary-54f", ("Deployment", prefix + "canary")), thing("ReplicaSet", prefix + "6a"), thing("ReplicaSet", prefix + "7b", ("Deployment", ours), False),
+                thing("Pod", "kuadrant-operator-1", ("ReplicaSet", prefix + "5f")), thing("Pod", "canary-1", ("ReplicaSet", prefix + "canary-54f")), thing("Pod", "adopted-1", ("ReplicaSet", prefix + "6a")),
+                thing("Pod", "adopted-2", ("ReplicaSet", prefix + "7b")), thing("Pod", "gone-1", ("ReplicaSet", prefix + "8c")), thing("Pod", "loose-1", ("ReplicaSet", prefix + "5f"), False), thing("Pod", "alone-1"), thing("Pod", "job-1", ("Job", prefix + "5f"))]
+        listed = lambda items: json.dumps({"items": items})
         down = [["get kuadrant .*reason", 0, "MissingDependency: no gateway controller"], ["get kuadrant .*Ready", 0, "False"], ["get subscriptions", 0, "openshift-operators\n"],
-                ["get deployment kuadrant-operator", 0, "rhcl-operator.v1.5.2"], ["get pods -n openshift-operators", 0, "kuadrant-operator-1 ReplicaSet/kuadrant-operator-controller-manager-5f\nother-1 ReplicaSet/other-5f\n"]]
+                ["get deployment kuadrant-operator", 0, "uid-" + ours + " rhcl-operator.v1.5.2"], ["get replicasets.apps,pods -n openshift-operators", 0, listed(pods)]]
         r = self.run_it(down, "kuadrant-ready.sh")
         self.assertEqual((1, ["delete pod kuadrant-operator-1 -n openshift-operators --wait=false"]), (r.returncode, [c["args"] for c in self.writes]))
         for state, message in ((["get kuadrant .*reason", 0, "Unknown: something else"], "helps only with MissingDependency"), (["get kuadrant .*reason", 1, "timeout"], "cannot be read"),
                                (["get subscriptions", 0, "a\nb\n"], "not exactly one Subscription"), (["get subscriptions", 0, ""], "not exactly one Subscription"), (["get subscriptions", 1, "timeout"], "cannot be read"),
-                               (["get deployment kuadrant-operator", 0, "other.v1"], "belongs to other.v1"), (["get pods", 1, "timeout"], "cannot be read"), (["get pods", 0, "x ReplicaSet/other-5f\n"], "was not found")):
+                               (["get deployment kuadrant-operator", 0, "uid-x other.v1"], "belongs to other.v1"), (["get deployment kuadrant-operator", 0, " rhcl-operator.v1.5.2"], "cannot be read"),
+                               (["get replicasets", 1, "timeout"], "cannot be read"), (["get replicasets", 0, "{"], "owners of the pods"), (["get replicasets", 0, listed(pods[1:])], "was not found")):
             r = self.run_it([state] + down, "kuadrant-ready.sh")
             self.assertEqual((1, []), (r.returncode, [c["args"] for c in self.writes]), message)
             self.assertIn(message, r.stdout)
