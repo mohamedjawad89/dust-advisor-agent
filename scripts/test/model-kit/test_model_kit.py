@@ -318,6 +318,31 @@ class InMemory(Safe):
             self.assertEqual([gateway.receive("/v1/chat/completions", None, raw)["status"] for raw in (b"no json", b"[]", b"\xff")], [401] * 3)
             self.assertEqual(gateway.receive("/v1/models", "Bearer " + kit.keys["shared"], None)["status"], 404)
 
+    def test_a_refused_key_excuses_no_wrong_request(self):
+        def with_key(b, *_):
+            b["messages"][0]["content"] = "Bearer " + key[0]
+
+        key, real = [], fake_endpoint.Kit.__enter__
+
+        def enter(kit):
+            key[:] = [kit.keys[kit.own("primary")]]
+            return real(kit)
+        for name, refused in (("shared-key-refused", ("primary", "fallback")), ("bad-key", ("primary",)), ("model-key-refused", ("primary",))):
+            for target in refused:
+                for what, change, why in (("no model", lambda b, *_: b.pop("model"), "the model is not"), ("a key", with_key, "a key is in"),
+                                          ("another question", lambda b, *_: b["messages"][0].update(content="Hello"), "is not the question"),
+                                          ("the snapshot", lambda b, *_: b.update(request_id="x"), "must not see the snapshot")):
+                    with mock.patch.object(fake_endpoint.Kit, "__enter__", enter), dirty(lambda b, p, n: change(b) if p == target else None):
+                        problems, _, log = run_case.run(name, memory=True)
+                    self.absent(key, json.dumps([problems, log]))
+                    self.assertTrue(any(why in p for p in problems), "%s, %s model, %s" % (name, target, what))
+
+    def test_the_first_model_is_asked_first(self):
+        names = {"fake-granite-primary": "fake-granite-fallback", "fake-granite-fallback": "fake-granite-primary"}
+        with dirty(lambda b, *_: b.update(model=names[b["model"]])):
+            problems = run_case.run("shared-key-refused", memory=True)[0]
+        self.assertEqual(problems, ["the second model was asked before the first one was done"])
+
     def test_the_second_model_must_be_named_and_starts_again(self):
         for name in ("model-key-refused", "timeout"):
             with mock.patch.object(run_case, "ask", (lambda real: lambda link, s, prefix, *a: real(link, dict(s, ADVISOR_FALLBACK_MODEL=s["ADVISOR_MODEL"]), prefix, *a))(run_case.ask)):

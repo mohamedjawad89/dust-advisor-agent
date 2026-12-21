@@ -59,6 +59,8 @@ A refused request does not use up the reply, so a correct one can follow.
 
 The question has one deadline of 30 seconds, and the check of the answer is inside it. The first provider gets up to 18 of them and the second up to 10, for all their requests together and to the last byte. Four model rounds and eight tool calls are shared by both providers. The retry after a rejected answer is one of the four. Calls that would go over eight are not run.
 
+The kit checks every request to a model, also one that it answers with 401, and that the first model is done before the second one is asked.
+
 Nothing here prints a key, an address of a redirect or text from a provider. If a key still appears in the output of the tests, `model-kit-test.sh` withholds that output and fails. Only the 401 replies of `bad-key`, `shared-key-refused` and `model-key-refused` repeat a key, inside the connection.
 
 `run_case.py` holds a small test client that follows the failure rules. It is not the application, and its check of an answer is a small part of the real one. There is one retry per question, whichever provider answers. An answer rejected again, or with no round or time left, is withheld: the tool results stay, and the second provider is not asked. When the retry request itself fails, the usual provider rules apply. With `--in-memory` it hands the same requests to the same provider code without a port. The tool results come from `contracts/fixtures/tools`.

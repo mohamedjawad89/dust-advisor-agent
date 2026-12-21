@@ -299,7 +299,8 @@ class Endpoint:
 class Provider(Endpoint):
     """One model. name is primary, fallback or other-origin (where a redirect points). own names the key that belongs to it."""
 
-    def __init__(self, name, case, keys, own, cert=None, other_url=""):
+    def __init__(self, name, case, keys, own, cert=None, other_url="", arrived=None):
+        self.arrived = [] if arrived is None else arrived              # the log of all providers together, in the order of arrival
         self.name, self.spec, self.question, self.keys, self.own = name, case.get(name) or {}, case["question"], keys, own
         self.played, self.log, self.lock = [], [], threading.Lock()
         super().__init__(name, cert, other_url, bool(self.spec.get("closed")))
@@ -318,26 +319,28 @@ class Provider(Endpoint):
         with self.lock:
             script = self.spec.get("exchanges", [])
             if chat and self.name != "other-origin":
-                if key != self.own or self.spec.get("refuses_key"):
+                refuses = key != self.own or self.spec.get("refuses_key")
+                try:
+                    text = raw.decode()
+                    # also checked when the key is refused: the request must be the right one all the same
+                    why = "a key is in the request body" if any(k in text for k in self.keys.values()) else \
+                        "the case has no further exchange" if len(self.played) >= len(script) and not refuses else \
+                        fault(parse(text), self.question, MODELS[self.name], self.played)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    why = "the request is not valid"
+                if refuses:
                     # some providers repeat the key in this text; the application must not pass it on
                     reply = {"status": 401, "body": {"error": {"message": "Incorrect API key provided: %s" % (header or "")[7:], "code": "invalid_api_key"}}}
+                elif why:
+                    reply = {"status": 400, "body": {"error": {"message": why, "code": "kit_unexpected_request"}}}
                 else:
-                    try:
-                        text = raw.decode()
-                        why = "a key is in the request body" if any(k in text for k in self.keys.values()) else \
-                            "the case has no further exchange" if len(self.played) >= len(script) else \
-                            fault(parse(text), self.question, MODELS[self.name], self.played)
-                    except (ValueError, KeyError, TypeError, AttributeError):
-                        why = "the request is not valid"
-                    if why:
-                        reply = {"status": 400, "body": {"error": {"message": why, "code": "kit_unexpected_request"}}}
-                    else:
-                        reply = script[len(self.played)]
-                        self.played.append(reply)
-                        if reply.get("repeats_upstream_key"):         # the gateway took our key, and the service behind it refused the gateway's
-                            reply = {"status": reply["status"], "body": {"error": {"message": "Incorrect API key provided: " + self.keys["upstream"], "code": "invalid_api_key"}}}
+                    reply = script[len(self.played)]
+                    self.played.append(reply)
+                    if reply.get("repeats_upstream_key"):             # the gateway took our key, and the service behind it refused the gateway's
+                        reply = {"status": reply["status"], "body": {"error": {"message": "Incorrect API key provided: " + self.keys["upstream"], "code": "invalid_api_key"}}}
             entry = {"provider": self.name, "route": "chat" if chat else "other", "key": key, "status": "held" if reply.get("hold") else reply["status"]}
             self.log.append(dict(entry, refused=why) if why else entry)
+            self.arrived.append(self.log[-1])
         return reply
 
 
@@ -375,8 +378,9 @@ class Kit:
         self.folder = tempfile.TemporaryDirectory(prefix="model-kit-")
         cert = None if self.memory else make_certificate(self.folder.name)
         self.cert = str(cert[0]) if cert else None
-        self.other = Provider("other-origin", self.case, self.keys, None, cert)
-        self.providers = {n: Provider(n, self.case, self.keys, self.own(n), None if self.shared else cert, self.other.url[:-3]) for n in MODELS}
+        self.arrived = []
+        self.other = Provider("other-origin", self.case, self.keys, None, cert, arrived=self.arrived)
+        self.providers = {n: Provider(n, self.case, self.keys, self.own(n), None if self.shared else cert, self.other.url[:-3], self.arrived) for n in MODELS}
         self.endpoints = [Gateway(list(self.providers.values()), cert, self.other.url[:-3])] if self.shared else list(self.providers.values())
         return self
 
@@ -396,7 +400,8 @@ class Kit:
         return str(path)
 
     def log(self):
-        return [e for p in list(self.providers.values()) + [self.other] for e in p.log]
+        """Every request, in the order of arrival."""
+        return list(self.arrived)
 
     def __exit__(self, *a):
         for p in self.endpoints + [self.other]:

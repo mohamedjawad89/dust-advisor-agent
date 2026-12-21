@@ -242,6 +242,9 @@ def run(case, scale=0.1, memory=False, shared=False):
     seen = {p: sum(e["provider"] == p for e in log) for p in ("primary", "fallback")}
     if seen != want["requests"]:
         problems.append("requests were %s, not %s" % (seen, want["requests"]))
+    asked = [e["provider"] for e in log if e["provider"] in seen]
+    if asked != sorted(asked, key=["primary", "fallback"].index):
+        problems.append("the second model was asked before the first one was done")
     problems += ["the %s provider refused a request: %s" % (e["provider"], e["refused"]) for e in log if "refused" in e]
     if any(e["route"] != "chat" for e in log):
         problems.append("a request went to a wrong path")
