@@ -25,8 +25,8 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:image-puller"}
 subjects: [{kind: ServiceAccount, name: showroom, namespace: dust-showroom}]
 ---
-# Who may read the guide: whoever may read the Services of this namespace. That is the two groups of the demo and
-# cluster admins.
+# Who may read the guide: whoever may read the Services of this namespace. That is the two groups of the demo, and also
+# everybody who has that right anyway, such as cluster admins and accounts that may read the whole cluster.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -81,26 +81,31 @@ spec:
           command: [bash, -c]
           args:
             - |
-              # the one commit of the install, checked, and what the other containers need from it
-              set -e
+              # the one commit of the install and the one version of the theme, both checked, and what the other containers need
+              set -eo pipefail
               export HOME=/work
               git init -q /work/repo && cd /work/repo
               git fetch -q --depth 1 "$REPO_URL" "$REPO_COMMIT" && git checkout -q -B guide FETCH_HEAD
               [ "$(git rev-parse HEAD)" = "$REPO_COMMIT" ] || { echo "the repository did not give commit $REPO_COMMIT"; exit 1; }
               sed "s/apps\.cluster\.example\.com/$CLUSTER_DOMAIN/g" showroom/ui-config.yml > /config/ui-config.yml
               cp showroom/nginx.conf /config/nginx.conf
+              curl -fsSL --max-time 120 -o showroom/ui-bundle.zip "$THEME_URL" || { echo "the theme cannot be downloaded: $THEME_URL"; exit 1; }
+              [ "$(sha256sum < showroom/ui-bundle.zip | cut -c1-64)" = "$THEME_SHA256" ] || { echo "the theme is not the one that was expected"; exit 1; }
               openssl rand -base64 24 | tr -d '\n' > /cookie/secret   # for this pod only
+              [ "$(wc -c < /cookie/secret)" -eq 32 ] || { echo "no secret for the sign-in cookie"; exit 1; }
           env:
             - {name: REPO_URL, value: "@REPO_URL@"}
             - {name: REPO_COMMIT, value: "@REPO_COMMIT@"}
             - {name: CLUSTER_DOMAIN, value: "@CLUSTER_DOMAIN@"}
+            - {name: THEME_URL, value: "https://github.com/rhpds/rhdp_showroom_theme/releases/download/v2.0.4/ui-bundle.zip"}
+            - {name: THEME_SHA256, value: 3ddf4cda5feaeca392b829a5bcdcdf911a17ac8ad09140206ac8a58ea3ce723b}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: work, mountPath: /work}, {name: config, mountPath: /config}, {name: cookie, mountPath: /cookie}]
         - name: antora
-          image: docker.io/antora/antora:3.1.5
+          image: docker.io/antora/antora:3.1.5@sha256:67fb575137b1e31248db61b79606fa8cc57bc0491217aebc5b7f98a8748c371a
           command: [antora]
-          args: [--fetch, --to-dir=/site, "--attribute=domain=@CLUSTER_DOMAIN@", /work/repo/showroom/site.yml]
+          args: [--to-dir=/site, "--attribute=domain=@CLUSTER_DOMAIN@", /work/repo/showroom/site.yml]
           env: [{name: HOME, value: /work}, {name: ANTORA_CACHE_DIR, value: /work/cache}]
           resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 1Gi}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
@@ -117,7 +122,7 @@ spec:
             - {name: config, mountPath: /var/www/html/ui-config.yml, subPath: ui-config.yml, readOnly: true}
             - {name: config, mountPath: /var/www/html/nookbag.yml, subPath: ui-config.yml, readOnly: true}
         - name: nginx
-          image: quay.io/rhpds/nginx:1.25
+          image: quay.io/rhpds/nginx:1.25@sha256:67835608e92def2a2c7f45ade2247a95ae38b5b3af358ca6b111c7513fd8fa85
           ports: [{containerPort: 8081, name: nginx}]
           readinessProbe: {httpGet: {path: /nookbag.yml, port: 8081}, initialDelaySeconds: 5, periodSeconds: 10}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
@@ -127,7 +132,7 @@ spec:
             - {name: nginx-cache, mountPath: /var/cache/nginx}
             - {name: nginx-run, mountPath: /var/run}
         - name: sign-in
-          image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.22
+          image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.22@sha256:ecdcee3b48b1aaa83ade9ad70736b04eef5375b5d878d7af97026468de482c9c
           args:
             - --provider=openshift
             - --openshift-service-account=showroom

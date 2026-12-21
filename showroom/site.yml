@@ -1,5 +1,6 @@
 # Builds the guide with Antora from the checkout this file is in. In the cluster an init container makes that checkout
-# from the one commit of the install (gitops/platform/showroom/showroom.yaml). By hand: antora --fetch showroom/site.yml
+# from the one commit of the install (gitops/platform/showroom/showroom.yaml). By hand:
+# download the theme that showroom.yaml names to showroom/ui-bundle.zip, then: antora showroom/site.yml
 site:
   title: Dust advisor
   start_page: modules::index.adoc
@@ -9,10 +10,7 @@ content:
       start_path: showroom/content
       branches: HEAD
 ui:
-  bundle:   # the Showroom look. Only this and nothing else is loaded from outside, when the guide is built
-    url: https://github.com/rhpds/rhdp_showroom_theme/releases/download/latest/ui-bundle.zip
-    snapshot: true
-runtime:
-  fetch: true
+  bundle:   # the Showroom look, one version with a known checksum
+    url: ./ui-bundle.zip
 output:
   dir: ./public

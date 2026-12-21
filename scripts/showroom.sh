@@ -13,8 +13,10 @@ objects="$(objects_of - <<<"$files")" || fail "cannot read $F"
 own_only <<<"$objects"
 oc apply -f - <<<"$files"
 if ! oc rollout status deployment/showroom -n $NS --timeout="${SHOWROOM_WAIT_S:-900}s"; then
-  oc get pods -n $NS || true
-  for c in source antora guide nginx sign-in; do echo "--- $c:"; oc logs deployment/showroom -n $NS -c "$c" --tail=8 2>&1 || true; done
+  # No logs here: that of the sign-in proxy can hold parts of a sign-in, and this output is kept and passed on
+  one='{.name}: {.state.waiting.reason}{.state.terminated.reason} {.state.terminated.exitCode}{"\n"}'
+  oc get pods -n $NS -l app=showroom -o jsonpath="{range .items[*]}{range .status.initContainerStatuses[*]}  $one{end}{range .status.containerStatuses[*]}  $one{end}{end}" 2>/dev/null || true
+  echo "To see why, with the name of a container: oc logs deployment/showroom -n $NS -c <name>"
   fail "the guide is not up"
 fi
 host="$(oc get route showroom -n $NS -o jsonpath='{.spec.host}')" && [ -n "$host" ] || fail "the guide is up, but its address cannot be read"

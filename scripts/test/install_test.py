@@ -905,7 +905,10 @@ class Showroom(unittest.TestCase):
         self.assertEqual(["dust-viewers", "dust-presenters"], [s["name"] for s in made["RoleBinding", "showroom-reader"]["subjects"]])
         pod = made["Deployment", "showroom"]["spec"]["template"]["spec"]
         sign_in = next(c for c in pod["containers"] if c["name"] == "sign-in")
-        self.assertTrue(sign_in["image"].endswith("ose-oauth-proxy-rhel9:v4.22"))
+        self.assertIn("ose-oauth-proxy-rhel9:v4.22@", sign_in["image"])
+        for c in pod["initContainers"] + pod["containers"]:
+            if "/dust-install/" not in c["image"]:   # our own, built by the install
+                self.assertRegex(c["image"], "@sha256:[0-9a-f]{64}$")
         sar, = [json.loads(a.split("=", 1)[1]) for a in sign_in["args"] if a.startswith("--openshift-sar=")]
         rule, = made["Role", "showroom-reader"]["rules"]
         self.assertEqual(("dust-showroom", rule["resources"][0], rule["verbs"][0]), (sar["namespace"], sar["resource"], sar["verb"]))
@@ -921,7 +924,9 @@ class Showroom(unittest.TestCase):
         self.run_it()
         source = self.made()["Deployment", "showroom"]["spec"]["template"]["spec"]["initContainers"][0]
         env = {e["name"]: e["value"] for e in source["env"]}
-        self.assertEqual(self.ENV, env)
+        self.assertEqual(self.ENV, {k: v for k, v in env.items() if not k.startswith("THEME")})
+        self.assertRegex(env["THEME_URL"], r"/download/v[0-9.]+/ui-bundle\.zip$")
+        self.assertRegex(env["THEME_SHA256"], "^[0-9a-f]{64}$")
         with tempfile.TemporaryDirectory() as d:
             for name in ("origin", "work", "config", "cookie"):
                 os.mkdir(d + "/" + name)
@@ -936,21 +941,39 @@ class Showroom(unittest.TestCase):
                 f.write("later")
             git("commit", "-qam", "later")
             script = re.sub(r"(?<![\w@])/(work|config|cookie)\b", d + r"/\1", source["args"][0])
-            run = lambda commit: subprocess.run(["bash", "-c", script], env={**env, "PATH": os.environ["PATH"], "REPO_URL": d + "/origin", "REPO_COMMIT": commit}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            os.mkdir(d + "/bin")
+            def fake(name, text):
+                with open(d + "/bin/" + name, "w") as f:
+                    f.write("#!/bin/sh\n" + text)
+                os.chmod(d + "/bin/" + name, 0o755)
+            download = 'while [ "$1" != -o ]; do shift; done; printf %s > "$2"\n'
+            fake("curl", download % "theme")
+            env["THEME_SHA256"] = hashlib.sha256(b"theme").hexdigest()
+            def run(commit):
+                shutil.rmtree(d + "/work/repo", ignore_errors=True)
+                return subprocess.run(["bash", "-c", script], env={**env, "PATH": d + "/bin:" + os.environ["PATH"], "REPO_URL": d + "/origin", "REPO_COMMIT": commit}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
             r = run(commit)
             self.assertEqual((0, ""), (r.returncode, r.stdout))
             with open(d + "/config/ui-config.yml") as f:
                 tabs = yaml.safe_load(f)["tabs"]
             self.assertTrue(all(t["url"].endswith(".apps.example.test") and t["external"] is True for t in tabs), tabs)
             self.assertEqual(32, os.path.getsize(d + "/cookie/secret"))   # a size the proxy takes
-            shutil.rmtree(d + "/work/repo")
             self.assertNotEqual(0, run("HEAD").returncode)
+            for name, text, message in (("curl", download % "other", "not the one that was expected"), ("curl", "exit 22\n", "cannot be downloaded")):
+                fake(name, text)
+                r = run(commit)
+                self.assertEqual(1, r.returncode)
+                self.assertIn(message, r.stdout)
+            fake("curl", download % "theme")
+            for text in ("exit 1\n", "echo short\n", "echo 12345678901234567890123456789012; exit 1\n", "exit 0\n"):   # no good secret for the cookie
+                fake("openssl", text)
+                self.assertNotEqual(0, run(commit).returncode, text)
 
     def test_the_files_of_the_guide(self):
         read = lambda name: open(os.path.join(ROOT, "showroom", name))
         with read("site.yml") as f:
             site = yaml.safe_load(f)
-        self.assertEqual({"bundle"}, set(site["ui"]), "no pages or scripts of our own in the look")
+        self.assertEqual({"bundle": {"url": "./ui-bundle.zip"}}, site["ui"], "the checked file, and no scripts from outside")
         self.assertEqual(["./.."], [s["url"] for s in site["content"]["sources"]])
         with read("ui-config.yml") as f:
             config = yaml.safe_load(f)
@@ -970,8 +993,10 @@ class Showroom(unittest.TestCase):
         for env in ({"REPO_COMMIT": "main"}, {"REPO_URL": "http://git.example.com/x"}, {"CLUSTER_DOMAIN": "a|b"}):
             self.run_it(code=1, **env)
             self.assertEqual([], self.calls)
-        out = self.run_it(["rollout status", 1, "timed out"], ["logs .*-c antora", 0, "no theme"], code=1)
-        self.assertIn("no theme", out)
+        out = self.run_it(["rollout status", 1, "timed out"], ["logs ", 0, "GET /oauth/callback?code=SENTINEL"], ["get pods", 0, "  antora: Error 1\n"], code=1)
+        self.assertIn("antora: Error 1", out)
+        self.assertNotIn("SENTINEL", out)
+        self.assertFalse([c for c in self.calls if c["args"].startswith("logs")], "a log can hold parts of a sign-in")
         self.assertIn("the guide is not up", out)
 
 

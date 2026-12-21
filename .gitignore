@@ -6,3 +6,5 @@ __pycache__/
 *.pem
 settings.env
 target/
+showroom/ui-bundle.zip
+showroom/public/
