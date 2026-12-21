@@ -184,7 +184,7 @@ final class Assistant {
             Future<Outcome> running = threads.submit(() -> converse(model, question, flight, check, start.get(), mine, trace));
             try {
                 Outcome o = running.get(time, TimeUnit.NANOSECONDS);
-                trace.step("attempt", model.label, began, "ok", null);
+                trace.step("attempt", model.label, began, "ok");
                 return new Outcome(o.kind(), o.model(), o.modelInReply(), o.text(), o.calls(), failures, o.rounds(), o.toolCalls());
             } catch (TimeoutException e) {
                 running.cancel(true);
@@ -195,7 +195,7 @@ final class Assistant {
                 why = new Model.Failed("timeout");
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof Refused r) {
-                    trace.step("attempt", model.label, began, r.code, null);
+                    trace.step("attempt", model.label, began, r.code);
                     throw r;   // the tool server or the replay, not the model: another model cannot help
                 }
                 if (!(e.getCause() instanceof Model.Failed f)) {
@@ -205,7 +205,7 @@ final class Assistant {
             }
             LOG.warnf("%s model: %s%s", i == 0 ? "first" : "second", why.word, why.status == 0 ? "" : ", status " + why.status);
             failures.add(new Failure(i, why.word, why.status));
-            trace.step("attempt", model.label, began, why.word, null);
+            trace.step("attempt", model.label, began, why.word);
             budget = mine.copy();
         }
         Budget used = budget.copy();
@@ -228,7 +228,7 @@ final class Assistant {
             budget.round();
             long began = trace.now();
             JsonNode reply = model.post(body);
-            trace.step("model", model.label, began, "ok", null);
+            trace.step("model", model.label, began, "ok");
             JsonNode message = reply.path("choices").path(0).path("message");
             List<ToolCall> calls = calls(reply, message);
             String said = message.path("content").textValue();
@@ -238,11 +238,11 @@ final class Assistant {
                 }
                 began = trace.now();
                 AnswerCheck.Result r = check.check(said, answer.evidence());
-                trace.step("check", "answer check", began, r.problem() == null ? "accepted" : "refused", null);
+                trace.check(began, r);
                 if (r.problem() == null) {
                     return done(Kind.ANSWER, model, reply, r.parts(), answer, budget);
                 }
-                LOG.infof("the check refused an answer: %s", r.problem().replaceAll("\\{\\{|}}", ""));
+                LOG.infof("the check refused an answer: %s", r.code());
                 if (!budget.retry()) {
                     return done(Kind.WITHHELD, model, reply, null, answer, budget);
                 }
@@ -256,7 +256,7 @@ final class Assistant {
             }
             corrected |= invalid;
             if (invalid) {
-                trace.step("tool", "not run", trace.now(), "invalid_tool_call", null);   // the names are text of the model
+                trace.step("tool", "not run", trace.now(), "invalid_tool_call");   // the names are text of the model
             }
             if (!invalid) {
                 budget.toolCalls(calls.size());   // before any of them runs
@@ -284,7 +284,7 @@ final class Assistant {
         }
         long began = trace.now();
         JsonNode result = answer.call(c.tool(), c.parsed());
-        trace.step("tool", c.tool(), began, result.path("status").asText(), c.parsed());
+        trace.tool(c.tool(), began, result, c.parsed());
         ObjectNode out = json.createObjectNode();
         if (result.path("status").asText().equals("error")) {
             return out.put("error", result.path("error").path("message").asText());

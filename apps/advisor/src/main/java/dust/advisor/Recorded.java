@@ -57,11 +57,11 @@ final class Recorded {
         for (JsonNode c : e.calls) {
             long start = trace.now();
             JsonNode result = answer.call(c.required("tool").textValue(), c.required("arguments").deepCopy());
-            trace.step("tool", c.get("tool").textValue(), start, result.path("status").asText(), c.get("arguments"));
+            trace.tool(c.get("tool").textValue(), start, result, c.get("arguments"));
         }
         long start = trace.now();
         AnswerCheck.Result r = check.check(e.text, answer.evidence());
-        trace.step("check", "answer check", start, r.problem() == null ? "accepted" : "refused", null);
+        trace.check(start, r);
         if (r.problem() != null) {
             LOG.warn("a recorded answer does not pass the check any more, so it is not shown");
             return failed;

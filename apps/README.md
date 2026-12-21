@@ -5,7 +5,7 @@
 | `tools/` | 8081 | Answers the seven tools of `contracts/tools.json`. It has no clock, no session and no model. |
 | `advisor/` | 8080 | Holds the one replay clock, calls the tools and the model, and checks who may do what |
 
-Both listen on this machine only. Do not open the port of the advisor to others: it believes what the sign-in proxy tells it. In the cluster (`gitops/apps/demo.yaml`) the tool server listens to the advisor alone, by network policy, and the advisor to its own pod alone.
+Both listen on this machine only. In the cluster (`gitops/apps/demo.yaml`) the sign-in proxy has a pod of its own. By network policy only that pod reaches the advisor, over TLS, and only the advisor reaches the tool server.
 
 ## Run
 
@@ -13,7 +13,7 @@ Both listen on this machine only. Do not open the port of the advisor to others:
     java -jar tools/target/quarkus-app/quarkus-run.jar
     DUST_SIGN_IN=off java -jar advisor/target/quarkus-app/quarkus-run.jar     # in a second terminal
 
-`DUST_SIGN_IN=off` makes everybody a presenter. It is for a machine of your own; in a cluster the advisor does not start with it.
+`DUST_SIGN_IN=off` makes everybody a presenter. It is for a machine of your own; in a cluster the advisor does not start with it, and not without TLS either.
 
 ## Tool server
 
@@ -39,13 +39,15 @@ Both listen on this machine only. Do not open the port of the advisor to others:
 
 ## Who may do what
 
-The sign-in proxy in the same pod says who somebody is, in the header `X-Forwarded-Email`. `SignIn` looks at every request on the port, also at one for a path that does not exist:
+The sign-in proxy passes on the token of the person, in the header `X-Forwarded-Access-Token`. `SignIn` looks at every request on the port, also at one for a path that does not exist:
 
-- Without that header, or with two of it: HTTP 401.
-- The two groups are read from the cluster and kept for ten seconds. `dust-viewers` may look and ask, `dust-presenters` may also move the clock and reset. Everybody else gets HTTP 403. If the cluster does not answer, the last groups count for five minutes, then nobody gets in (HTTP 503).
+- Without a token, with two, or with one that the cluster does not take: HTTP 401.
+- The advisor asks the cluster whose token it is and who is in the two groups. `dust-viewers` may look and ask, `dust-presenters` may also move the clock and reset. Everybody else gets HTTP 403.
+- What the cluster said counts for ten seconds. If the cluster does not answer, the last answer counts for five minutes, then nobody gets in (HTTP 503). So a person who is taken out of a group keeps the way in for up to ten seconds, or up to five minutes while the cluster is silent.
 - Everything but looking and asking needs a presenter, however the path is written.
-- A request that can change something must come from the page itself: its `Origin` must be the address that it was sent to.
-- `X-Forwarded-User` is not used. The proxy cuts it at the `@`, so two people could share it. For a name without an `@` the proxy adds `@cluster.local` to the address. An account whose own name ends in `@cluster.local` would therefore count as the account without it: do not create one.
+- A request that can change something, and a question, must come from the page itself: its `Origin` must be `https://` and the host that it was sent to.
+- The names that the proxy sends (`X-Forwarded-User`, `X-Forwarded-Email`) are not used. The proxy changes them, so two accounts can look the same: it puts `@` and `cluster.local` behind a name without an `@`, and somebody else can have that longer name.
+- A token is never logged, traced or kept: the advisor remembers only its SHA-256 digest.
 
 Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside the pod only. `GET /data` says whether data comes from the tool server. `GET /models` makes one short call to each model with the key that the advisor started with and says `ok` or a fixed word for each; `scripts/model-key.sh` asks it before it revokes an old key. The port needs no sign-in, and the proxy sends nothing there.
 
@@ -77,7 +79,7 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 
 **Recorded answers** are in `advisor/src/main/resources/recorded-answers.json`. There is none yet, because no real model has been asked. An entry holds `question`, `scenario_version`, `replay_time`, `rule_version`, `model`, `model_in_reply`, `calls` (tool and arguments, in order) and `text` with the references of the model. It is shown only when the first four are the same as now. Its tools are called again and its text is checked again, so it never brings a value of its own. `ADVISOR_RECORDED_FILE` names another file.
 
-**Trace.** One line of JSON in the log for each question, from the logger `dust.trace`: the snapshot, the models, each request, tool call and check with its times, and what came out. It holds no key, no name of a person, no question and no text of an answer.
+**Trace.** One line of JSON in the log for each question, from the logger `dust.trace`. A model can repeat the question, or a name in it, wherever it writes, so only a fixed list gets in: the request id and snapshot, our names of the models and tools, the sample flights and airports of a tool call, the ids of the evidence, fixed words for each result and check, times, and what came out. It holds no key, no name of a person, no question, no other argument, and no text of a model or its provider.
 
 ## The check of an answer
 

@@ -25,15 +25,16 @@ def free():
 class Service:
     """One of the two services on a free port."""
 
-    def __init__(self, name, **env):
+    def __init__(self, name, up=None, **env):
         port, self.inside = free(), free()
-        self.url, self.file = "http://127.0.0.1:%d" % port, tempfile.TemporaryFile()
+        self.url, self.file, self.port = "http://127.0.0.1:%d" % port, tempfile.TemporaryFile(), port
+        up = up or (lambda: self.call("/q/health/live")[0] in (200, 401))      # 401: it asks for a sign-in
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("QUARKUS_", "DUST_", "ADVISOR_"))}
         self.process = subprocess.Popen(["java", "-jar", str(ROOT / "apps" / name / "target/quarkus-app/quarkus-run.jar")], stdout=self.file, stderr=self.file, env={**clean, "QUARKUS_HTTP_PORT": str(port), "DUST_INSIDE_PORT": str(self.inside), "DUST_SIGN_IN": "off", **env})
         end = time.time() + 60
         while time.time() < end and self.process.poll() is None:
             try:
-                if self.call("/q/health/live")[0] in (200, 401):          # 401: it asks for a sign-in
+                if up():
                     return
             except OSError:
                 time.sleep(0.1)
@@ -222,11 +223,13 @@ class Assistant(unittest.TestCase):
         look = reply(calls=[("flight_risk_score", {"flight": "SND 214"}), ("search_ops_manual", {"query": "delay dust arrival"})])
         _, out, _, log, _ = self.play(case({"status": 503, "body": {}}, fallback=[look, OWN_NUMBER, GOOD]), ask={"question": QUESTION, "flight": "SND 214"})
         t, = self.traces(log)
-        self.assertEqual((out["snapshot"], out["snapshot"]["request_id"], "answer", out["model"], out["model_in_reply"], 4, 2, "SND 214"),
-                         tuple(t[k] for k in ("snapshot", "request_id", "outcome", "model", "model_in_reply", "rounds", "tool_calls", "selected_flight")))
-        self.assertEqual([("attempt", "server_error"), ("model", "ok"), ("tool", "ok"), ("tool", "ok"), ("model", "ok"), ("check", "refused"), ("model", "ok"), ("check", "accepted"), ("attempt", "ok")],
+        self.assertEqual((out["snapshot"], out["snapshot"]["request_id"], "answer", out["model"], 4, 2, "SND 214"),
+                         tuple(t[k] for k in ("snapshot", "request_id", "outcome", "model", "rounds", "tool_calls", "selected_flight")))
+        self.assertEqual([("attempt", "server_error"), ("model", "ok"), ("tool", "ok"), ("tool", "ok"), ("model", "ok"), ("check", "own_number"), ("model", "ok"), ("check", "accepted"), ("attempt", "ok")],
                          [(s["kind"], s["result"]) for s in t["steps"]])
-        self.assertEqual([{"flight": "SND 214"}, {"query": "not kept"}], [s["arguments"] for s in t["steps"] if "arguments" in s])
+        self.assertEqual([["SND 214"]], [s["about"] for s in t["steps"] if "about" in s])
+        tools_said = [[e["evidence_id"] for e in c["result"]["evidence"]] for c in out["calls"]]
+        self.assertEqual(tools_said + [[p["evidence_id"] for p in out["text"] if "evidence_id" in p]], [s["evidence"] for s in t["steps"] if "evidence" in s])
         self.assertTrue(all(0 <= s["start_ms"] <= s["end_ms"] <= t["took_ms"] for s in t["steps"]))
         for word in (QUESTION, "delay dust arrival", "with a score"):
             self.assertNotIn(word, log)
@@ -234,6 +237,38 @@ class Assistant(unittest.TestCase):
         t, = self.traces(log)
         self.assertEqual(("outside", "invalid_tool_call"), (t["outcome"], t["steps"][1]["result"]))
         self.assertNotIn("made_up_tool", log)
+
+    def test_words_of_a_person_or_a_model_never_reach_the_log(self):
+        """A marker in the question that the model repeats in every field it writes, also in an answer that passes the check."""
+        mark, question = "zqmarker", "I am zqmarker. Why is SND 214 red?"
+
+        def said(text=None, calls=(), **more):
+            out = reply(text, calls, name="model-" + mark, id=mark, **more)
+            out["body"].update(id=mark, system_fingerprint=mark, usage={mark: mark})
+            for i, c in enumerate(out["body"]["choices"][0]["message"].get("tool_calls", [])):
+                c["id"] = mark + str(i)
+            return out
+        good = said("Hello zqmarker. SND 214 is {{e4}}, with a score of {{e3}}.")
+        for exchanges, outcome in (([said(mark, [("flight_risk_score", {"flight": "SND 214"}), ("search_ops_manual", {"query": mark}), ("flight_risk_score", {"flight": "SND 999"}), ("dust_forecast", {"airports": ["RUH"], "time": "12:34"})]), said(mark + " 7"), good], "answer"),
+                                   ([said(mark, [(mark, {mark: mark})]), said(calls=[("flight_risk_score", {"flight": mark})])], "unavailable"), ([said(mark, [("flight_risk_score", {mark: mark})]), said(mark), said(mark)], "withheld"),
+                                   ([{"status": 500, "body": {"error": mark}}], "unavailable"), ([said(mark, finish_reason=mark), said(mark + " SND 999")], "withheld")):
+            left = list(exchanges)   # not the kit: it answers only calls that it has an example for
+
+            def how(c, n, stop, body):
+                e = left.pop(0)
+                data = json.dumps(e["body"]).encode()
+                c.sendall(b"HTTP/1.1 %d X\r\nContent-Length: %d\r\n\r\n" % (e["status"], len(data)) + data)
+            url, cert, _ = Line.listen(self, how)
+            with advisor({"ADVISOR_" + k: v for k, v in (("ENDPOINT", url), ("KEY", "any"), ("MODEL", "model-1"))}, cert) as a:
+                status, out = a.call("/api/ask", {"question": question, "flight": "SND 214"})
+                log = a.log()
+            self.assertEqual((200, outcome, []), (status, out.get("outcome"), left), out)
+            self.assertEqual([outcome], [t["outcome"] for t in self.traces(log)])
+            for word in (mark, "SND 999", "12:34"):
+                self.assertNotIn(word, log)
+            if outcome == "answer":
+                self.assertIn(mark, json.dumps(out["text"]))
+                self.assertEqual([["SND 214"], ["RUH"]], [s["about"] for s in self.traces(log)[0]["steps"] if "about" in s])
 
     def test_a_second_question_while_the_first_one_runs(self):
         with fake_endpoint.Kit(case(dict(LOOK, wait_seconds=1.5), GOOD)) as kit, advisor(kit.settings(), kit.cert) as a, ThreadPoolExecutor(1) as pool:
@@ -388,22 +423,27 @@ def each(suite):
         yield from each(t) if isinstance(t, unittest.TestSuite) else (t,)
 
 
-if __name__ == "__main__":   # every test starts its own advisor, so three run at a time. Arguments: names of tests, or none for all
+def main():
+    """Every test starts its own advisor, so three run at a time. Arguments: names of tests, or none for all."""
     def one(test):
         result = unittest.TestResult()
         test.run(result)
         return test, result.failures + result.errors
-    load, main = unittest.defaultTestLoader, sys.modules["__main__"]
-    tests = list(each(load.loadTestsFromNames(sys.argv[1:], main) if sys.argv[1:] else load.loadTestsFromModule(main)))
-    setUpModule()
+    load, module = unittest.defaultTestLoader, sys.modules["__main__"]
+    tests = list(each(load.loadTestsFromNames(sys.argv[1:], module) if sys.argv[1:] else load.loadTestsFromModule(module)))
+    module.setUpModule()
     try:
         with ThreadPoolExecutor(3) as pool:
             done = list(pool.map(one, tests))
     finally:
-        tearDownModule()
+        module.tearDownModule()
     for test, problems in done:
         print("%s ... %s" % (test.id(), "FAIL" if problems else "ok"))
         for _, text in problems:
             print(text)
     print("Ran %d tests: %s" % (len(done), "FAILED" if any(p for _, p in done) else "OK"))
     sys.exit(not done or any(p for _, p in done))
+
+
+if __name__ == "__main__":
+    main()

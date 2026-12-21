@@ -131,7 +131,7 @@ public class Advisor {
         if (body.has("flight") && (flight == null || !s.scenario().flights().contains(flight))) {
             throw Refused.badRequest("There is no such flight in the schedule.");
         }
-        Trace trace = new Trace();
+        Trace trace = new Trace(s.scenario());
         Snapshot snapshot = s.freeze();
         limiter.enter(user);
         Assistant.Outcome o = null;

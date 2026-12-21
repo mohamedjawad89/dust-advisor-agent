@@ -25,8 +25,8 @@ final class AnswerCheck {
     record Part(String text, String evidence) {
     }
 
-    /** Either the parts to show, or the reason for the model. The reason never holds a value. */
-    record Result(List<Part> parts, String problem) {
+    /** Either the parts to show, or the reason for the model, with a fixed word for it. The reason never holds a value. */
+    record Result(List<Part> parts, String problem, String code) {
         String text() {
             StringBuilder out = new StringBuilder();
             parts.forEach(p -> out.append(p.text()));
@@ -37,8 +37,11 @@ final class AnswerCheck {
     private static final class Problem extends Exception {
         private static final long serialVersionUID = 1;
 
-        Problem(String reason) {
+        final String code;
+
+        Problem(String code, String reason) {
             super(reason, null, false, false);
+            this.code = code;
         }
     }
 
@@ -90,9 +93,9 @@ final class AnswerCheck {
     /** evidence: every value of this answer, by id. */
     Result check(String answer, Map<String, Evidence> evidence) {
         try {
-            return new Result(new Reading(evidence).read(answer), null);
+            return new Result(new Reading(evidence).read(answer), null, "accepted");
         } catch (Problem p) {
-            return new Result(null, p.getMessage());
+            return new Result(null, p.getMessage(), p.code);
         }
     }
 
@@ -111,10 +114,10 @@ final class AnswerCheck {
             String text = Normalizer.normalize(answer, Normalizer.Form.NFKC).replaceAll("[\u2018\u2019]", "'").replaceAll("[\u201c\u201d]", "\"").replaceAll("[\u2010-\u2015]", "-").replace('\u2022', '-')
                     .replaceAll("[*`#]|(?<!\\w)_+|_+(?!\\w)", "").replace("\r\n", "\n").strip();   // shown as plain text, so marks for bold or a title only hide words
             if (text.isEmpty() || text.length() > LONGEST) {
-                throw new Problem("it is empty or too long");
+                throw new Problem("length", "it is empty or too long");
             }
             if (!text.matches("[\\n\\x20-\\x7e]*")) {
-                throw new Problem("it holds characters other than plain English text");
+                throw new Problem("characters", "it holds characters other than plain English text");
             }
             int number = 0;
             for (String line : text.split("\n")) {
@@ -135,7 +138,7 @@ final class AnswerCheck {
                 }
             }
             if (!cites) {
-                throw new Problem("it names no evidence. Write a reference such as {{e1}} for each value you use");
+                throw new Problem("no_evidence", "it names no evidence. Write a reference such as {{e1}} for each value you use");
             }
             return parts;
         }
@@ -149,13 +152,13 @@ final class AnswerCheck {
             while (m.find()) {
                 Evidence e = evidence.get(m.group(1));
                 if (e == null) {
-                    throw new Problem("there is no evidence " + m.group(1));
+                    throw new Problem("unknown_evidence", "there is no evidence " + m.group(1));
                 }
                 if (e.text() == null) {
-                    throw new Problem(m.group(1) + " has no value. Say that it is missing, without a reference");
+                    throw new Problem("no_value", m.group(1) + " has no value. Say that it is missing, without a reference");
                 }
                 if (m.start() > 0 && !" (\"'/".contains(s.substring(m.start() - 1, m.start())) || m.end() < s.length() && !" .,;:!?)\"'/".contains(s.substring(m.end(), m.end() + 1))) {
-                    throw new Problem("put a space before and after " + m.group());
+                    throw new Problem("spacing", "put a space before and after " + m.group());
                 }
                 valueAt.put(m.start(), e);
                 parts.add(new Part(s.substring(from, m.start()), null));
@@ -169,7 +172,7 @@ final class AnswerCheck {
             m = FLIGHT.matcher(words);
             while (m.find()) {
                 if (!flights.containsKey(m.group())) {
-                    throw new Problem("there is no flight " + m.group() + " in the schedule");
+                    throw new Problem("unknown_flight", "there is no flight " + m.group() + " in the schedule");
                 }
                 flightAt.put(m.start(), m.group());
             }
@@ -192,7 +195,7 @@ final class AnswerCheck {
             for (String place : named.isEmpty() ? Set.<String>of() : places) {
                 if (named.stream().noneMatch(f -> flights.get(f).has(place))
                         && values.stream().noneMatch(e -> e.is("alternate", "alternate_visibility") && named.contains(e.subject()) && place.equals(e.airport()))) {
-                    throw new Problem("a sentence about a flight names " + place + ", which is not its departure or arrival airport. For its alternate, cite the alternate");
+                    throw new Problem("other_airport", "a sentence about a flight names " + place + ", which is not its departure or arrival airport. For its alternate, cite the alternate");
                 }
             }
             Set<String> where = !places.isEmpty() ? places : named.isEmpty() ? lastAirports : Set.of();
@@ -200,17 +203,17 @@ final class AnswerCheck {
                 Evidence e = v.getValue();
                 if (e.subjectType().equals("flight")) {
                     if (!e.subject().equals(owner(flightAt, v.getKey(), about, s))) {
-                        throw new Problem("{{" + e.id() + "}} is about " + e.subject() + ". Name that flight before the value, in the same sentence or as the only flight of the one before");
+                        throw new Problem("other_subject", "{{" + e.id() + "}} is about " + e.subject() + ". Name that flight before the value, in the same sentence or as the only flight of the one before");
                     }
                     if (e.airport() != null && !places.isEmpty() && !places.contains(e.airport())) {
-                        throw new Problem("{{" + e.id() + "}} was read at " + e.airport() + ", and the sentence names another airport");
+                        throw new Problem("other_airport", "{{" + e.id() + "}} was read at " + e.airport() + ", and the sentence names another airport");
                     }
                 } else if (e.subjectType().equals("airport")) {
                     if (!e.subject().equals(owner(airportAt, v.getKey(), where, s))) {
-                        throw new Problem("{{" + e.id() + "}} is about " + e.subject() + ". Name that airport before the value, in the same sentence or as the only airport of the one before");
+                        throw new Problem("other_subject", "{{" + e.id() + "}} is about " + e.subject() + ". Name that airport before the value, in the same sentence or as the only airport of the one before");
                     }
                     if (!named.isEmpty() && named.stream().noneMatch(f -> flights.get(f).has(e.subject()))) {
-                        throw new Problem("{{" + e.id() + "}} is not about the departure or arrival airport of the flight in the sentence");
+                        throw new Problem("other_airport", "{{" + e.id() + "}} is not about the departure or arrival airport of the flight in the sentence");
                     }
                 }
             }
@@ -244,28 +247,28 @@ final class AnswerCheck {
         /** What the model may not write itself, whatever it cites. */
         private void ownWords(String words, String s, Collection<Evidence> values) throws Problem {
             if (words.matches(".*\\d.*") || NUMBER.matcher(words).find()) {
-                throw new Problem("it writes a number itself, as digits or as a word. Write only references such as {{e1}} for values. Flight names must be written as in SND 214");
+                throw new Problem("own_number", "it writes a number itself, as digits or as a word. Write only references such as {{e1}} for values. Flight names must be written as in SND 214");
             }
             if (UNIT.matcher(words).find()) {
-                throw new Problem("it writes a unit. The unit comes with the value of a reference");
+                throw new Problem("own_unit", "it writes a unit. The unit comes with the value of a reference");
             }
             if (words.matches(".*[{}<>=+%~|\\\\^\\[\\]].*") || ARITHMETIC.matcher(words).find()) {
-                throw new Problem("it calculates, or holds signs that are not plain text");
+                throw new Problem("calculates", "it calculates, or holds signs that are not plain text");
             }
             if (VERDICT.matcher(words).find()) {
-                throw new Problem("it judges safety or gives a clearance. The dispatcher decides");
+                throw new Problem("verdict", "it judges safety or gives a clearance. The dispatcher decides");
             }
             if (Pattern.compile("(?i)\\b(?:about|around|nearly|almost|roughly|approximately|over|under|above|below|beyond|only|until past|negative)\\s+\\{\\{").matcher(s).find()) {
-                throw new Problem("a word before a reference changes its value. Give the value as it is");
+                throw new Problem("changed_value", "a word before a reference changes its value. Give the value as it is");
             }
             if (COMPARES.matcher(words.replaceAll("(?i)\\b(?:worse (?=(?:end|departure|arrival)\\b)|(?:less|lower) than (?=(?:the )?(?:sample )?minimum\\b))", "")).find()) {
-                throw new Problem("it compares or ranks values. Give the values and leave the comparison out");
+                throw new Problem("compares", "it compares or ranks values. Give the values and leave the comparison out");
             }
             if (words.matches("(?is).*\\blater\\b.*") && values.stream().noneMatch(e -> e.is("delay", "new_departure", "new_arrival"))) {
-                throw new Problem("later needs the delay or the new times in the same sentence");
+                throw new Problem("later", "later needs the delay or the new times in the same sentence");
             }
             if (EXTREME.matcher(words).find() && values.stream().noneMatch(e -> e.field().startsWith("lowest_") || e.field().startsWith("highest_") || e.field().startsWith("worst_end"))) {
-                throw new Problem("lowest, highest and worst need a value that says so in the same sentence");
+                throw new Problem("extreme", "lowest, highest and worst need a value that says so in the same sentence");
             }
         }
 
@@ -277,7 +280,7 @@ final class AnswerCheck {
             while (m.find()) {
                 String flight = owner(flightAt, m.start(), about, s), level = m.group().toLowerCase(java.util.Locale.ROOT);
                 if (evidence.values().stream().noneMatch(e -> e.is("level") && e.subject().equals(flight) && level.equals(e.text()))) {
-                    throw new Problem("it gives a level that no tool result states for that flight. Cite the level");
+                    throw new Problem("level", "it gives a level that no tool result states for that flight. Cite the level");
                 }
             }
         }
@@ -286,13 +289,13 @@ final class AnswerCheck {
         private void minimum(String words, Collection<Evidence> values, Set<String> about, Set<String> where) throws Problem {
             if (!words.matches("(?is).*\\bminimum\\b.*")) {
                 if (LIMIT.matcher(words).find()) {
-                    throw new Problem("it compares with something other than the sample minimum");
+                    throw new Problem("limit", "it compares with something other than the sample minimum");
                 }
                 return;
             }
             boolean opposite = NOT_BELOW.matcher(words).find();
             if (!opposite && !BELOW.matcher(words).find()) {
-                throw new Problem("say below or not below the sample minimum, or leave the minimum out");
+                throw new Problem("minimum_unclear", "say below or not below the sample minimum, or leave the minimum out");
             }
             List<Evidence> states = new ArrayList<>();
             boolean asked = false;
@@ -304,7 +307,7 @@ final class AnswerCheck {
                     asked = true;
                     List<Evidence> own = e.unit().equals("flag") ? List.of(e) : find(f -> flagOf(f, e));
                     if (own.isEmpty()) {
-                        throw new Problem("no tool result says whether {{" + e.id() + "}} is below the sample minimum");
+                        throw new Problem("minimum_not_stated", "no tool result says whether {{" + e.id() + "}} is below the sample minimum");
                     }
                     states.addAll(own);
                 }
@@ -314,7 +317,7 @@ final class AnswerCheck {
                         && (f.subjectType().equals("flight") ? about.size() == 1 && about.contains(f.subject()) && (where.isEmpty() || where.contains(f.airport())) : where.size() == 1 && where.contains(f.subject())));
             }
             if (states.isEmpty() || states.stream().anyMatch(f -> f.text() == null || f.isTrue() == opposite)) {
-                throw new Problem("no tool result states this about the sample minimum. Make a sentence of its own for each value and cite it");
+                throw new Problem("minimum_not_stated", "no tool result states this about the sample minimum. Make a sentence of its own for each value and cite it");
             }
         }
 

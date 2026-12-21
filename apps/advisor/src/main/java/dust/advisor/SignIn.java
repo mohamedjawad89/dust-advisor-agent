@@ -1,6 +1,5 @@
 package dust.advisor;
 
-import java.net.URI;
 import java.util.List;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -18,29 +17,34 @@ import jakarta.enterprise.event.Observes;
 
 /**
  * Before every request on the port of the sign-in proxy, also one for a path that does not exist: who is it, are they in a
- * group, and may they do this. Only the proxy in the same pod reaches the port, and it writes the header itself.
+ * group, and may they do this. The proxy passes on the token of the person, and the cluster says whose it is. The names that
+ * the proxy also sends are not used: they are changed on the way, so two accounts could look the same.
  */
 @ApplicationScoped
 class SignIn {
-    /** The proxy always overwrites this one. X-Forwarded-User is cut at the @, so two people could share it. */
-    static final String WHO = "X-Forwarded-Email", CALLER = "dust.caller";
+    static final String WHO = "X-Forwarded-Access-Token", CALLER = "dust.caller";
     private static final Logger LOG = Logger.getLogger(SignIn.class);
     private final Groups groups;
     private final ObjectMapper json;
-    private final boolean on;
+    private final boolean on, plain;
 
-    SignIn(Groups groups, ObjectMapper json, @ConfigProperty(name = "dust.sign-in") String setting) {
+    SignIn(Groups groups, ObjectMapper json, @ConfigProperty(name = "dust.sign-in") String setting, @ConfigProperty(name = "quarkus.http.insecure-requests", defaultValue = "enabled") String insecure) {
         this.groups = groups;
         this.json = json;
         on = !setting.equals("off");
+        plain = !insecure.equals("disabled");
     }
 
-    /** Without sign-in everybody is a presenter. That is for a machine of one's own and never for a cluster. */
+    /** Without sign-in everybody is a presenter. That is for a machine of one's own, as is a port without TLS, and never for a cluster. */
     void start(@Observes StartupEvent e) {
+        boolean cluster = System.getenv("KUBERNETES_SERVICE_HOST") != null;
+        if (cluster && !on) {
+            throw new IllegalStateException("dust.sign-in is off, which is not allowed in a cluster");
+        }
+        if (cluster && plain) {
+            throw new IllegalStateException("quarkus.http.insecure-requests is not disabled. In a cluster the tokens of people come here, so only TLS is allowed");
+        }
         if (!on) {
-            if (System.getenv("KUBERNETES_SERVICE_HOST") != null) {
-                throw new IllegalStateException("dust.sign-in is off, which is not allowed in a cluster");
-            }
             LOG.warn("the sign-in is off: whoever reaches this port may do everything");
         }
     }
@@ -67,11 +71,11 @@ class SignIn {
     }
 
     private Caller caller(HttpServerRequest q) {
-        List<String> who = q.headers().getAll(WHO);
-        if (who.size() != 1 || who.get(0).isBlank()) {
+        List<String> sent = q.headers().getAll(WHO);
+        if (sent.size() != 1 || sent.get(0).isBlank()) {
             throw new Refused(401, "not_signed_in", "Sign in first.");
         }
-        Caller caller = groups.caller(who.get(0));
+        Caller caller = groups.caller(sent.get(0));
         if (q.method() != HttpMethod.GET && q.method() != HttpMethod.HEAD) {
             if (!sameSite(q)) {
                 throw new Refused(403, "other_site", "This request does not come from the page of this demo.");
@@ -84,14 +88,9 @@ class SignIn {
         return caller;
     }
 
-    /** A browser says from which page a request comes, and another site cannot change that. */
+    /** A browser says from which page a request comes, and another site cannot change that. The proxy keeps the name of the host. */
     private static boolean sameSite(HttpServerRequest q) {
         List<String> origin = q.headers().getAll("Origin"), host = q.headers().getAll("Host");
-        try {
-            URI from = origin.size() == 1 ? URI.create(origin.get(0)) : null;
-            return from != null && host.size() == 1 && "https".equals(from.getScheme()) && host.get(0).equalsIgnoreCase(from.getRawAuthority());
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        return origin.size() == 1 && host.size() == 1 && !host.get(0).isBlank() && origin.get(0).equalsIgnoreCase("https://" + host.get(0));
     }
 }
