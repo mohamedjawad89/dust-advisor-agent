@@ -10,6 +10,7 @@ The question says what is to happen, so one service plays every case and nothing
   "trial: redirect"      307 to another path of this service, where an arrival is written down
   "trial: slow-<n>"      an answer after n seconds, 120 at most
   "trial: broken"        status 200 and a text that is not JSON
+The two questions of gitops/platform/model/model-key.py work too: they are the cases ok and add.
 It listens on three ports: with the right certificate, with one of an authority that nobody knows, and with one for
 another host name. A gateway that checks certificates never sends a request to the last two.
 
@@ -33,6 +34,7 @@ PORTS = {"right": 8443, "unknown-authority": 8444, "other-name": 8445}
 LANDED = "/trial/landed"
 PATHS = {"/v1/chat/completions": "chat", LANDED: "landed"}
 KEY_NAMES = ("first", "second")
+QUESTIONS = {"Say OK.": "ok", "Use the tool to add 2 and 3.": "add"}
 TOOL_ARGUMENTS = '{"b": 3, "a": 2, "text": "Zür\\u0131ch \\"x\\" \\\\ /", "list": [1, 1.50, {"z": null}], "big": 12345678901234567}'
 
 
@@ -53,8 +55,9 @@ def play(case, key):
     n = int(number or 0)
     if what == "ok":
         return 200, answer({"content": "OK."}), 0
-    if what == "tool":
-        return 200, answer({"content": None, "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "add", "arguments": TOOL_ARGUMENTS}}]}), 0
+    if case in ("tool", "add"):
+        arguments = TOOL_ARGUMENTS if case == "tool" else '{"a": 2, "b": 3}'
+        return 200, answer({"content": None, "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "add", "arguments": arguments}}]}), 0
     if what == "tokens":
         return 200, answer({"content": "OK."}, n), 0
     if case == "no-usage":
@@ -280,7 +283,8 @@ class Service:
                 case = None
                 try:
                     body = json.loads(raw)
-                    case = re.fullmatch(r"trial: ([a-z0-9-]{1,40})", [m for m in body["messages"] if m["role"] == "user"][-1]["content"])[1]
+                    question = [m for m in body["messages"] if m["role"] == "user"][-1]["content"]
+                    case = QUESTIONS.get(question) or re.fullmatch(r"trial: ([a-z0-9-]{1,40})", question)[1]
                     line.update(case=case if play(case, "") else "unknown", checksum=checksum(body), stream=bool(body.get("stream")))
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError):
                     pass
