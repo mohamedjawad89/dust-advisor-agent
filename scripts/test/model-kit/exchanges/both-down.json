@@ -5,14 +5,11 @@
  "primary": {
   "exchanges": [
    {
-    "after": "user",
-    "respond": {
-     "status": 503,
-     "body": {
-      "error": {
-       "message": "Service unavailable",
-       "code": "unavailable"
-      }
+    "status": 503,
+    "body": {
+     "error": {
+      "message": "Service unavailable",
+      "code": "unavailable"
      }
     }
    }

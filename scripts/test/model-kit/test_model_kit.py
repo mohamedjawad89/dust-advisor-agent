@@ -1,124 +1,358 @@
-"""Tests of the fake model provider. Run: scripts/test/model-kit-test.sh"""
-import concurrent.futures, http.client, json, os, pathlib, signal, ssl, subprocess, sys, time, unittest
-from urllib.parse import urlsplit
+"""Tests of the fake model provider. Run: scripts/test/model-kit-test.sh
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
+The classes InMemory and Deadline need no port and no openssl: they use the same provider and client code on a simulated clock.
+No assertion may show a request, a reply or a result, because they can hold a key: compare labels, or use absent()."""
+import concurrent.futures, contextlib, copy, io, json, os, pathlib, signal, ssl, subprocess, sys, tempfile, time, unittest
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import fake_endpoint, run_case
 
-TOOLS = [{"type": "function", "function": {"name": "x", "parameters": {"type": "object"}}}]
-ASK = {"model": "m", "messages": [{"role": "user", "content": "q"}], "tools": TOOLS}
-CASES = {"normal", "timeout", "rate-limited", "bad-key", "redirect", "invalid-tool-call", "invalid-tool-call-twice", "both-down"}
+CASES = {"normal", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down"}
+FILES = {n: fake_endpoint.load(n) for n in CASES}
 
 
-def send(kit, body, key="primary", url=None):
-    u = urlsplit(url or kit.providers["primary"].url + "/chat/completions")
-    c = http.client.HTTPSConnection(u.hostname, u.port, timeout=5, context=ssl.create_default_context(cafile=kit.cert))
-    c.request("POST", u.path, body if isinstance(body, str) else json.dumps(body), {"Authorization": "Bearer " + fake_endpoint.KEYS.get(key, key)})
-    r = c.getresponse()
-    out = r.status, r.headers, json.loads(r.read())
-    c.close()
-    return out
+def case(name, **changes):
+    return dict(copy.deepcopy(FILES[name]), **changes)
 
 
-class Cases(unittest.TestCase):
+def dirty(change):
+    """The normal client, with the body of every request changed on its way out. change(body, provider, step) edits the body in place."""
+    good, steps = run_case.post, {}
+
+    def post(link, endpoint, key, body, until):
+        provider = "fallback" if "fallback" in body["model"] else "primary"
+        steps[provider] = steps.get(provider, 0) + 1
+        body = json.loads(json.dumps(body))
+        change(body, provider, steps[provider])
+        return good(link, endpoint, key, body, until)
+    return mock.patch.object(run_case, "post", post)
+
+
+def tool_messages(body):
+    return [m for m in body["messages"] if m["role"] == "tool"]
+
+
+def edit_result(body, edit):
+    for m in tool_messages(body):
+        content = json.loads(m["content"])
+        edit(content)
+        m["content"] = json.dumps(content)
+
+
+def set_first(body, **values):
+    edit_result(body, lambda c: c["evidence"][0].update(values) if c.get("evidence") else None)
+
+
+class Safe(unittest.TestCase):
+    def absent(self, kit_or_keys, text):
+        keys = getattr(kit_or_keys, "keys", kit_or_keys)
+        self.assertFalse(any(k in text for k in (keys.values() if isinstance(keys, dict) else keys)), "a key is in the text")
+        self.assertFalse(fake_endpoint.KEY_START in text, "a key is in the text")
+
+
+class InMemory(Safe):
     def test_every_case(self):
         self.assertEqual(set(fake_endpoint.cases()), CASES)
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            for name, (problems, _, _) in zip(sorted(CASES), pool.map(run_case.run, sorted(CASES))):
-                self.assertEqual(problems, [], name)
+        for name in sorted(CASES):
+            self.assertEqual(run_case.run(name, memory=True)[0], [], name)
 
     def test_files_say_they_are_not_recordings(self):
         for n in CASES:
-            self.assertIn("not a recording", fake_endpoint.load(n)["origin"], n)
+            self.assertIn("Written by hand", FILES[n]["origin"], n)
+            self.assertIn("not a recording", FILES[n]["origin"], n)
+
+    def refused(self, name, reason, change):
+        with dirty(change):
+            problems = run_case.run(name, memory=True)[0]
+        self.assertTrue(any(reason in p for p in problems), "%s: not refused because %s" % (name, reason))
+
+    def test_every_case_refuses_another_question_model_or_tool_list(self):
+        for name in sorted(CASES):
+            if name == "bad-key":                                    # refused before the body is read; its second provider is tested below
+                continue
+            for reason, change in (
+                    ("the first message is not the question", lambda b, p, n: b["messages"][0].update(content="What is the weather?")),
+                    ("the model is not the one", lambda b, p, n: b.update(model="another-model")),
+                    ("the tools are not those", lambda b, p, n: b["tools"].pop()),
+                    ("the tools are not those", lambda b, p, n: b["tools"][0]["function"]["parameters"].update(description="changed")),
+                    ("streaming", lambda b, p, n: b.update(stream=True)),
+                    ("must not see the snapshot", lambda b, p, n: b["messages"].insert(0, {"role": "system", "content": "session_epoch 1"})),
+                    ("starts with the question alone", lambda b, p, n: b["messages"].append({"role": "user", "content": "And SND 305?"}) if n == 1 else None)):
+                self.refused(name, reason, change)
+
+    def test_the_second_provider_starts_again(self):
+        first = {}
+
+        def carried(b, p, n):
+            """The conversation with the first provider goes along to the second."""
+            if p == "primary":
+                first["messages"] = b["messages"]
+            elif n == 1:
+                b["messages"] = first["messages"]
+        self.refused("invalid-tool-call-twice", "the fallback provider refused a request: a provider starts with the question alone", carried)
+        for name in ("timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply"):
+            self.refused(name, "the fallback provider refused a request: the first message is not the question",
+                         lambda b, p, n: b["messages"][0].update(content="Another question") if p == "fallback" else None)
+            self.refused(name, "the fallback provider refused a request: a tool message does not hold the result",
+                         lambda b, p, n: set_first(b, evidence_id="e40") if p == "fallback" and n == 2 else None)
+
+    def test_history_and_results_must_be_the_real_ones(self):
+        def fabricated(b, p, n):
+            """A call and a result nobody made, in place of the real ones."""
+            if n == 2:
+                call = {"id": "x", "type": "function", "function": {"name": "flight_risk_score", "arguments": "{}"}}
+                b["messages"][1:] = [{"role": "assistant", "tool_calls": [call]}, {"role": "tool", "tool_call_id": "x", "content": "{}"}]
+
+        def second(change):
+            return lambda b, p, n: change(b) if n == 2 else None
+        for reason, change in (
+                ("the history is not", fabricated),
+                ("the history is not", second(lambda b: b["messages"].__delitem__(slice(1, None)))),
+                ("the history is not", second(lambda b: b["messages"][1]["tool_calls"][0]["function"].update(arguments='{"flight": "SND 305"}'))),
+                ("exactly one tool message", second(lambda b: b["messages"].pop())),
+                ("exactly one tool message", second(lambda b: b["messages"][-1].update(tool_call_id="other"))),
+                ("after the expected ones", second(lambda b: b["messages"].append({"role": "user", "content": "go on"}))),
+                ("does not hold the result", second(lambda b: edit_result(b, lambda c: c.clear()))),
+                ("does not hold the result", second(lambda b: edit_result(b, lambda c: c.update(evidence=[])))),
+                ("does not hold the result", second(lambda b: set_first(b, value=0.1))),
+                ("does not hold the result", second(lambda b: set_first(b, valid_time="2026-04-15T06:00:00+03:00"))),
+                ("does not hold the result", second(lambda b: set_first(b, subject={"type": "flight", "id": "SND 305"})))):
+            self.refused("normal", reason, change)
+
+    def test_an_invalid_call_needs_an_error(self):
+        for name in ("invalid-tool-call", "invalid-tool-call-twice"):
+            for content in ({"evidence": []}, {}, {"error": ""}, {"error": "bad", "evidence": []}):
+                self.refused(name, "an invalid tool call needs an error",
+                             lambda b, p, n: tool_messages(b)[0].update(content=json.dumps(content)) if p == "primary" and n == 2 else None)
+
+    def test_a_refused_request_does_not_use_up_the_exchange(self):
+        with fake_endpoint.Kit("normal", memory=True) as kit:
+            good = {}
+            with dirty(lambda b, _, n: good.setdefault(n, b)):
+                run_case.answer(run_case.Memory(kit), kit.settings(), kit.case["question"])
+        with fake_endpoint.Kit("normal", memory=True) as kit:
+            p, header = kit.providers["primary"], "Bearer " + kit.keys["primary"]
+            asked = [good[2], "not json", [], good[1], good[1], good[2], good[2]]
+            self.assertEqual([p.receive("/v1/chat/completions", header, json.dumps(b).encode())["status"] for b in asked], [400, 400, 400, 200, 400, 200, 400])
+            self.assertEqual(p.receive("/v1/chat/completions?key=" + kit.keys["primary"], header, b"{}")["status"], 404)
+            self.assertEqual([p.receive("/v1/chat/completions", "Bearer " + k, b"{}")["status"] for k in (kit.keys["fallback"], "else")], [401, 401])
+            self.assertEqual([e["key"] for e in kit.log()][-2:], ["fallback", "unknown"])
+            self.absent(kit, json.dumps(kit.log()))
+            body = dict(good[1], user=kit.keys["primary"])
+            p.receive("/v1/chat/completions", header, json.dumps(body).encode())
+            self.assertEqual(kit.log()[-1]["refused"], "a key is in the request body")
+
+    def test_keys_are_new_for_every_run(self):
+        self.assertFalse(set(fake_endpoint.Kit("normal", True).keys.values()) & set(fake_endpoint.Kit("normal", True).keys.values()), "a key was used twice")
 
 
-class Endpoint(unittest.TestCase):
-    def test_unexpected_requests_are_refused(self):
-        with fake_endpoint.Kit("normal") as kit:
-            asked = {"role": "assistant", "tool_calls": [{"id": "call_1"}]}
-            for body in (dict(ASK, stream=True), dict(ASK, tools=[]), dict(ASK, messages=[]), {"messages": ASK["messages"], "tools": TOOLS}, "not json", "[]",
-                         dict(ASK, messages=[{"role": "user", "content": json.dumps({"session_epoch": 1})}]), dict(ASK, tools=[{"function": {"parameters": {"properties": {"forecast_issue": {}}}}}]),
-                         dict(ASK, messages=ASK["messages"] + [asked]), dict(ASK, messages=ASK["messages"] + [asked, {"role": "tool", "tool_call_id": "other"}])):
-                self.assertEqual(send(kit, body)[0], 400, str(body)[:60])
-            self.assertEqual(send(kit, ASK)[0], 200)                 # the refused ones did not use up the exchange
-            self.assertEqual(send(kit, ASK)[0], 400)                 # the second exchange wants the tool results
+class Deadline(Safe):
+    """Simulated time, with the real limits of 30, 18 and 10 seconds."""
 
-    def test_keys(self):
-        with fake_endpoint.Kit("normal") as kit:
-            self.assertEqual([send(kit, ASK, k)[0] for k in ("fallback", "something-else")], [401, 401])
-            self.assertEqual([e["key"] for e in kit.log()], ["fallback", "unknown"])
-        with fake_endpoint.Kit("bad-key") as kit:                    # this provider repeats the key; run() proves the client does not
-            self.assertIn(fake_endpoint.KEYS["primary"], json.dumps(send(kit, ASK)[2]))
+    def played(self, name="timeout", primary=None, fallback=None):
+        c = case(name)
+        for provider, waits in (("primary", primary), ("fallback", fallback)):
+            for reply, w in zip(c[provider].get("exchanges", []), waits or []):
+                reply.update(w if isinstance(w, dict) else {"wait_seconds": w})
+        return run_case.run(c, memory=True)[1]
 
-    def test_certificate_is_checked(self):
-        with fake_endpoint.Kit("normal") as kit, self.assertRaisesRegex(run_case.Failed, "certificate"):
-            run_case.post(kit.settings()["ADVISOR_ENDPOINT"], fake_endpoint.KEYS["primary"], ASK, None, time.monotonic() + 5)
-        self.assertEqual(kit.log(), [])
-        with self.assertRaisesRegex(run_case.Failed, "not_https"):
-            run_case.post("http://127.0.0.1:1/v1", "k", ASK, None, time.monotonic() + 5)
+    def test_two_slow_replies_are_not_an_answer(self):
+        got = self.played("normal", primary=[20, 20])
+        self.assertEqual((got["outcome"], got["primary_failed"]), ("unavailable", "timeout"))
+        self.assertEqual(got["seconds"], 18)
 
-    def test_the_kit_notices_a_careless_client(self):
-        """A client that follows the redirect with its key, repeats a request, or passes provider text on."""
+    def test_the_limit_is_for_all_requests_to_a_provider(self):
+        self.assertEqual(self.played("normal", primary=[9, 8.9])["outcome"], "answer")
+        self.assertEqual(self.played("normal", primary=[9, 9.1])["primary_failed"], "timeout")
+
+    def test_a_slow_body_counts(self):
+        got = self.played("normal", primary=[9, {"wait_seconds": 1, "body_seconds": 9}])
+        self.assertEqual(got["primary_failed"], "timeout")
+
+    def test_a_late_second_provider(self):
+        got = self.played(fallback=[5, 4.9])
+        self.assertEqual(got["outcome"], "answer")
+        self.assertAlmostEqual(got["seconds"], 27.9)
+        got = self.played(fallback=[5, 5.1])
+        self.assertEqual((got["outcome"], got["fallback_failed"], got["seconds"]), ("unavailable", "timeout", 28))
+
+    def test_the_check_is_inside_the_deadline(self):
+        real = run_case.text_problems
+        for seconds, outcome in ((2, "answer"), (2.2, "unavailable")):
+            links = []
+
+            class Link(run_case.Memory):
+                def __init__(self, kit):
+                    super().__init__(kit)
+                    links.append(self)
+
+            def slow(*a):
+                links[-1].time += seconds
+                return real(*a)
+            with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problems", slow):
+                self.assertEqual(self.played(fallback=[5, 4.9])["outcome"], outcome)
+
+    def calls(self, model, first, count):
+        one = {"name": "flight_risk_score", "arguments": '{"flight": "SND 214"}'}
+        return {"status": 200, "body": {"model": model, "choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_%d" % (first + i), "type": "function", "function": one} for i in range(count)]}}]}}
+
+    def test_four_rounds_for_both_providers_together(self):
+        c = case("normal")
+        c["primary"]["exchanges"] = [self.calls("fake-granite-primary", i, 1) for i in range(5)]
+        c["fallback"]["exchanges"] = case("timeout")["fallback"]["exchanges"]
+        _, got, log = run_case.run(c, memory=True)
+        self.assertEqual((got["outcome"], got["primary_failed"], got["fallback_failed"], got["used"]), ("unavailable", "too_many_rounds", "too_many_rounds", {"rounds": 4, "calls": 4}))
+        self.assertEqual([e["status"] for e in log], [200] * 4)
+        c["primary"]["exchanges"][2:] = [{"status": 503, "body": {}}]     # three rounds used, so the second provider has one
+        _, got, log = run_case.run(c, memory=True)
+        self.assertEqual((got["outcome"], got["fallback_failed"], len(log)), ("unavailable", "too_many_rounds", 4))
+
+    def test_eight_tool_calls_for_both_providers_together(self):
+        c = case("normal")
+        c["fallback"]["exchanges"] = case("timeout")["fallback"]["exchanges"]
+        for sizes, outcome, used in (((8, None), "answer", 8), ((9, None), "answer", 2), ((5, 4), "answer", 7), ((7, 2), "unavailable", 7)):
+            replies = [self.calls("fake-granite-primary", 10 * i, n) for i, n in enumerate(sizes) if n]
+            if sizes == (8, None):
+                replies.append(case("normal")["primary"]["exchanges"][1])
+            c["primary"]["exchanges"] = replies
+            _, got, log = run_case.run(c, memory=True)
+            self.assertEqual((got["outcome"], got["used"]["calls"]), (outcome, used), sizes)
+            self.assertFalse([e["refused"] for e in log if "refused" in e], sizes)
+            if sizes != (8, None):
+                self.assertEqual(got["primary_failed"], "too_many_tool_calls")
+
+
+class Output(Safe):
+    """Nothing the kit prints holds a key, also when a case fails."""
+
+    def printed(self, *argv):
+        out, kits, enter = io.StringIO(), [], fake_endpoint.Kit.__enter__
+
+        def remember(kit):
+            kits.append(kit)
+            return enter(kit)
+        with mock.patch.object(fake_endpoint.Kit, "__enter__", remember), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = run_case.main(list(argv))
+        self.absent([k for kit in kits for k in kit.keys.values()], out.getvalue())
+        return code, out.getvalue()
+
+    def test_careless_clients_are_noticed_and_nothing_leaks(self):
         good = run_case.post
 
-        def follows(endpoint, key, body, cert, until):
+        def follows(link, endpoint, key, body, until):
             try:
-                return good(endpoint, key, body, cert, until)
+                return good(link, endpoint, key, body, until)
             except run_case.Failed as e:
                 if str(e) == "redirect":
-                    send(kit_of["now"], body, "primary", kit_of["now"].other.url + "/chat/completions")
+                    link.send(link.kit.other.url + "/chat/completions", {"Authorization": "Bearer " + key}, b"{}", until)
                 raise
 
-        def repeats(endpoint, key, body, cert, until):
+        def repeats(link, endpoint, key, body, until):
             try:
-                return good(endpoint, key, body, cert, until)
+                return good(link, endpoint, key, body, until)
             except run_case.Failed as e:
                 if str(e) == "rate_limited":
-                    try:
-                        good(endpoint, key, body, cert, until)
-                    except run_case.Failed:
-                        pass
+                    with contextlib.suppress(run_case.Failed):
+                        good(link, endpoint, key, body, until)
                 raise
 
-        def leaks(endpoint, key, body, cert, until):
+        def words(link, endpoint, key, body, until):
             try:
-                return good(endpoint, key, body, cert, until)
+                return good(link, endpoint, key, body, until)
             except run_case.Failed as e:
                 raise run_case.Failed("%s for %s" % (e, key)) from None
 
-        kit_of, enter = {}, fake_endpoint.Kit.__enter__
+        def as_text(link, endpoint, key, body, until):
+            return {"model": key, "choices": [{"message": {"content": key}}]}
 
-        def remember(kit):
-            kit_of["now"] = kit
-            return enter(kit)
+        def in_query(link, endpoint, key, body, until):
+            return good(link, endpoint + "/chat/completions?key=" + key, key, body, until)
 
-        try:
-            fake_endpoint.Kit.__enter__ = remember
-            for case, client, text in (("redirect", follows, "a key went to a host"), ("rate-limited", repeats, "requests were"), ("bad-key", leaks, "a key is in the result")):
-                run_case.post = client
-                self.assertTrue(any(text in p for p in run_case.run(case)[0]), case)
-        finally:
-            run_case.post, fake_endpoint.Kit.__enter__ = good, enter
+        def in_body(link, endpoint, key, body, until):
+            return good(link, endpoint, key, dict(body, user=key), until)
+        for name, client, problem in (("redirect", follows, "a key went to a host"), ("rate-limited", repeats, "requests were"), ("bad-key", words, "primary_failed is other"),
+                                      ("bad-key", as_text, "a key or the redirect address"), ("normal", in_query, "wrong path"), ("normal", in_body, "a key is in the request body")):
+            with mock.patch.object(run_case, "post", client):
+                code, text = self.printed(name, "--in-memory")
+            self.assertEqual(code, 1, name)
+            self.assertIn(problem, text)
+        self.assertEqual(self.printed("--in-memory")[0], 0)
+
+    def test_the_test_script_withholds_output_with_a_key(self):
+        """Also covers a failed assertion or an error of these tests: the script searches all their output."""
+        with tempfile.TemporaryDirectory() as folder:
+            fake = pathlib.Path(folder) / "python"
+            key = fake_endpoint.Kit("normal", True).keys["primary"]
+            for text, code in (("AssertionError: %s != None" % key, 1), ("all good", 0)):
+                fake.write_text("#!/bin/sh\necho '%s' >&2\n" % text)
+                fake.chmod(0o700)
+                r = subprocess.run([str(HERE.parent / "model-kit-test.sh")], env=dict(os.environ, PYTHON=str(fake)), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+                self.assertEqual(r.returncode, code)
+                self.absent([key], r.stdout)
+                self.assertIn("withheld" if code else "all good", r.stdout)
+
+
+class Socket(Safe):
+    """The same code behind HTTPS on 127.0.0.1."""
+
+    def test_every_case(self):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for name, (problems, got, _) in zip(sorted(CASES), pool.map(run_case.run, sorted(CASES))):
+                self.assertEqual(problems, [], name)
+                self.assertLess(got["seconds"], 3, name)             # 30 seconds, ten times shorter
+
+    def test_a_slow_body_is_cut_off(self):
+        c = case("normal")
+        c["primary"]["exchanges"][0]["body_seconds"] = 60            # bytes keep coming, so no single wait is long
+        with fake_endpoint.Kit(c) as kit:
+            link, start = run_case.Https(kit.cert), time.monotonic()
+            with self.assertRaisesRegex(run_case.Failed, "^timeout$"):
+                run_case.ask(link, kit.settings(), "ADVISOR_", c["question"], start + 0.8, {"rounds": 0, "calls": 0})
+            self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_certificate_is_checked(self):
+        with fake_endpoint.Kit("normal") as kit:
+            url, key = kit.settings()["ADVISOR_ENDPOINT"], kit.keys["primary"]
+            with self.assertRaisesRegex(run_case.Failed, "^certificate$"):
+                run_case.post(run_case.Https(None), url, key, {}, time.monotonic() + 5)
+            with self.assertRaisesRegex(run_case.Failed, "^not_https$"):
+                run_case.post(run_case.Https(kit.cert), url.replace("https", "http"), key, {}, time.monotonic() + 5)
+            self.assertEqual(kit.log(), [])
+
+    def test_strict_certificate_check(self):
+        """What Python 3.13 and later do by default."""
+        make = ssl.create_default_context
+
+        def strict(**a):
+            context = make(**a)
+            context.verify_flags |= ssl.VERIFY_X509_STRICT
+            return context
+        with mock.patch.object(ssl, "create_default_context", strict):
+            self.assertEqual(run_case.run("normal")[0], [])
 
     def test_serve_mode(self):
-        p = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).parent / "fake_endpoint.py"), "normal"], stdout=subprocess.PIPE, text=True)
+        p = subprocess.Popen([sys.executable, str(HERE / "fake_endpoint.py"), "normal"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         try:
-            lines = [p.stdout.readline().strip() for _ in range(10)]
-            self.assertIn("The case plays once", lines[-1])
-            settings = dict(x.split("=", 1) for x in lines if x.startswith("ADVISOR_"))
+            lines = [p.stdout.readline().strip() for _ in range(4)]
+            self.assertTrue(lines[3].startswith("The case plays once"))
+            path, cert = (x.split(": ", 1)[1] for x in lines[1:3])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            settings = dict(x.split("=", 1) for x in pathlib.Path(path).read_text().split())
             self.assertEqual(len(settings), 6)
-            cert = next(x for x in lines if x.startswith("Certificate")).split(": ", 1)[1]
-            got = run_case.answer(settings, "Why is SND 214 red?", cert, 0.5)
-            self.assertEqual((got["outcome"], got["model"]), ("answer", "fake-granite-primary"))
+            got = run_case.answer(run_case.Https(cert), settings, "Why is SND 214 red?", 0.5)
+            self.assertTrue((got["outcome"], got["model"]) == ("answer", "fake-granite-primary"), "no answer from the first provider")
         finally:
             p.send_signal(signal.SIGINT)
             try:
                 rest = p.communicate(timeout=10)[0]
             finally:
                 p.kill()
-        self.assertEqual(rest.count('"status": 200'), 2)
-        self.assertNotIn(fake_endpoint.KEYS["primary"], rest)
-        self.assertFalse(os.path.exists(cert))
+        self.absent([settings["ADVISOR_KEY"], settings["ADVISOR_FALLBACK_KEY"]], "\n".join(lines) + rest)
+        self.assertTrue(rest.count('"status": 200') == 2, "the log does not show two answered requests")
+        self.assertFalse(os.path.exists(cert) or os.path.exists(path))
 
 
 if __name__ == "__main__":
