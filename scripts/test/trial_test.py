@@ -374,14 +374,15 @@ class Trial(WithService):
         self.key("second")
         self.strict = ssl.create_default_context(cafile=self.dir + "/right/tls.crt")   # checks certificates, as it must be
         self.strict.load_verify_locations(self.dir + "/other-name/tls.crt")
+        fast = mock.patch.dict(g.PLANS, calls=[(a, "slow-0" if b == "slow-20" else b) for a, b in g.PLANS["calls"]])
+        fast.start()
+        self.addCleanup(fast.stop)
 
     def trial(self, plan, gateway, **more):
         said, before = [], len(self.lines)
-        plans = {**g.PLANS, "calls": [(a, "slow-0" if b == "slow-20" else b) for a, b in g.PLANS["calls"]]}
-        with mock.patch.dict(g.PLANS, plans):
-            g.call(plan, said.append, gateway, 0)
-            time.sleep(0.3)
-            out = g.judge(plan, said, list(self.lines), before, **more)
+        g.call(plan, said.append, gateway, 0)
+        time.sleep(0.3)
+        out = g.judge(plan, said, list(self.lines), before, **more)
         self.said, self.now, self.since = said, list(self.lines), before
         self.assertFalse("SECRET" in json.dumps(said) + "".join(out), "a key is in the output")
         return out
@@ -426,8 +427,19 @@ class Trial(WithService):
         play = m.play
         with mock.patch.object(m, "play", lambda case, key: (404, {}, 0) if case == "redirect" or case.startswith("status") else play(case, key)):
             unknown = self.verdicts(self.trial("calls", Gateway(self)), "unknown")
-        self.assertIn("dust-main, redirect: the service did not send status 307, so this case did not take place", unknown)
+        self.assertIn("dust-main, redirect: the service did not send status 307, or could not deliver it, so this case did not take place", unknown)
         self.assertEqual(6, len(unknown), "all but status-404")
+
+    def test_a_case_that_was_not_delivered_or_came_elsewhere(self):
+        self.assertEqual([], self.bad(self.trial("calls", Gateway(self))))
+        said, lines = self.said, self.now
+        for case in ("status-404", "redirect", "ok", "tool"):
+            i = [x["n"] for x in lines if x.get("case") == case][-1]
+            judge = lambda at, **new: self.bad(g.judge("calls", said, [{**x, **new} if x["n"] == at else x for x in lines], self.since))
+            self.assertTrue([x for x in judge(i, reason="the answer could not be sent") if x.startswith("? dust-main, %s: the service did not send status" % case)], case)
+            arrival, = [x["n"] for x in lines if x["what"] == "arrival" and x["id"] == lines[i]["id"]]
+            for new in ({"path": "other"}, {"method": "other"}):
+                self.assertTrue([x for x in judge(arrival, **new) if "came to another address or with another method" in x], (case, new))
 
     def test_a_certificate(self):
         for port in ("unknown-authority", "other-name"):
@@ -493,13 +505,18 @@ class Trial(WithService):
     def test_a_changed_key(self):
         gateway, new = Gateway(self), {"dust-main": "second"}
         gateway.keys["dust-main"] = "second"
-        self.assertEqual(["? changed key: the log shows no call with the old key, so a change is not shown"], self.bad(self.trial("key", gateway, keys=new)))
+        self.assertEqual(["? changed key: the log shows no call that was answered with the old key, so a change is not shown"], self.bad(self.trial("key", gateway, keys=new)))
         gateway.keys["dust-main"] = "first"
         self.assertIn("key of dust-main: call 1 did not come with the key second", self.bad(self.trial("key", gateway, keys=new)))
         gateway.keys["dust-main"] = "second"
         out = self.trial("key", gateway, keys=new)
         self.assertEqual([], self.bad(out))
         self.assertIn("changed key: the gateway uses the new one", self.verdicts(out, "ok"))
+        old = {x["id"] for x in self.now[:self.since] if x["what"] == "arrival" and x["key"] == "first"}
+        for what, more in (("arrival", {"path": "landed", "method": "GET"}), ("arrival", {"path": "other"}), ("arrival", {"method": "GET"}), ("arrival", {"port": "other-name"}),
+                           ("outcome", {"status": 503}), ("outcome", {"reason": "the answer could not be sent"})):
+            before = [{**x, **more} if x["what"] == what and x["id"] in old else x for x in self.now]
+            self.assertEqual(["? changed key: the log shows no call that was answered with the old key, so a change is not shown"], self.bad(g.judge("key", self.said, before, self.since, new)), more)
         judge = lambda said: self.bad(g.judge("key", said, self.now, self.since, new))
         self.assertIn("redirect: the gateway followed it", judge([*self.said[:2], {**self.said[2], "says": "landed"}, self.said[3]]))
         self.assertIn("? changed key: the second call got status 0", judge([*self.said[:2], {**self.said[2], "status": 0}, self.said[3]]))

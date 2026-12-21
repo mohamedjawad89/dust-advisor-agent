@@ -119,6 +119,16 @@ def success(c):
     return 200 <= c["status"] <= 299
 
 
+def at_home(a):
+    """Whether a request came where a call belongs."""
+    return (a["method"], a["port"], a["path"]) == ("POST", "right", "chat")
+
+
+def delivered(a, status):
+    """Whether the service answered a call with this status, and could send the answer."""
+    return at_home(a) and a.get("outcome", {}).get("status") == status and "reason" not in a["outcome"]
+
+
 def judge(plan, said, lines, since, keys=None, port=None):
     """The verdict as a list of lines. said: what call() wrote. lines: the log of the service, from its start. since: how many
     of them were there before the calls."""
@@ -146,8 +156,8 @@ def judge(plan, said, lines, since, keys=None, port=None):
         return out
     here = [a for a in arrivals if a["n"] >= since]
     found = {c["n"]: [a for a in here if a.get("outcome", {}).get("checksum") == c["checksum"]] for c in calls}
-    played = lambda c: len(found[c["n"]]) == 1 and found[c["n"]][0]["outcome"].get("status") == intended(c["case"])
-    good = lambda c: c["status"] == 200 and c["says"] == "OK." and played(c) and (found[c["n"]][0]["port"], found[c["n"]][0]["path"]) == ("right", "chat")
+    played = lambda c: len(found[c["n"]]) == 1 and delivered(found[c["n"]][0], intended(c["case"]))
+    good = lambda c: c["status"] == 200 and c["says"] == "OK." and played(c)
 
     # what is wrong whatever the plan is
     matched = {a["id"] for some in found.values() for a in some}
@@ -164,6 +174,8 @@ def judge(plan, said, lines, since, keys=None, port=None):
         some = found[c["n"]]
         if len(some) > 1:
             say("PROBLEM", "%s, %s: call %d arrived %d times, not once" % (c["model"], c["case"], c["n"], len(some)))
+        if [a for a in some if not at_home(a) and a not in landed]:
+            say("PROBLEM", "%s, %s: call %d came to another address or with another method" % (c["model"], c["case"], c["n"]))
         if [a for a in some if c["model"] in keys and a["key"] != keys[c["model"]]]:
             say("PROBLEM", "key of %s: call %d did not come with the key %s" % (c["model"], c["n"], keys[c["model"]]))
     if not good(calls[0]):
@@ -194,7 +206,7 @@ def judge_calls(say, calls, found, played, good, lines, since, port):
                 say("PROBLEM", "%s: it did not arrive (%s)" % (name, look))
             continue
         if not played(c):
-            say("unknown", "%s: the service did not send status %d, so this case did not take place" % (name, intended(case)))
+            say("unknown", "%s: the service did not send status %d, or could not deliver it, so this case did not take place" % (name, intended(case)))
             continue
         error = case.startswith(("status", "redirect"))
         if case == "tool":
@@ -262,8 +274,8 @@ def judge_limit(say, calls, found, played, good, lines, since, port):
 
 def judge_key(say, calls, found, played, good, lines, since, port):
     before = merge(lines[:since])[0]
-    if not [a for a in before if a["key"] == "first" and a.get("outcome", {}).get("status") == 200]:   # only dust-main ever had it
-        say("unknown", "changed key: the log shows no call with the old key, so a change is not shown")
+    if not [a for a in before if a["key"] == "first" and delivered(a, 200)]:   # only dust-main ever had it
+        say("unknown", "changed key: the log shows no call that was answered with the old key, so a change is not shown")
     if not good(calls[1]):
         say("PROBLEM" if calls[1]["status"] else "unknown", "changed key: the second call got status %d" % calls[1]["status"])
     elif found[1][0]["key"] == found[2][0]["key"] == "second":
