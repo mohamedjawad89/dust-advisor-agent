@@ -11,5 +11,6 @@ What exists so far:
 | `rules/` | The risk rule, versions 1.0 and 1.1 |
 | `contracts/` | The snapshot, tool and evidence contract, with examples and a calculator |
 | `scripts/test/` | Offline tests |
+| `scripts/test/model-kit/` | A fake model provider with eight cases, for work without an account |
 
-Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` (Python 3.9 or later, no network).
+Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` and `scripts/test/model-kit-test.sh` (Python 3.9 or later and openssl, no network).
