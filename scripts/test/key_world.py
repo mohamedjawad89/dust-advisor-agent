@@ -105,7 +105,8 @@ def oc(w, args, stdin):
     if a.startswith("get configmap dust-models"):
         return 0, "dust-main"
     if a.startswith("get job model-key"):
-        return 0, "there %s " % w.s["jobs"][ns][0] if ns in w.s["jobs"] else ""
+        state, _, owner = w.s["jobs"].get(ns, ["", "", ""])
+        return 0, "" if ns not in w.s["jobs"] else ("there|%s| %s " % (owner, state) if "managed-by" in a else "there %s " % state)
     if a.startswith("delete job model-key"):
         del w.s["jobs"][ns]
         return 0, ""
@@ -121,8 +122,8 @@ def oc(w, args, stdin):
             w.s["no_job"] = None
             return 1, ""
         w.s["did"].append((mode + " " + env["ID"]).strip())
-        code, out = w.run(mode, env["ID"])
-        w.s["jobs"][ns] = ["Failed" if code else "Complete", out]
+        code, out = w.run(mode, env["ID"], models=env["MODELS"])
+        w.s["jobs"][ns] = ["Failed" if code else "Complete", out, job["metadata"].get("labels", {}).get("app.kubernetes.io/managed-by", "")]
         return 0, ""
     if a.startswith("logs job/model-key"):
         return 0, w.s["jobs"][ns][1]

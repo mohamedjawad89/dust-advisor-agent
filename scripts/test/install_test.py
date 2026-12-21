@@ -301,18 +301,76 @@ class Installer(unittest.TestCase):
         self.assertEqual(1, len({n[0] for n in names}))
         self.assertEqual(4, len({n[1] for n in names}))
 
-    def test_step_secrets_only_for_the_addresses_in_the_cluster(self):
-        main, second = self.at("model.example.com:443/v1/chat/completions"), self.at("second.example.com:443/v1/chat/completions")
-        crd = ["get crd externalmodels", 0, "crd/x"]
-        there = lambda m, s: [crd, ["get externalmodels.* dust-main", 0, m], ["get externalmodels.* dust-second", 0, s]]
-        two = dict(PROVIDER_FALLBACK_ENDPOINT="https://second.example.com/v1", PROVIDER_FALLBACK_KEY=KEY2, PROVIDER_FALLBACK_MODEL="granite-b")
-        for extra, state, code in (({}, there("dust-main-" + main, ""), 0), (two, there("dust-main-" + main, "dust-second-" + second), 0), ({}, there("", ""), 0),
-                                   ({}, there("dust-main-0123456789", ""), 1), (two, there("dust-main-" + main, "dust-second-0123456789"), 1), (two, there("dust-main-" + main, ""), 1),
-                                   ({}, there("dust-main-" + main, "dust-second-" + second), 1), ({}, [crd, ["get externalmodels", 1, "forbidden"]], 1), ({}, [["get crd externalmodels", 1, "timeout"]], 1)):
+    TWO = dict(PROVIDER_FALLBACK_ENDPOINT="https://second.example.com:8443/api/v1", PROVIDER_FALLBACK_KEY=KEY2, PROVIDER_FALLBACK_MODEL="granite-b")
+    BOUND = {"main": ("model.example.com", "443", "/v1/chat/completions"), "second": ("second.example.com", "8443", "/api/v1/chat/completions")}
+
+    def bound(self, *names, provider=None, model=None):
+        """The gateway as this installer leaves it, for the models named here. provider and model: other fields for the last one."""
+        providers, models = [], []
+        for n in names:
+            host, port, path = self.BOUND[n]
+            i = self.at("%s:%s%s" % (host, port, path))
+            p = {"name": "dust-%s-%s" % (n, i), "owner": "dust-install", "endpoint": host, "secret": "maas-upstream-%s-%s" % (n, i)}
+            m = {"name": "dust-" + n, "owner": "dust-install", "port": port, "refs": "%s=%s," % (p["name"], path)}
+            if n == names[-1]:
+                p.update(provider or {})
+                m.update(model or {})
+            providers.append("ExternalProvider|" + "|".join(p.values()) + "\n")
+            models.append("ExternalModel|" + "|".join(m.values()) + "\n")
+        return [["get crd external", 0, "crd/x"], ["get externalproviders", 0, "".join(providers)], ["get externalmodels", 0, "".join(models)]]
+
+    def no_key(self, r, message):
+        self.assertEqual((1, []), (r.returncode, self.secrets()), r.stdout)
+        self.assertIn(message, r.stdout)
+        self.assertEqual([], self.applications())
+
+    def test_no_key_for_an_address_that_was_changed_in_the_cluster(self):
+        """The names are right, but what they stand for is not. Also a full install must not write the key then."""
+        foreign = "ExternalProvider|theirs|somebody|other.example.com|maas-upstream-%s-%s\n"
+        for args in ((), ("--step", "secrets")):
+            for names in (("main",), ("main", "second")):
+                self.settings.update(self.TWO if "second" in names else {})
+                r = self.run_it(*args, state=self.bound(*names))
+                self.assertEqual((0, len(names)), (r.returncode, len(self.secrets())), r.stdout)
+                for change in (dict(provider={"endpoint": "other.example.com"}), dict(provider={"secret": "maas-upstream-other"}), dict(provider={"owner": ""}), dict(provider={"name": "theirs"}),
+                               dict(model={"port": "444"}), dict(model={"port": ""}), dict(model={"owner": "somebody"}), dict(model={"name": "theirs"})):
+                    self.no_key(self.run_it(*args, state=self.bound(*names, **change)), "No key is written")
+                right = self.bound(*names)
+                ref = right[2][2].splitlines()[-1].split("|")[-1]
+                for refs in (ref.replace("/chat", "/other"), ref + "more=/v1,", "more=/v1," + ref):
+                    self.no_key(self.run_it(*args, state=self.bound(*names, model={"refs": refs})), "No key is written")
+                i = right[1][2].splitlines()[-1].split("-")[-1]
+                self.no_key(self.run_it(*args, state=[right[0], [right[1][0], 0, right[1][2] + foreign % (names[-1], i)], right[2]]), "ExternalProvider theirs does not fit")
+                for what in ("get crd externalproviders", "get crd externalmodels", "get externalproviders", "get externalmodels"):
+                    self.no_key(self.run_it(*args, state=[[what, 1, "forbidden"]] + right), "cannot read the")
             self.settings = {k: v for k, v in self.settings.items() if "FALLBACK" not in k}
-            self.settings.update(extra)
-            r = self.run_it("--step", "secrets", state=state)
-            self.assertEqual((code, 0 if code else 1 + bool(extra)), (r.returncode, len(self.secrets())), r.stdout)
+
+    def test_a_new_address_needs_a_full_install(self):
+        old = [["get crd external", 0, "crd/x"], ["get externalproviders", 0, "ExternalProvider|dust-main-0123456789|dust-install|old.example.com|maas-upstream-main-0123456789\n"],
+               ["get externalmodels", 0, "ExternalModel|dust-main|dust-install|443|dust-main-0123456789=/v1/chat/completions,\n"]]
+        r = self.run_it(state=old)
+        self.assertEqual((0, 1), (r.returncode, len(self.secrets())), r.stdout)
+        self.no_key(self.run_it("--step", "secrets", state=old), "is not the one in the cluster")
+        self.no_key(self.run_it("--step", "secrets", state=self.bound("main", "second")), "is not the one in the cluster")
+        there = self.bound("main")
+        self.no_key(self.run_it("--step", "secrets", state=[there[0], ["get externalproviders", 0, ""], there[2]]), "is not the one in the cluster")
+        self.settings.update(self.TWO)
+        self.no_key(self.run_it("--step", "secrets", state=there), "is not the one in the cluster")
+
+    @unittest.skipUnless(shutil.which("oc"), "needs oc")
+    def test_what_oc_makes_of_the_question(self):
+        """The real oc on the objects of model-objects.py: its answer is what own_addresses compares.
+        Without a cluster oc takes a list apart, so here the list is one level deeper."""
+        self.settings.update(self.TWO)
+        self.run_it(state=self.bound("main", "second"))
+        env = {"%s_%s" % (n.upper(), k): v for n, at in self.BOUND.items() for k, v in zip(("HOST", "PORT", "PATH", "MODEL", "ID"), at + ("m", self.at("%s:%s%s" % at)))}
+        made = json.loads(subprocess.run([sys.executable, os.path.join(ROOT, "scripts/model-objects.py")], env=env, stdout=subprocess.PIPE, check=True).stdout)["items"]
+        for kind, want in zip(("ExternalProvider", "ExternalModel"), [s[2] for s in self.bound("main", "second")[1:]]):
+            question, = {c.split("-o jsonpath=")[1] for c in self.called("get %ss.*jsonpath" % kind.lower())}
+            file = self.write("list.json", json.dumps({"apiVersion": "example.com/v1", "kind": "Any", "metadata": {"name": "x"}, "spec": {"items": [d for d in made if d["kind"] == kind]}}))
+            r = subprocess.run([shutil.which("oc"), "label", "--local", "-f", file, "x=y", "-o", "jsonpath=" + question.replace("{range .items[*]}", "{range .spec.items[*]}")], env={"PATH": "/usr/bin:/bin", "HOME": self.dir, "KUBECONFIG": self.dir + "/nowhere"},
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            self.assertEqual(want, r.stdout)
 
     def test_step_secrets_writes_the_key_again(self):
         r = self.run_it("--step", "secrets")
@@ -945,6 +1003,18 @@ class ModelKey(unittest.TestCase):
             self.w.answers["GET /maas-api/v1/models"] = [status, {}]
             self.assertNotIn("result:", self.run_it("check", code=1))
 
+    def test_prove(self):
+        for name, days, result in (("advisor-model", 20, "ok"), ("advisor-model-next", 7, "ok"), ("advisor-model-previous", 6, "short")):
+            self.w = World()
+            self.w.put(name, 1, days, tested="yes")
+            self.assertEqual("result: %s\n" % result, self.run_it("prove", "id-1"))
+        self.w.keys["id-1"][1] = "revoked"
+        self.assertRegex(self.run_it("prove", "id-1"), r"test call: dust-main: 401, dust-second: 401\nresult: no\n$")
+        self.run_it("prove", "id-2", code=1)
+        self.assertEqual("no", self.run_it("prove", "id-1", models="").split()[-1])
+        self.w.answers["GET /api/"] = [403, {}]
+        self.assertIn("cannot read Secret", self.run_it("prove", "id-1", code=1))
+
     def test_what_became_of_a_key(self):
         self.w.put("advisor-model", 1)
         self.assertEqual("result: active\n", self.run_it("state", "id-1"))
@@ -972,7 +1042,7 @@ class ModelKey(unittest.TestCase):
         self.assertEqual([self.w.keys["id-2"][0], "", self.w.keys["id-1"][0]], [self.w.held(n)[0] for n in NAMES])
         self.run_it("switch", code=1)
         self.run_it("restore")
-        self.assertEqual((["id-1", "id-2", "id-1"], ""), (self.ids(), self.w.note("advisor-model-next", "tested")))
+        self.assertEqual((["id-1", "id-2", "id-1"], "yes"), (self.ids(), self.w.note("advisor-model", "pending")), "the mark says that id-2 is on its way out")
         self.run_it("clear")
         self.run_it("settle")
         self.assertEqual((["id-1", "", ""], ""), (self.ids(), self.w.note("advisor-model", "pending")))
@@ -1148,12 +1218,93 @@ class ModelKeyRun(unittest.TestCase):
         self.assertEqual(["id-3"], self.w.active())
         self.assertIn("is in use", self.run_it("drop", "id-3", code=1)[0])
 
+    def left(self, *, now=(), next=(), old=(), pending="", backend=None, answers=None, bad=()):
+        """What an earlier run left. Each key: its number, whether it still works, and its days."""
+        self.w = World()
+        for name, key, notes in ((NAMES[0], now, {"pending": pending}), (NAMES[1], next, {"tested": "yes"}), (NAMES[2], old, {})):
+            if key:
+                number, status, days = (*key, 20)[:3]
+                self.w.put(name, number, days, **notes)
+                self.w.keys["id-%d" % number][1] = status
+        self.w.s.update(backend=backend, bad=list(bad))
+        self.w.answers.update(answers or {})
+
+    NO_NEW = {"POST /maas-api/v1/api-keys": [503, {}]}   # also the search, so what is unknown stays unknown
+    NO_MODEL = {"POST /v1/chat": [503, {}]}
+
+    def test_a_saved_key_is_called_again_before_it_takes_over(self):
+        for saved in ((2, "revoked"), (2, "expired"), (2, "active", 5)):
+            self.left(now=(1, "active"), next=saved, answers=self.NO_NEW)
+            self.assertEqual(["prove id-2", "prove id-1", "drop id-2", "clear", "check"], self.run_it()[1])
+            self.settled("id-1")
+        self.left(now=(1, "active"), next=(2, "active"))
+        self.assertEqual(["prove id-2", "switch", "drop id-1", "settle", "check"], self.run_it()[1])
+        self.settled("id-2")
+
+    def test_a_saved_key_when_the_one_in_use_does_not_work(self):
+        self.left(now=(1, "revoked"), next=(2, "active", 5))   # better than none. It is replaced in the same run
+        self.assertEqual(["prove id-2", "prove id-1", "switch", "drop id-1", "settle", "check", "make", "switch", "drop id-2", "settle", "list"], self.run_it()[1])
+        self.settled("id-3")
+        self.left(now=(1, "revoked"), next=(2, "revoked"))
+        self.assertEqual(["prove id-2", "prove id-1", "state id-2", "drop id-2", "clear", "check", "state id-1", "make", "switch", "drop id-1", "settle", "list"], self.run_it()[1])
+        self.settled("id-3")
+
+    def test_nothing_changes_while_no_model_answers(self):
+        for kw in (dict(now=(1, "active"), next=(2, "active")), dict(now=(2, "active"), old=(1, "active"), pending="yes"), dict(now=(2, "revoked"), old=(1, "active"), pending="yes"),
+                   dict(now=(1, "active"), next=(2, "active"), old=(1, "active"), pending="yes")):
+            self.left(answers=self.NO_MODEL, **kw)
+            before, active = json.dumps(self.w.secrets, sort_keys=True), self.w.active()
+            out, did = self.run_it("renew", code=1)
+            self.assertIn("none is changed or revoked", out)
+            self.assertEqual((before, active), (json.dumps(self.w.secrets, sort_keys=True), self.w.active()), did)
+
+    def test_the_new_key_is_called_again_before_the_old_one_goes(self):
+        self.left(now=(2, "revoked"), old=(1, "active"), pending="yes", answers=self.NO_NEW)
+        self.assertEqual(["prove id-2", "prove id-1", "restore", "drop id-2", "clear", "settle", "check"], self.run_it()[1])
+        self.settled("id-1")
+        self.left(now=(2, "active"), old=(1, "active"), pending="yes")
+        self.assertEqual(["prove id-2", "drop id-1", "settle", "check"], self.run_it()[1])
+        self.settled("id-2")
+
+    def test_both_keys_are_gone(self):
+        for backend in (None, "id-2"):
+            self.left(now=(2, "revoked"), old=(1, "revoked"), pending="yes", backend=backend)
+            did = self.run_it(code=1 if backend else 0)[1]
+            self.assertEqual(["prove id-2", "prove id-1", "state id-1", *(["restart"] if backend else []), "drop id-1", "settle", "check", "state id-2", "make", "switch"], did[:10 if backend else 9])
+            self.assertEqual(["id-3"], self.w.active())
+            self.assertEqual("id-3", self.w.held("advisor-model")[1])
+
+    def test_no_way_back_to_a_key_that_does_not_work(self):
+        self.left(now=(1, "revoked"), backend="id-1", bad=["id-2"])   # the backend does not start with the new key
+        out, _ = self.run_it("renew", code=1)
+        self.assertIn("so the new one stays", out)
+        self.assertEqual((["id-2"], "id-2"), (self.w.active(), self.w.held("advisor-model")[1]))
+        # a way back that was cut short, and the old key was revoked since
+        self.left(now=(1, "revoked"), next=(2, "active"), old=(1, "revoked"), pending="yes", answers=self.NO_NEW)
+        self.assertEqual(["prove id-1", "prove id-2", "switch", "drop id-1", "settle", "check"], self.run_it()[1])
+        self.settled("id-2")
+
+    def test_a_job_of_somebody_else_stays(self):
+        for ns in ("dust-app", "dust-model"):
+            for state in ("Complete", "Failed", ""):
+                for args in ((), ("renew",), ("drop", "id-9")):
+                    self.w = World()
+                    self.w.put("advisor-model", 1)
+                    self.w.s["jobs"][ns] = [state, "", "somebody" if state else ""]
+                    out, did = self.run_it(*args, code=1)
+                    self.assertIn("Job model-key in %s was not made by this installer" % ns, out)
+                    self.assertEqual(([], [ns]), (did, list(self.w.s["jobs"])))
+        self.w = World()
+        self.w.put("advisor-model", 1)
+        self.run_it()
+        self.assertEqual(["dust-install"], [j[2] for j in self.w.s["jobs"].values()])
+
     def test_a_job_of_another_run_blocks(self):
         for ns in ("dust-app", "dust-model"):
             for state in ("", "Suspended"):   # waiting or at work
                 self.w = World()
                 self.w.put("advisor-model", 1)
-                self.w.s["jobs"][ns] = [state, ""]
+                self.w.s["jobs"][ns] = [state, "", "dust-install"]
                 out, did = self.run_it("renew", code=1)
                 self.assertEqual([], did)
                 self.assertIn("from another run is not finished", out)
@@ -1166,7 +1317,7 @@ class ModelKeyRun(unittest.TestCase):
         self.assertEqual(["make", "switch", "restart"], did)
         self.assertIn("not proven that the backend can call a model", out)
         self.assertEqual((["id-1", "id-2"], "id-2", "id-1"), (self.w.active(), self.w.s["backend"], self.w.held("advisor-model-previous")[1]))
-        self.assertEqual(["restart"], self.run_it("renew", code=1)[1], "no third key before the second is settled")
+        self.assertEqual(["prove id-2", "restart"], self.run_it("renew", code=1)[1], "no third key before the second is settled")
 
     def test_a_backend_that_does_not_start_gets_the_old_key_back(self):
         self.back((None, ("no_job", "restore"), ("no_job", "drop")))
@@ -1189,7 +1340,7 @@ class ModelKeyRun(unittest.TestCase):
                 out, did = self.run_it(code=1 if "restart" in did and self.w.held("advisor-model")[1] == "id-2" else 0)
             else:
                 self.assertIn("The old one is back in use and the new one is revoked", out)
-                self.assertEqual(["make", "switch", "restart", "restore", "drop id-2", "clear", "restart", "settle"], did)
+                self.assertEqual(["make", "switch", "restart", "prove id-1", "restore", "drop id-2", "clear", "restart", "settle"], did)
             self.assertEqual("id-1", self.w.held("advisor-model")[1], (fault, out))
             self.settled("id-1")
             self.assertEqual((["id-1"], "id-1"), (self.w.active(), self.w.s["backend"]), fault)

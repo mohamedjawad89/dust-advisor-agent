@@ -106,7 +106,6 @@ spec:
             - name: model-key
               image: image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest
               command: [python3, -I, /code/model-key.py]
-              env: [{name: MODELS, valueFrom: {configMapKeyRef: {name: dust-models, key: names}}}]
               resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
               volumeMounts: [{name: code, mountPath: /code, readOnly: true}]

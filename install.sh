@@ -71,7 +71,8 @@ model_settings() {   # $1 prefix of the settings, $2 of the values: 1 when it is
   # another address gets another Secret, and the gateway changes both at once.
   id="$(printf '%s' "$host:$port$path" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-10)"
   [[ "$id" =~ ^[0-9a-f]{10}$ ]] || die "sha256sum and shasum are missing"
-  printf -v "$2_ID" '%s' "$id"; add "$2_ID" "$id"
+  add "$2_ID" "$id"
+  printf -v "$2_ID" '%s' "$id"; printf -v "$2_HOST" '%s' "$host"; printf -v "$2_PORT" '%s' "$port"; printf -v "$2_PATH" '%s' "$path"
 }
 MAIN="" SECOND="" MAIN_ID="" SECOND_ID=""
 if model_settings PROVIDER MAIN; then MAIN=yes; fi
@@ -155,21 +156,49 @@ put_key() {   # $1 Secret, $2 name of the setting. The answer of oc can hold the
     || die "could not write Secret $1 in $KEYNS (no right to, or something else changed it)"
   echo "Secret $1: written"
 }
-same_addresses() {   # for a run that writes only the keys: the gateway must already use these addresses
-  local there now="" n want="dust-main-$MAIN_ID ${SECOND_ID:+dust-second-$SECOND_ID}"
-  there="$(oc get crd externalmodels.inference.opendatahub.io --ignore-not-found -o name)" || die "cannot read the cluster"
-  [ -n "$there" ] || return 0
-  for n in main second; do
-    there="$(oc get externalmodels.inference.opendatahub.io dust-$n -n $KEYNS --ignore-not-found -o jsonpath='{.spec.externalProviderRefs[0].ref.name}')" || die "cannot read model dust-$n"
-    now="$now$there "
+own_addresses() {   # stops unless everything in the gateway that uses a Secret we write sends its key to the address it is for
+  # $1 keys: this run writes only the keys, so the gateway must also use these addresses already
+  local kind all="" out n id host port path provider secret found type name owner one two models="" want=""
+  local bad="does not fit the address in $SETTINGS, or was not made by this installer. No key is written. Look at it with"
+  local start='{range .items[*]}{.kind}|{.metadata.name}|{.metadata.labels.app\.kubernetes\.io/managed-by}|'
+  for kind in externalproviders externalmodels; do
+    out="$(oc get crd $kind.inference.opendatahub.io --ignore-not-found -o name)" || die "cannot read the cluster"
+    [ -n "$out" ] || continue
+    case $kind in
+      externalproviders) out='{.spec.endpoint}|{.spec.auth.secretRef.name}';;
+      *) out='{.metadata.annotations.maas\.opendatahub\.io/port}|{range .spec.externalProviderRefs[*]}{.ref.name}={.path},{end}';;
+    esac
+    out="$(oc get $kind.inference.opendatahub.io -n $KEYNS -o jsonpath="$start$out{\"\\n\"}{end}")" || die "cannot read the $kind in $KEYNS. No key is written"
+    all="$all$out"$'\n'
   done
-  [ -z "${now// }" ] || [ "${now% }" = "$want" ] \
+  for n in main second; do
+    id=MAIN; [ $n = main ] || id=SECOND
+    host="${id}_HOST" port="${id}_PORT" path="${id}_PATH" id="${id}_ID"
+    [ -n "${!id}" ] || continue
+    provider="dust-$n-${!id}" secret="maas-upstream-$n-${!id}" found=""
+    want="${want}dust-$n|$provider=${!path}, "
+    while IFS='|' read -r type name owner one two; do
+      if [ "$type" = ExternalProvider ] && { [ "$name" = "$provider" ] || [ "$two" = "$secret" ]; }; then
+        [ "$name|$owner|$one|$two" = "$provider|dust-install|${!host}|$secret" ] || die "$type $name $bad: oc get externalprovider.inference.opendatahub.io $name -n $KEYNS -o yaml"
+        found=yes
+      elif [ "$type" = ExternalModel ] && [[ ",$two" == *",$provider="* ]]; then
+        [ "$name|$owner|$one|$two" = "dust-$n|dust-install|${!port}|$provider=${!path}," ] || die "$type $name $bad: oc get externalmodel.inference.opendatahub.io $name -n $KEYNS -o yaml"
+      fi
+    done <<<"$all"
+    [ -n "$found" ] || want="${want}not there "
+  done
+  [ "${1:-}" = keys ] || return 0
+  while IFS='|' read -r type name owner one two; do   # in the order of their names, main first
+    case "$type|$name" in "ExternalModel|dust-main"|"ExternalModel|dust-second") models="$models$name|$two ";; esac
+  done <<<"$all"
+  [ -z "$models" ] || [ "$models" = "$want" ] \
     || die "the address of a model in $SETTINGS is not the one in the cluster. Nothing is changed. Run ./install.sh without --step"
 }
-write_keys() {
+write_keys() {   # $1 keys: see own_addresses
   if [ -z "$MAIN" ]; then
     echo "WARN: PROVIDER_* is not filled in. The install goes on; the assistant will say that it is not ready."; return
   fi
+  own_addresses "${1:-}"
   own_secret "maas-upstream-main-$MAIN_ID"
   [ -z "$SECOND" ] || own_secret "maas-upstream-second-$SECOND_ID"
   oc get ns "$KEYNS" >/dev/null 2>&1 || oc create ns "$KEYNS" >/dev/null
@@ -183,8 +212,7 @@ if [ "$MODE" = step ]; then
   lock
   if [ "$STEP" = model-key ]; then scripts/model-key.sh renew; exit; fi   # small Jobs of its own, without the admin right
   if [ "$STEP" = secrets ]; then
-    same_addresses
-    write_keys
+    write_keys keys
     there="$(oc get job install-secrets -n $NS --ignore-not-found -o name)" || die "cannot read the Jobs in $NS"
     [ -n "$there" ] || exit 0
   fi

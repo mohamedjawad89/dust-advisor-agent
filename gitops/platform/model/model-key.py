@@ -10,8 +10,10 @@ In namespace dust-model, as dust-model-client, which can create keys and write a
   list      prints the ids of all working keys of this account
 In namespace dust-app, as model-key, which can read and write the three Secrets of the key, and nothing else:
   check     prints "result: ok", "result: renew" or "result: refused" for the key in use
+  prove     calls a model with the key named in ID, from any of the three: "result: ok", "result: short" when it works but
+            has less than 7 days left, or "result: no"
   switch    advisor-model to advisor-model-previous, then advisor-model-next to advisor-model, marked as pending
-  restore   advisor-model-previous back to advisor-model, and the key that was there to advisor-model-next, untested
+  restore   advisor-model-previous back to advisor-model, and the key that was there to advisor-model-next
   clear     empties advisor-model-next
   settle    empties advisor-model-previous and takes the mark off advisor-model
 Every part can stop at any point: what the Secrets then hold is enough to go on.
@@ -237,6 +239,17 @@ def check():
         raise Stop("the gateway does not answer as expected (status %d), so nothing is known about the key" % status)
 
 
+def prove():
+    found = [s for s in map(read, (NEXT, NOW, PREVIOUS)) if s[0] and s[1] == asked()]
+    if not found:
+        raise Stop("no Secret holds key " + asked())
+    if not works(found[0][0], ENV.get("MODELS", "").split()):
+        print("result: no")
+        return
+    end = moment(found[0][2])
+    print("result: " + ("ok" if end and (end - now()).days >= DAYS_LEFT else "short"))
+
+
 def switch():
     new = read(NEXT)
     if not new[0] or not is_id(new[1]) or not moment(new[2]) or new[3] != "yes":
@@ -254,7 +267,7 @@ def restore():
     if not old[0] or not is_id(old[1]):
         raise Stop("there is no previous key")
     if bad[1] != old[1]:
-        must_write(NEXT, *bad[:3])   # untested, so the only thing that can happen to it is that it is revoked
+        must_write(NEXT, *bad[:4])   # the mark on advisor-model says that this is a way back, so it is to be revoked
         must_write(NOW, *old[:4], "yes")
     print("done")
 
@@ -273,7 +286,7 @@ def settle():
 
 
 def main():
-    modes = {f.__name__.split("_")[0]: f for f in (make, drop, state, list_keys, check, switch, restore, clear, settle)}
+    modes = {f.__name__.split("_")[0]: f for f in (make, drop, state, list_keys, check, prove, switch, restore, clear, settle)}
     try:
         modes[ENV["MODE"]]()
         return 0
