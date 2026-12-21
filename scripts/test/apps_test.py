@@ -194,9 +194,15 @@ class Session(unittest.TestCase):
 
     def test_two_viewers_while_the_presenter_moves_and_resets(self):
         """Each view is one moment and keeps the contract. A view that a reset overtakes is refused."""
-        done, problems, moments, stale = threading.Event(), [], set(), []
+        done, problems, moments, stale, views = threading.Event(), [], set(), [], [0, 0]
 
-        def viewer():
+        def viewer(n):
+            try:
+                watch(n)
+            except Exception as e:                                       # else a thread ends quietly and the other one hides it
+                problems.append("viewer %d stopped: %r" % (n, e))
+
+        def watch(n):
             while not done.is_set():
                 status, v = http("advisor", "/api/view")
                 if status == 409 and v["error"] == "stale_session":
@@ -206,10 +212,11 @@ class Session(unittest.TestCase):
                 else:
                     problems.extend(check.check_calls(v["calls"], day))
                     problems.extend("two snapshots" for c in v["calls"] if c["request"]["snapshot"] != v["snapshot"])
+                    views[n] += 1
                     moments.add((v["snapshot"]["session_epoch"], v["snapshot"]["replay_time"]))
 
         day = check.sample_day()
-        threads = [threading.Thread(target=viewer) for _ in range(2)]
+        threads = [threading.Thread(target=viewer, args=(n,)) for n in range(2)]
         for t in threads:
             t.start()
         end, epoch, rounds = time.time() + 40, self.epoch, 0
@@ -222,6 +229,7 @@ class Session(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual([], problems)
+        self.assertGreaterEqual(min(views), 10, "each viewer got views")
         self.assertGreaterEqual(len(stale), 3, "a reset overtook a view")
         self.assertGreaterEqual(len(moments), 20, "the viewers saw the clock move")
 

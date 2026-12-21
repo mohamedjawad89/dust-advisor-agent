@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /** The tools against the examples and the separately calculated scores in contracts/fixtures. */
@@ -105,6 +106,39 @@ class ToolsTest {
     }
 
     @Test
+    void aGapInTheForecastIsNeverAnAssurance() {
+        String at = "2026-04-15T11:30:00+03:00";
+        List<Consumer<ObjectNode>> gaps = List.of(
+                d -> row(d, at).putNull("visibility").putNull("dust_index"),
+                d -> row(d, at).remove(List.of("visibility", "dust_index")),
+                d -> remove(d, at),
+                d -> ((ArrayNode) forecast(d).at("/airports/RUH")).removeAll(),
+                d -> ((ObjectNode) forecast(d).get("airports")).remove("RUH"));
+        for (int i = 0; i < gaps.size(); i++) {
+            ObjectNode day = day();
+            arrival(day, 10, "5");
+            assertFalse(value(with(day).call(airports("visibility_forecast", "RUH")), "goes_below_sample_minimum").booleanValue(), "without a gap");
+            gaps.get(i).accept(day);
+            JsonNode r = with(day).call(airports("visibility_forecast", "RUH"));
+            for (String field : List.of("lowest_visibility", "goes_below_sample_minimum", "first_below_sample_minimum", "last_below_sample_minimum")) {
+                assertEquals("missing_input", item(r, field).path("missing_reason").textValue(), field + " " + i);
+            }
+            ObjectNode dust = airports("dust_forecast", "RUH");
+            ((ObjectNode) dust.get("arguments")).put("time", "12:00");
+            assertEquals("missing_input", item(with(day).call(dust), "highest_dust_index").path("missing_reason").textValue(), "" + i);
+        }
+    }
+
+    @Test
+    void aGapHidesOnlyTheTimeItCouldMove() {
+        // below the minimum at 12:00 and 13:00
+        below("11:30", null, "2026-04-15T13:00:00+03:00");
+        below("12:30", "2026-04-15T12:00:00+03:00", "2026-04-15T13:00:00+03:00");
+        below("15:00", "2026-04-15T12:00:00+03:00", null);
+        below("10:45", "2026-04-15T12:00:00+03:00", "2026-04-15T13:00:00+03:00");              // already past
+    }
+
+    @Test
     void worseWeatherNeverLowersAScore() {
         BigDecimal before = null;
         for (int i = 0; i <= 40; i++) {
@@ -187,6 +221,38 @@ class ToolsTest {
 
     private JsonNode risk(String flight, String rule) {
         return tools.call(request("flight_risk_score", NOW, ISSUE, rule, "flight", flight));
+    }
+
+    private static void below(String gap, String first, String last) {
+        ObjectNode day = day();
+        arrival(day, 10, "5");
+        row(day, "2026-04-15T12:00:00+03:00").put("visibility", new BigDecimal("0.5"));
+        row(day, "2026-04-15T13:00:00+03:00").put("visibility", new BigDecimal("0.5"));
+        remove(day, "2026-04-15T" + gap + ":00+03:00");
+        JsonNode r = with(day).call(airports("visibility_forecast", "RUH"));
+        assertTrue(value(r, "goes_below_sample_minimum").booleanValue(), gap);
+        assertEquals(first, value(r, "first_below_sample_minimum").textValue(), gap);
+        assertEquals(last, value(r, "last_below_sample_minimum").textValue(), gap);
+    }
+
+    private static ObjectNode row(ObjectNode day, String time) {
+        for (JsonNode row : forecast(day).at("/airports/RUH")) {
+            if (row.get("valid_time").textValue().equals(time)) {
+                return (ObjectNode) row;
+            }
+        }
+        throw new AssertionError("no row at " + time);
+    }
+
+    private static void remove(ObjectNode day, String time) {
+        ArrayNode rows = (ArrayNode) forecast(day).at("/airports/RUH");
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).get("valid_time").textValue().equals(time)) {
+                rows.remove(i);
+                return;
+            }
+        }
+        throw new AssertionError("no row at " + time);
     }
 
     private void refused(Consumer<ObjectNode> change) {

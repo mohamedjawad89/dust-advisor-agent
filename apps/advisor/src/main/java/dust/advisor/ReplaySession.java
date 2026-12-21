@@ -18,7 +18,8 @@ final class ReplaySession {
     private final String activeRule;
     private volatile State state;
 
-    /** The first epoch must be higher than any before a restart, so the caller takes it from the wall clock. */
+    /** The first epoch must differ from every one before a restart, or an old click would still count. The caller takes it from
+     * the wall clock in milliseconds. That holds as long as the clock of the machine is not set back; nothing is stored. */
     ReplaySession(Scenario scenario, String activeRule, long firstEpoch) {
         this.scenario = scenario;
         this.activeRule = activeRule;

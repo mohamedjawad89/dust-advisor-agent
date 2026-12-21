@@ -18,7 +18,7 @@ Both listen on this machine only. The advisor has no sign-in yet, so do not open
 - `POST /call` takes a `toolRequest` and returns a `toolResult`, both of `contracts/advisor.schema.json`. A body that is not a tool request gets HTTP 400. A wrong flight, airport, argument or snapshot gets a result with status `error` and no values.
 - `GET /scenario` gives the schedule, airports, forecast issues and rule versions, without any forecast.
 - The snapshot in the request decides everything, so two callers cannot get each other's moment. A snapshot must name the newest forecast at its replay time.
-- The rule is calculated with exact fractions. A missing value or a wrong unit gives "not scored", never a zero.
+- The rule is calculated with exact fractions. A missing value or a wrong unit gives "not scored", never a zero. A quarter hour without a forecast row counts as missing too: then there is no lowest or highest value, and no statement that visibility never goes below the sample minimum.
 - The data comes from `rules/`, `scenario/`, `contracts/tools.json` and `contracts/fixtures/sample-day.json`. The build packs them; there is no second copy.
 
 ## Advisor
@@ -32,5 +32,5 @@ Both listen on this machine only. The advisor has no sign-in yet, so do not open
 
 - An answer takes its snapshot once and sends it with every tool call. A move of the clock does not change it.
 - A reset raises the epoch. An answer that was running is refused with HTTP 409 `stale_session`. So is a click made before the reset.
-- The clock is in memory: run one copy. A restart starts at 06:00 with a higher epoch.
+- The clock is in memory: run one copy. A restart starts at 06:00 with a new epoch, taken from the machine's clock in milliseconds. It is higher than the old one unless that clock was set back in between.
 - The active rule version is the setting `dust.rule-version` (`DUST_RULE_VERSION`).

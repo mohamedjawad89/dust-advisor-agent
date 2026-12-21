@@ -51,10 +51,12 @@ final class SampleDay {
             return row == null ? Reading.none("not_in_window") : reading(time, row, field);
         }
 
-        /** Every value from a time on. A missing one keeps its reason. */
-        List<Reading> from(String place, OffsetDateTime time, String field) {
+        /** One reading for every quarter hour from a time up to and including another. A row that is not there is a missing input too. */
+        List<Reading> between(String place, OffsetDateTime from, OffsetDateTime to, String field) {
             List<Reading> out = new ArrayList<>();
-            rows(place).tailMap(time, true).forEach((t, row) -> out.add(reading(t, row, field)));
+            for (OffsetDateTime t = nextStep(from); !t.isAfter(to); t = t.plusMinutes(STEP_MINUTES)) {
+                out.add(reading(t, rows(place).getOrDefault(t, Map.of()), field));
+            }
             return out;
         }
 

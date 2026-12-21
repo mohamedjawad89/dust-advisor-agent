@@ -227,6 +227,11 @@ final class Tools {
             return forecast.airports().at(airport, SampleDay.nextStep(time), field);
         }
 
+        /** The forecast from now to its end. */
+        private List<Reading> ahead(String airport, String field) {
+            return forecast.airports().between(airport, now, forecast.validTo(), field);
+        }
+
         private OffsetDateTime asked() {
             return now.with(LocalTime.parse(args.get("time").textValue()));
         }
@@ -240,7 +245,7 @@ final class Tools {
 
         private void dust(String airport) {
             out.reading(airport, null, "dust_index", forecastAt(airport, asked(), "dust_index"));
-            out.reading(airport, null, "highest_dust_index", extreme(forecast.airports().from(airport, now, "dust_index"), 1));
+            out.reading(airport, null, "highest_dust_index", extreme(ahead(airport, "dust_index"), 1));
         }
 
         private void visibility(String airport) {
@@ -249,36 +254,53 @@ final class Tools {
                 out.reading(airport, null, "visibility", r);
                 out.below(airport, null, "below_sample_minimum", r, rule.sampleMinimum);
             }
-            List<Reading> ahead = forecast.airports().from(airport, now, "visibility");
+            List<Reading> ahead = ahead(airport, "visibility");
             Reading lowest = extreme(ahead, -1);
             out.reading(airport, null, "lowest_visibility", lowest);
-            List<OffsetDateTime> below = ahead.stream().filter(r -> r.value() != null && r.value().compareTo(rule.sampleMinimum) < 0).map(Reading::time).toList();
-            if (below.isEmpty() && ahead.stream().anyMatch(r -> r.value() == null)) {      // a gap: "never below" is not known
-                String reason = ahead.stream().filter(r -> r.value() == null).findFirst().orElseThrow().missing();
-                for (String field : List.of("goes_below_sample_minimum", "first_below_sample_minimum", "last_below_sample_minimum")) {
-                    out.missing(airport, null, field, reason);
+            int first = -1, last = -1, firstGap = -1, lastGap = -1;
+            for (int i = 0; i < ahead.size(); i++) {
+                BigDecimal v = ahead.get(i).value();
+                if (v == null) {
+                    firstGap = firstGap < 0 ? i : firstGap;
+                    lastGap = i;
+                } else if (v.compareTo(rule.sampleMinimum) < 0) {
+                    first = first < 0 ? i : first;
+                    last = i;
                 }
-                return;
             }
-            out.add(airport, "goes_below_sample_minimum", !below.isEmpty(), forecast.validTo());
-            if (below.isEmpty()) {
-                out.missing(airport, null, "first_below_sample_minimum", "not_in_window");
-                out.missing(airport, null, "last_below_sample_minimum", "not_in_window");
+            // one value below is proof; "never below" needs every value
+            if (first >= 0 || firstGap < 0) {
+                out.add(airport, "goes_below_sample_minimum", first >= 0, forecast.validTo());
             } else {
-                out.add(airport, "first_below_sample_minimum", below.getFirst(), below.getFirst());
-                out.add(airport, "last_below_sample_minimum", below.getLast(), below.getLast());
+                out.missing(airport, null, "goes_below_sample_minimum", ahead.get(firstGap).missing());
+            }
+            // a gap before the first time, or after the last one, could move it
+            boundary(airport, "first_below_sample_minimum", ahead, first, firstGap >= 0 && (first < 0 || firstGap < first) ? firstGap : -1);
+            boundary(airport, "last_below_sample_minimum", ahead, last, lastGap > last ? lastGap : -1);
+        }
+
+        private void boundary(String airport, String field, List<Reading> ahead, int at, int gap) {
+            if (gap >= 0) {
+                out.missing(airport, null, field, ahead.get(gap).missing());
+            } else if (at < 0) {
+                out.missing(airport, null, field, "not_in_window");
+            } else {
+                out.add(airport, field, ahead.get(at).time(), ahead.get(at).time());
             }
         }
 
-        /** The highest (sign 1) or lowest (sign -1) value; the earliest one when several are equal. */
+        /** The highest (sign 1) or lowest (sign -1) value; the earliest one when several are equal. With a gap it is not known. */
         private Reading extreme(List<Reading> readings, int sign) {
             Reading best = null;
             for (Reading r : readings) {
-                if (r.value() != null && (best == null || r.value().compareTo(best.value()) * sign > 0)) {
+                if (r.value() == null) {
+                    return r;
+                }
+                if (best == null || r.value().compareTo(best.value()) * sign > 0) {
                     best = r;
                 }
             }
-            return best != null ? best : readings.isEmpty() ? Reading.none("not_in_window") : readings.getFirst();
+            return best != null ? best : Reading.none("not_in_window");
         }
 
         private void risk(Flight f) {
