@@ -8,15 +8,18 @@ other_policies() {   # prints the network policies in dust-app that are not ours
   for n in $all; do case " $OUR_POLICIES " in *" $n "*) ;; *) printf '%s ' "$n";; esac; done
 }
 THERE="pods,deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,replicationcontrollers,jobs.batch,cronjobs.batch,services,endpoints,endpointslices.discovery.k8s.io,routes.route.openshift.io,networkpolicies.networking.k8s.io,configmaps,secrets,serviceaccounts,roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io"
-who_can() {   # stdin: what this step makes, as from objects_of. Prints who else could get around the policies, one line for each.
+MAYBE="deploymentconfigs.apps.openshift.io buildconfigs.build.openshift.io builds.build.openshift.io"   # only where the cluster has them
+who_can() {   # stdin: the objects this step makes (YAML). Prints who else could get around the policies, one line for each.
   # The cluster lists everybody who holds each right, however it was given; scripts/rights.py says who of them is trusted.
   # The cluster keeps nothing of the questions. 1: no clear answer
-  local made there admins me questions said
-  made="$(cat)"
-  there="$(oc get "$THERE" -n dust-app -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}{"\n"}{end}')" || return 1
+  local kinds known k there admins me questions said
+  known="$(oc api-resources -o name)" && [ -n "$known" ] || return 1
+  kinds="$THERE"
+  for k in $MAYBE; do ! grep -qxF "$k" <<<"$known" || kinds="$kinds,$k"; done
+  there="$(oc get "$kinds" -n dust-app -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}{"\n"}{end}')" || return 1
   admins="$(oc get clusterrolebindings.rbac.authorization.k8s.io -o jsonpath='{range .items[?(@.roleRef.name=="cluster-admin")]}{range .subjects[*]}{.kind}/{.namespace}/{.name}{"\n"}{end}{end}')" || return 1
   me="$(oc whoami)" && [ -n "$me" ] || return 1
-  questions="$(python3 scripts/rights.py questions "$made"$'\n'"$there")" || return 1
-  said="$(oc create -n dust-app -f - -o jsonpath='{.evalutionError}|{range .users[*]}{@},{end}|{range .groups[*]}{@},{end}{"\n"}' <<<"$questions" 2>/dev/null)" || return 1
-  python3 scripts/rights.py judge "$made"$'\n'"$there" "$admins" "$me" <<<"$said"
+  questions="$(python3 scripts/rights.py questions "$there" "$admins" "$me")" || return 1
+  said="$(oc create -n dust-app -f - -o json <<<"$questions" 2>/dev/null)" || return 1
+  python3 scripts/rights.py judge "$admins" "$me" 3<<<"$questions" <<<"$said"
 }

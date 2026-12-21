@@ -16,7 +16,7 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 FAKE = r'''#!%s -SE
 import json, os, re, sys
 PLATFORM_USERS = ["system:admin", "system:kube-controller-manager", "system:serviceaccount:openshift-controller-manager:x", "system:serviceaccount:kube-system:y",
-                  "system:serviceaccount:dust-app:deployer", "system:serviceaccount:openshift:z", "admin-person", "installer-person", "system:serviceaccount:elsewhere:bound-admin"]
+                  "system:serviceaccount:openshift:z", "system:node:worker-1", "admin-person", "installer-person", "system:serviceaccount:elsewhere:bound-admin"]
 PLATFORM_GROUPS = ["system:masters", "system:cluster-admins", "platform-admins", "system:serviceaccounts:openshift-infra", "system:nodes"]
 here = os.path.dirname(os.path.abspath(__file__))
 name, args = os.path.basename(__file__), " ".join(sys.argv[1:])
@@ -32,10 +32,10 @@ for pattern, code, out in json.load(open(here + "/state.json")):
                 what = " ".join(w for w in (q["verb"], q["resource"], q["resourceName"]) if w)
                 users = PLATFORM_USERS + [u for p, us, gs in rules if re.search(p, what) for u in us]
                 groups = PLATFORM_GROUPS + [g for p, us, gs in rules if re.search(p, what) for g in gs]
-                lines.append("|%%s,|%%s,\n" %% (",".join(users), ",".join(groups)))
+                lines.append(json.dumps({"apiVersion": "authorization.openshift.io/v1", "kind": "ResourceAccessReviewResponse", "namespace": "dust-app", "users": users, "groups": groups, "evalutionError": ""}, indent=1) + "\n")
             out = "".join(lines)
         if out == "@unsure":
-            out = "a rule cannot be read||\n" * len(json.loads(stdin)["items"])
+            out = json.dumps({"kind": "ResourceAccessReviewResponse", "users": None, "evalutionError": "a rule cannot be read"}) * len(json.loads(stdin)["items"])
         if "@run" in out or "@commit" in out:   # the run and the commit that the last sync was started with
             with open(here + "/calls") as f:
                 sync = [json.loads(a[a.index("{"):])["operation"] for a in (json.loads(l)["args"] for l in f) if a.startswith("patch application")]
@@ -834,14 +834,14 @@ class Demo(unittest.TestCase):
                 f.write(text)
             os.chmod(d + "/" + name, 0o755)
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"], ["get route advisor -n dust-app -o jsonpath", 0, "advisor.example.test"], SERVERS, ["create -n dust-app -f - -o jsonpath", 0, "@who"], ADMINS, ["^oc whoami$", 0, "installer-person\n"]], f)
+            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"], ["get route advisor -n dust-app -o jsonpath", 0, "advisor.example.test"], SERVERS, ["create -n dust-app -f - -o json", 0, "@who"], ["api-resources -o name", 0, "pods\nbuilds.build.openshift.io\n"], ADMINS, ["^oc whoami$", 0, "installer-person\n"]], f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "REPO_URL": Images.URL, "REPO_COMMIT": COMMIT, **env},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         self.calls = []
         if os.path.exists(d + "/calls"):
             with open(d + "/calls") as f:
                 self.calls = [json.loads(line) for line in f]
-        self.writes = [c for c in self.calls if c["args"].startswith(Images.WRITES) and not c["args"].startswith("create -n dust-app -f - -o jsonpath")]   # that one only asks
+        self.writes = [c for c in self.calls if c["args"].startswith(Images.WRITES) and not c["args"].startswith("create -n dust-app -f - -o json")]   # that one only asks
         self.made = {(o["kind"], o["metadata"]["name"]): o for c in self.writes for o in yaml.safe_load_all(c["stdin"])}
         self.assertEqual(code, r.returncode, r.stdout)
         return r.stdout
@@ -963,8 +963,7 @@ class Demo(unittest.TestCase):
         """A policy of somebody else, or anybody but the cluster and its admins who holds a right that gets around the sign-in,
         however it was given: to a person, a group, an account, for all objects or for one by its name. A label proves nothing."""
         ours = ["get networkpolicies", 0, "advisor\ndeny-all\nmodel-key\nsign-in\ntools\n"]
-        there = ["get pods,deployments.apps,", 0, "Pod/sign-in-7c9\nSecret/old-key\nServiceAccount/pipeline\nRoute/advisor\n"]
-        self.run_it(ours, there)
+        self.run_it(ours, self.THERE)
         asked, = [json.loads(c["stdin"])["items"] for c in self.calls if c["args"].startswith("create -n dust-app -f - -o")]
         with open(os.path.join(ROOT, "gitops/platform/model/accounts.yaml")) as f:
             docs = list(yaml.safe_load_all(f)) + list(self.made.values())
@@ -979,42 +978,71 @@ class Demo(unittest.TestCase):
             self.assertIn(each, said)
         made = {(d["kind"], d["metadata"]["name"]) for d in docs if d["metadata"].get("namespace") == "dust-app" and d["kind"] not in ("Namespace",)}
         self.assertEqual(set(), {(k, n) for k, n in made if "patch %ss %s" % (k.lower().replace("policy", "policie"), n) not in said and k != "CronJob"}, "every object of ours is asked about by its name")
-        deployed = {d["spec"]["template"]["spec"].get("serviceAccountName", "default") for d in docs if d["kind"] == "Deployment"} | {"model-key"}
-        rights = importlib.util.spec_from_file_location("rights", os.path.join(ROOT, "scripts/rights.py"))
-        module = importlib.util.module_from_spec(rights)
-        rights.loader.exec_module(module)
-        self.assertEqual(deployed | {"default"}, module.OURS, "the accounts our pods run as are never trusted")
+        for each in ("get secrets advisor-tls", "watch secrets sign-in-tls", "list secrets advisor-model", "patch configmaps advisor-models", "update configmaps openshift-service-ca.crt",
+                     "impersonate users admin-person", "impersonate users installer-person", "impersonate users system:admin", "impersonate users system:serviceaccount:elsewhere:bound-admin",
+                     "impersonate groups platform-admins", "impersonate groups system:masters", "patch builds b1", "create builds"):
+            self.assertIn(each, said, "named by our objects, made by the cluster, or trusted")
+        kinds, = [c["args"].split()[1].split(",") for c in self.calls if c["args"].startswith("get pods,")]
+        self.assertEqual((True, False), ("builds.build.openshift.io" in kinds, "deploymentconfigs.apps.openshift.io" in kinds), "only kinds the cluster has")
 
         def who(*rules):
             return ["create -n dust-app -f - -o", 0, "@who" + json.dumps(rules)]
         default, ours_too = "system:serviceaccount:dust-app:default", "system:serviceaccount:dust-app:advisor"
         for state, message in ((["get networkpolicies", 0, ours[2] + "allow-all\n"], "could let somebody in: allow-all. Nothing"), (["get networkpolicies", 1, "forbidden"], "cannot read the network policies"),
-                               (who(["^patch deployments sign-in$", [default], []]), "  user %s may patch deployments sign-in\n" % default),   # granted by name only
-                               (who(["^patch deployments$", ["somebody"], []]), "  user somebody may patch deployments\n"),   # a person
-                               (who(["^list secrets$", [default], []]), "  user %s may list secrets\n" % default),
-                               (who(["^watch secrets$", ["somebody"], []]), "  user somebody may watch secrets\n"),
-                               (who(["^create pods/exec sign-in-7c9$", [], ["dust-presenters"]]), "  group dust-presenters may create pods/exec sign-in-7c9\n"),
-                               (who(["^create pods$", [ours_too], []]), "  user %s may create pods\n" % ours_too),
+                               (who(["^patch deployments sign-in$", [default], []]), "  user \"%s\" may patch deployments sign-in\n" % default),   # granted by name only
+                               (who(["^patch deployments$", ["somebody"], []]), "  user \"somebody\" may patch deployments\n"),   # a person
+                               (who(["^list secrets$", [default], []]), "  user \"%s\" may list secrets\n" % default),
+                               (who(["^watch secrets$", ["somebody"], []]), "  user \"somebody\" may watch secrets\n"),
+                               (who(["^create pods/exec sign-in-7c9$", [], ["dust-presenters"]]), "  group \"dust-presenters\" may create pods/exec sign-in-7c9\n"),
+                               (who(["^create pods$", [ours_too], []]), "  user \"%s\" may create pods\n" % ours_too),
                                (who(["^update routes$", ["system:serviceaccount:dust-model:dust-model-client"], []]), "may update routes\n"),
-                               (who(["^create endpointslices$", [], ["system:authenticated"]]), "  group system:authenticated may create endpointslices\n"),
-                               (who(["^patch configmaps$", ["system:anonymous"], []]), "  user system:anonymous may patch configmaps\n"),
-                               (who(["^create rolebindings$", [], ["system:serviceaccounts:dust-app"]]), "  group system:serviceaccounts:dust-app may create rolebindings\n"),
-                               (who(["^impersonate serviceaccounts sign-in$", ["somebody"], []]), "  user somebody may impersonate serviceaccounts sign-in\n"),
-                               (who(["^get secrets old-key$", ["somebody"], []]), "  user somebody may get secrets old-key\n"),   # an object that is there already
+                               (who(["^create endpointslices$", [], ["system:authenticated"]]), "  group \"system:authenticated\" may create endpointslices\n"),
+                               (who(["^patch configmaps$", ["system:anonymous"], []]), "  user \"system:anonymous\" may patch configmaps\n"),
+                               (who(["^create rolebindings$", [], ["system:serviceaccounts:dust-app"]]), "  group \"system:serviceaccounts:dust-app\" may create rolebindings\n"),
+                               (who(["^impersonate serviceaccounts sign-in$", ["somebody"], []]), "  user \"somebody\" may impersonate serviceaccounts sign-in\n"),
+                               (who(["^get secrets old-key$", ["somebody"], []]), "  user \"somebody\" may get secrets old-key\n"),   # an object that is there already
                                (who(["^create serviceaccounts/token pipeline$", ["somebody"], []]), "may create serviceaccounts/token pipeline\n"),
-                               (who(["^create buildconfigs$", ["somebody,else"], []]), "  user else may create buildconfigs\n"),
-                               (["get clusterrolebindings", 0, "Group//platform-admins\n"], "  user admin-person may "),   # no longer an admin
-                               (["get clusterrolebindings", 0, "User//admin-person\nServiceAccount/elsewhere/bound-admin\n"], "  group platform-admins may "),
-                               (["^oc whoami$", 0, "somebody\n"], "  user installer-person may ")):
-            with self.subTest(state=state):
-                out = self.run_it(state, there, code=1)
-                self.assertIn(message, out)
-                self.assertIn("Nothing is changed", out)
-                self.assertEqual([], self.writes)
+                               ):
+            self.stops(state, message)
+
+    THERE = ["get pods,deployments.apps,", 0, "Pod/sign-in-7c9\nSecret/old-key\nServiceAccount/pipeline\nRoute/advisor\nBuild/b1\n"]
+
+    def stops(self, state, message):
+        with self.subTest(state=state):
+            out = self.run_it(state, self.THERE, code=1)
+            self.assertIn(message, out)
+            self.assertIn("Nothing is changed", out)
+            self.assertEqual([], self.writes)
+
+    def test_trust_needs_the_whole_name(self):
+        """A name with a comma is one name. Objects that the cluster makes later, and trusted names, are asked about by name.
+        No account of dust-app is trusted, also not those that OpenShift makes in every namespace."""
+        spec = importlib.util.spec_from_file_location("rights", os.path.join(ROOT, "scripts/rights.py"))
+        rights = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rights)
+        note = {"service.beta.openshift.io/serving-cert-secret-name": "only-named-here"}
+        self.assertEqual({"service": ["x"], "secret": ["only-named-here"]}, rights.names([{"kind": "Service", "metadata": {"name": "x", "namespace": "dust-app", "annotations": note}}, None], ""))
+        self.assertEqual({}, rights.names([{"kind": "Service", "metadata": {"name": "x", "namespace": "elsewhere", "annotations": note}}], ""))
+        def who(*rules):
+            return ["create -n dust-app -f - -o", 0, "@who" + json.dumps(rules)]
+        for state, message in (
+                               (who(["^patch deployments sign-in$", ["installer-person,admin-person"], []]), "  user \"installer-person,admin-person\" may patch deployments sign-in\n"),   # one name, not two
+                               (who(["^create pods$", [], ["platform-admins,system:masters"]]), "  group \"platform-admins,system:masters\" may create pods\n"),
+                               (who(["^get secrets sign-in-tls$", ["somebody"], []]), "  user \"somebody\" may get secrets sign-in-tls\n"),   # made by the cluster later
+                               (who(["^impersonate users admin-person$", ["somebody"], []]), "  user \"somebody\" may impersonate users admin-person\n"),
+                               (who(["^impersonate groups system:masters$", ["somebody"], []]), "  user \"somebody\" may impersonate groups system:masters\n"),
+                               (who(["^update replicationcontrollers$", ["system:serviceaccount:dust-app:deployer"], []]), "  user \"system:serviceaccount:dust-app:deployer\" may update replicationcontrollers\n"),
+                               (who(["^patch deployments sign-in$", ["system:serviceaccount:dust-app:custom-runner"], []]), "  user \"system:serviceaccount:dust-app:custom-runner\" may patch deployments sign-in\n"),
+                               (who(["^patch builds b1$", ["somebody"], []]), "  user \"somebody\" may patch builds b1\n"),
+                               (["get clusterrolebindings", 0, "Group//platform-admins\n"], "  user \"admin-person\" may "),   # no longer an admin
+                               (["get clusterrolebindings", 0, "User//admin-person\nServiceAccount/elsewhere/bound-admin\n"], "  group \"platform-admins\" may "),
+                               (["^oc whoami$", 0, "somebody\n"], "  user \"installer-person\" may ")):
+            self.stops(state, message)
 
     def test_no_clear_answer_about_the_rights_stops_it(self):
-        for state in (["get pods,deployments.apps,", 1, "forbidden"], ["get clusterrolebindings", 1, "forbidden"], ["^oc whoami$", 0, ""], ["create -n dust-app -f - -o", 1, "forbidden"],
-                      ["create -n dust-app -f - -o", 0, "|a,|\n"], ["create -n dust-app -f - -o", 0, ""], ["create -n dust-app -f - -o", 0, "@unsure"]):
+        for state in (["api-resources", 1, "forbidden"], ["api-resources", 0, ""], ["get pods,deployments.apps,", 1, "forbidden"], ["get clusterrolebindings", 1, "forbidden"], ["^oc whoami$", 0, ""], ["create -n dust-app -f - -o", 1, "forbidden"],
+                      ["create -n dust-app -f - -o", 0, "|a,|\n"], ["create -n dust-app -f - -o", 0, '{"kind": "ResourceAccessReviewResponse", "users": []}'],
+                      ["create -n dust-app -f - -o", 0, '{"kind": "List", "items": []}'], ["create -n dust-app -f - -o", 0, ""], ["create -n dust-app -f - -o", 0, "@unsure"]):
             with self.subTest(state=state):
                 out = self.run_it(state, code=1)
                 self.assertIn("cannot ask who has rights", out)
@@ -1022,16 +1050,24 @@ class Demo(unittest.TestCase):
                 self.assertEqual([], self.writes)
 
     def test_what_oc_makes_of_the_rights(self):
-        """The real oc on local objects of the kind the cluster answers with: a line for each of them."""
+        """The real oc on local objects of the kind the cluster answers with, and the judge on what it prints: whole names."""
         self.run_it()
         asked = next(c for c in self.calls if c["args"].startswith("create -n dust-app -f - -o"))
-        items = [{"apiVersion": "authorization.openshift.io/v1", "kind": "ResourceAccessReviewResponse", "metadata": {"name": "x0"}, "namespace": "dust-app", "users": ["a", "b"], "groups": ["g"], "evalutionError": ""},
-                 {"apiVersion": "authorization.openshift.io/v1", "kind": "ResourceAccessReviewResponse", "metadata": {"name": "x1"}, "users": None, "evalutionError": "x"}]
+        self.assertTrue(asked["args"].endswith(" -o json"))
+        questions = json.loads(asked["stdin"])
+        answer = lambda i, users, groups, error="": {"apiVersion": "authorization.openshift.io/v1", "kind": "ResourceAccessReviewResponse", "metadata": {"name": "x%d" % i}, "users": users, "groups": groups, "evalutionError": error}
+        items = [answer(i, ["installer-person,admin-person"] if i == 1 else ["admin-person"], ["system:masters"] if i else None) for i in range(len(questions["items"]))]
+        spec = importlib.util.spec_from_file_location("rights", os.path.join(ROOT, "scripts/rights.py"))
+        rights = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rights)
         with tempfile.TemporaryDirectory() as d:
-            with open(d + "/x.json", "w") as f:
-                json.dump({"apiVersion": "v1", "kind": "List", "items": items}, f)
-            r = subprocess.run([shutil.which("oc"), "label", "--local", "-f", d + "/x.json", "x=y", "-o", asked["args"].split(" -o ")[1]], env={"PATH": "/usr/bin:/bin", "HOME": d, "KUBECONFIG": d + "/nowhere"}, stdout=subprocess.PIPE, universal_newlines=True)
-        self.assertEqual("|a,b,|g,\nx||\n", r.stdout)
+            for many, want in ((items, ['user "installer-person,admin-person" may ' + " ".join(w for w in (questions["items"][1]["verb"], questions["items"][1]["resource"], questions["items"][1]["resourceName"]) if w)]),
+                               (items[:-1], None), (items[:-1] + [answer(0, None, None, "x")], None)):
+                with open(d + "/x.json", "w") as f:
+                    json.dump({"apiVersion": "v1", "kind": "List", "items": many}, f)
+                r = subprocess.run([shutil.which("oc"), "label", "--local", "-f", d + "/x.json", "x=y", "-o", "json"], env={"PATH": "/usr/bin:/bin", "HOME": d, "KUBECONFIG": d + "/nowhere"}, stdout=subprocess.PIPE, universal_newlines=True, check=True)
+                self.assertEqual(len(many), len(rights.answers(r.stdout)))
+                self.assertEqual(want, rights.judge(questions, "User//admin-person\n", "installer-person", r.stdout))
 
     def test_the_servers_of_the_api(self):
         def slices(*addresses, port=6443):
