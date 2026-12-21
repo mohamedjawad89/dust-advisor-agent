@@ -111,8 +111,8 @@ spec:
                     age=$((now - $(date -d "$born" +%s)))
                     [ "$age" -ge 300 ] || continue   # just given: the work is about to start
                     case $b in
-                      base) busy=$(oc get application dust -n openshift-gitops -o jsonpath='{.operation.initiatedBy.username}/{.status.operationState.phase}');;
-                      gateway) busy=$(oc get application dust-gateway -n openshift-gitops -o jsonpath='{.operation.initiatedBy.username}/{.status.operationState.phase}');;
+                      base) busy=$(oc get application dust -n openshift-gitops -o jsonpath='{.operation}/{.status.operationState.phase}');;
+                      gateway) busy=$(oc get application dust-gateway -n openshift-gitops -o jsonpath='{.operation}/{.status.operationState.phase}');;
                       again) busy=$(oc get jobs -n dust-install -l dust-install/again -o jsonpath='{.items[*].status.active}');;
                     esac || busy=unknown
                     case "$busy" in ""|/|/Succeeded|/Failed|/Error) over=yes;; *) over="";; esac

@@ -34,15 +34,15 @@ READY = [
     ["ingresses.config.openshift.io", 0, "apps.example.test"],
     ["get argocd openshift-gitops", 0, "4Gi"],
     ["get application dust-gateway", 0, ""],
-    ["get application", 0, "seen||Succeeded|@run|@commit|@run|@commit|"],
+    ["get application", 0, "seen|Succeeded|@run|@commit|@run|@commit\noperation:\nmessage:"],
     ["get crd applications", 0, "crd/applications"],
     ["get route", 0, "gitops.example.test"],
     ["get job install-.*succeeded", 0, "@run/1//"],
 ]
 
 
-def app(phase="Succeeded", op="", run="@run", commit="@commit", message=""):
-    return ["get application dust ", 0, "|".join(("seen", op, phase, run, commit, run, commit, message))]
+def app(phase="Succeeded", op="", run="@run", commit="@commit", message="", settings=None):
+    return ["get application dust ", 0, "|".join(("seen", phase, run, commit) + (settings or (run, commit))) + "\noperation:%s\nmessage:%s" % (op, message)]
 
 
 class Installer(unittest.TestCase):
@@ -197,7 +197,10 @@ class Installer(unittest.TestCase):
                 (["get application dust .*operationState", 1, "forbidden"], "cannot read application dust"),
                 (app(run="earlier"), "belongs to another run"),
                 (app("Failed", run="earlier"), "belongs to another run"),
-                (app(commit="f" * 40), "installed from commit " + "f" * 40)):
+                (app(commit="f" * 40), "installed from commit " + "f" * 40),
+                (app(settings=("later", "@commit")), "settings of dust were changed"),
+                (app(settings=("@run", "f" * 40)), "settings of dust were changed"),
+                (["get application dust ", 0, "seen|Succeeded|@run|@commit|@run|@commit"], "cannot read application dust")):
             r = self.run_it(state=[state])
             self.assertEqual(1, r.returncode, message)
             self.assertIn(message, r.stdout)
@@ -207,15 +210,16 @@ class Installer(unittest.TestCase):
         # readable before the start, then not: the fake answers by what has been called
         script = self.write("oc", FAKE.replace("for pattern, code", 'if name == "oc" and re.search("get application dust ", args) and "patch application" in open(here + "/calls").read():\n    print(os.environ["AFTER"] or "", end=""); sys.exit(0 if os.environ["AFTER"] else 1)\nfor pattern, code'), 0o755)
         self.assertTrue(os.path.exists(script))
-        for after, limit, message in (("", "20", "cannot be read, or belongs"), ("seen|install.sh|Running|||||", "2", "is not finished after")):
+        for after, limit, message in (("", "20", "cannot be read, or belongs"), ("seen|Running||||\noperation:{}\nmessage:", "2", "is not finished after")):
             r = self.run_it(env={"AFTER": after, "WATCH_LIMIT_S": limit})
             self.assertEqual(1, r.returncode)
             self.assertIn(message, r.stdout)
-            self.assertIn("The admin right goes when it ends", r.stdout)
+            self.assertIn("To remove: oc delete clusterrolebinding dust-installer-base", r.stdout)
             self.assertFalse(self.called("delete clusterrolebinding"), "the work may still need it; install-guard takes it away")
 
     def test_nothing_is_written_while_another_run_is_at_work(self):
-        for state, message in ((app("Running"), "still being installed"), (app(op="somebody"), "still being installed"),
+        for state, message in ((app("Running"), "still being installed"), (app(op='{"sync":{"info":"a|b"}}'), "still being installed"), (app("", op="{}"), "still being installed"),
+                               (app("Terminating"), "still being installed"), (app("SomethingNew"), "still being installed"),
                                (["create configmap install-lock", 1, "exists"], "another install.sh is at work"),
                                (["get jobs .*dust-install/again", 0, "1"], "a single step is still running"),
                                (["get jobs .*dust-install/again", 1, "forbidden"], "cannot read the Jobs"),
@@ -275,6 +279,7 @@ class Installer(unittest.TestCase):
         r = self.again(state=[["get job again-rhoai", 1, "timeout"]])
         self.assertEqual(1, r.returncode)
         self.assertIn("cannot tell how step rhoai ended", r.stdout)
+        self.assertIn("To remove: oc delete clusterrolebinding dust-installer-again", r.stdout)
 
     def test_step_secrets_writes_the_key_again(self):
         r = self.run_it("--step", "secrets")
@@ -331,7 +336,7 @@ class Chart(unittest.TestCase):
         script = pod["containers"][0]["args"][0]
         self.assertIn('-ge %s ]' % limit, script)
         NAMES = ("base", "gateway", "again")
-        for age, busy, gone in ((60, "", ()), (400, "", NAMES), (400, "work", ()), (400, "error", ()), (15000, "work", NAMES), (15000, "error", NAMES)):
+        for age, busy, gone in ((60, "", ()), (400, "Terminating", ()), (400, "waiting", ()), (400, "", NAMES), (400, "work", ()), (400, "error", ()), (15000, "work", NAMES), (15000, "error", NAMES)):
             with tempfile.TemporaryDirectory() as d:
                 for name, text in (("oc", FAKE), ("date", '#!/bin/sh\n[ "$1" = +%%s ] && echo 100000 || echo %d\n' % (100000 - age))):
                     with open(d + "/" + name, "w") as f:
@@ -339,7 +344,7 @@ class Chart(unittest.TestCase):
                     os.chmod(d + "/" + name, 0o755)
                 code = 1 if busy == "error" else 0
                 with open(d + "/state.json", "w") as f:
-                    json.dump([["get clusterrolebinding", 0, "2026-01-01T00:00:00Z"], ["get application", code, "/Running" if busy else "/Failed"],
+                    json.dump([["get clusterrolebinding", 0, "2026-01-01T00:00:00Z"], ["get application", code, {"": "/Failed", "waiting": "{}/Succeeded", "Terminating": "/Terminating"}.get(busy, "/Running")],
                                ["get jobs", code, "1" if busy else ""]], f)
                 r = subprocess.run(["bash", "-c", script], env={"PATH": d + ":/usr/bin:/bin"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
                 with open(d + "/calls") as f:
@@ -378,7 +383,7 @@ class Operators(unittest.TestCase):
     """scripts/ensure-operators.py with a fake oc."""
     PIN = "rhods-operator.3.5.4"
 
-    def run_it(self, channel=(PIN,), subs=(), csvs=(), live=PIN, catalog=0):
+    def run_it(self, channel=(PIN,), subs=(), csvs=(), live=PIN, catalog=0, plans=None):
         """subs and csvs: what is there before. live: the version the cluster reports after the start."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
@@ -388,7 +393,7 @@ class Operators(unittest.TestCase):
             os.chmod(d + "/" + name, 0o755)
         lst = lambda items: json.dumps({"items": list(items)})
         offers = {"metadata": {"name": "rhods-operator"}, "status": {"channels": [{"name": "stable-3.x", "entries": [{"name": n} for n in channel]}]}}
-        plans = [{"metadata": {"name": "p%d" % n}, "spec": {"approved": False, "clusterServiceVersionNames": ["rhods-operator.3.5.%d" % n]}} for n in (4, 5)]
+        plans = plans or [self.plan(4), self.plan(5)]
         with open(d + "/state.json", "w") as f:
             json.dump([["get packagemanifests", catalog, lst([offers])], ["get ns", 0, "default"], ["get subscriptions.* -A", 0, lst(subs)],
                        ["get clusterserviceversions.* -A", 0, lst(csvs)], ["-A", 0, lst([])],
@@ -400,6 +405,43 @@ class Operators(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         with open(d + "/calls") as f:
             return r, [json.loads(line)["args"] for line in f]
+
+    def plan(self, n, approved=False, phase="RequiresApproval"):
+        return {"metadata": {"name": "p%d" % n}, "spec": {"approved": approved, "clusterServiceVersionNames": ["rhods-operator.3.5.%d" % n]}, "status": {"phase": phase}}
+
+    def upgrade(self, plan="p5"):   # 3.5.4 runs, the Subscription names 3.5.5
+        s = self.sub(self.PIN)
+        s["status"].update(currentCSV="rhods-operator.3.5.5", state="UpgradePending", installPlanRef={"name": plan})
+        return s
+
+    def test_an_upgrade_that_is_only_offered_can_wait(self):
+        live = self.upgrade()
+        self.sub = lambda version, **kw: live
+        r, calls = self.run_it(subs=[live], plans=[self.plan(4, True, "Complete"), self.plan(5)])
+        self.assertEqual(0, r.returncode, r.stdout)
+        self.assertFalse(any(c.startswith("patch") for c in calls))
+
+    def test_an_upgrade_that_was_approved_is_an_error(self):
+        live, first = self.upgrade(), self.sub(self.PIN)
+        self.sub = lambda version, **kw: live
+        for phase in ("Installing", "Complete", "Failed"):
+            plans = [self.plan(4, True, "Complete"), self.plan(5, True, phase)]
+            r, calls = self.run_it(subs=[live], plans=plans)   # there before this run
+            self.assertEqual(1, r.returncode, r.stdout)
+            self.assertIn("is being changed to rhods-operator.3.5.5", r.stdout)
+            self.assertFalse(any(c.startswith(("apply", "patch")) for c in calls))
+            r, _ = self.run_it(plans=plans)                    # appears while this run waits
+            self.assertEqual(1, r.returncode, r.stdout)
+            self.assertIn("being changed to it, not " + self.PIN, r.stdout)
+        # not named by the Subscription yet, and a plan that is gone
+        r, _ = self.run_it(subs=[first], plans=[self.plan(5, True, "Installing")])
+        self.assertEqual(1, r.returncode, r.stdout)
+        r, _ = self.run_it(subs=[self.upgrade("p9")], plans=[self.plan(4, True, "Complete")])
+        self.assertEqual(1, r.returncode, r.stdout)
+
+    def test_an_older_upgrade_is_history(self):
+        r, _ = self.run_it(subs=[self.sub(self.PIN)], plans=[self.plan(3, True, "Complete"), self.plan(4, True, "Complete")])
+        self.assertEqual(0, r.returncode, r.stdout)
 
     def sub(self, version, approval="Manual", starting=PIN):
         return {"metadata": {"name": "rhods-operator", "namespace": "redhat-ods-operator"}, "status": {"installedCSV": version} if version else {},

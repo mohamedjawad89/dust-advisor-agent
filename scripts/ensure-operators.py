@@ -46,6 +46,24 @@ def offered(sub):
     return [e["name"] for e in channel.get("entries", [])]
 
 
+def other_version(sub, pin, plans):
+    """The other version this operator is on its way to, or None. One that is only offered, not approved, is no problem."""
+    st = sub.get("status", {})
+    ref = (st.get("installPlanRef") or {}).get("name")
+    current = st.get("currentCSV")
+    if current and current != pin and ref not in [p["metadata"]["name"] for p in plans]:
+        return current   # it names another version and its plan cannot be looked at
+    for p in plans:
+        if not p["spec"].get("approved"):
+            continue
+        ended = p.get("status", {}).get("phase") in ("Complete", "Failed")
+        if p["metadata"]["name"] == ref or not ended:   # an ended plan that the Subscription no longer names is history
+            for name in p["spec"].get("clusterServiceVersionNames", []):
+                if name != pin and name.split(".")[0] == pin.split(".")[0]:
+                    return name
+    return None
+
+
 def main():
     docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
     subs_wanted = [d for d in docs if d["kind"] == "Subscription"]
@@ -68,7 +86,10 @@ def main():
         if have:
             hns, st = have["metadata"]["namespace"], have.get("status", {})
             now = st.get("installedCSV") or have["spec"].get("startingCSV") or "a version it does not name"
-            if now != pin:
+            coming = other_version(have, pin, items_in("installplans.operators.coreos.com", hns))
+            if now == pin and coming:
+                problems.append(f"{pkg} in {hns} is being changed to {coming}. This demo needs {pin}. It is left as it is")
+            elif now != pin:
                 problems.append(f"{pkg} is already in {hns} as {now}. This demo needs {pin}. It is left as it is")
             elif have["spec"].get("installPlanApproval") != "Manual":
                 problems.append(f"{pkg} is already in {hns} as {pin}, but it updates itself. Set its approval to Manual first")
@@ -118,11 +139,13 @@ def main():
                 continue
             sub = next((s for s in items_in("subscriptions.operators.coreos.com", ns) if s["spec"]["name"] == pkg), {})
             now = sub.get("status", {}).get("installedCSV")
-            if now and now != pin:
-                failed[pkg] = f"it runs as {now}, not as {pin}"
+            plans = items_in("installplans.operators.coreos.com", ns)
+            coming = now if now and now != pin else other_version(sub, pin, plans)
+            if coming:
+                failed[pkg] = f"it runs as {coming} or is being changed to it, not {pin}"
                 continue
             if not now:
-                for ip in items_in("installplans.operators.coreos.com", ns):
+                for ip in plans:
                     if not ip["spec"].get("approved") and pin in ip["spec"].get("clusterServiceVersionNames", []):
                         oc("patch", "installplan", ip["metadata"]["name"], "-n", ns, "--type", "merge", "-p", '{"spec":{"approved":true}}')
                         print(f"  approved InstallPlan {ip['metadata']['name']} for {pin}")

@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 NS=dust-install GNS=openshift-gitops KEYNS=models-as-a-service
 PARTS="base"
-ADMIN_S=14400   # seconds: the longest an install may take and keep the admin right (also in templates/installer.yaml)
+ADMIN_S=14400   # seconds: how long this script watches, and the age at which install-guard removes the admin right (also in templates/installer.yaml)
 die() { echo "install.sh: $*" >&2; exit 1; }
 
 MODE=all STEP=""
@@ -80,11 +80,23 @@ command -v oc >/dev/null || die "oc is missing"
 # Every run has its own name. It is in the settings of the application, in every Job and in the sync itself, so a result
 # or a Job of another run is never taken for this one.
 RUN="$(date -u +%Y%m%d%H%M%S)-$RANDOM$RANDOM" LOCKED=""
-app_state() {   # $1 application: "seen|user of a waiting sync|phase|run of the sync|commit of the sync|run in the settings|commit in the settings|message"
-  oc get application "$1" -n $GNS --ignore-not-found -o jsonpath='seen|{.operation.initiatedBy.username}|{.status.operationState.phase}|{.status.operationState.operation.info[?(@.name=="run")].value}|{.status.operationState.syncResult.revision}|{.spec.source.helm.valuesObject.env.RUN}|{.spec.source.targetRevision}|{.status.operationState.message}' 2>/dev/null
+look() {   # $1 application: one reading of it, into the variables below. 1 when it cannot be read
+  local all first
+  SEEN="" PHASE="" SRUN="" SREV="" ARUN="" AREV="" OP="" MSG=""   # S: of the last sync, A: in the settings, OP: a sync that waits or runs
+  all="$(oc get application "$1" -n $GNS --ignore-not-found -o jsonpath='seen|{.status.operationState.phase}|{.status.operationState.operation.info[?(@.name=="run")].value}|{.status.operationState.syncResult.revision}|{.spec.source.helm.valuesObject.env.RUN}|{.spec.source.targetRevision}{"\n"}operation:{.operation}{"\n"}message:{.status.operationState.message}' 2>/dev/null)" || return 1
+  [ -n "$all" ] || return 0   # not there
+  first="${all%%$'\n'*}"; IFS='|' read -r SEEN PHASE SRUN SREV ARUN AREV <<<"$first"
+  case "$all" in *$'\n'operation:*$'\n'message:*) ;; *) return 1;; esac
+  OP="${all#*$'\n'operation:}"; MSG="${OP#*$'\n'message:}"; OP="${OP%%$'\n'message:*}"
+}
+at_rest() { [ -z "$OP" ] && case "$PHASE" in ""|Succeeded|Failed|Error) true;; *) false;; esac; }   # any other phase is still at work
+right_note() {   # $1 binding: what becomes of the admin right when this script does not see the end
+  echo "The CronJob install-guard looks every five minutes and takes the admin right away when the work is over, or when it is older than four hours."
+  echo "To check:  oc get clusterrolebinding $1"
+  echo "To remove: oc delete clusterrolebinding $1"
 }
 lock() {
-  local out app jobs op phase rest
+  local out app jobs
   oc get ns $NS >/dev/null 2>&1 || oc create ns $NS >/dev/null || die "cannot create namespace $NS"
   oc create configmap install-lock -n $NS --from-literal=run="$RUN" >/dev/null 2>&1 \
     || die "another install.sh is at work, or one was killed. If none is: oc delete configmap install-lock -n $NS"
@@ -92,9 +104,8 @@ lock() {
   out="$(oc get crd applications.argoproj.io --ignore-not-found -o name)" || die "cannot read the cluster"
   if [ -n "$out" ]; then
     for app in dust dust-gateway; do
-      out="$(app_state "$app")" || die "cannot read application $app"
-      IFS='|' read -r _ op phase rest <<<"$out"
-      [ -z "$op" ] && [ "$phase" != Running ] || die "application $app is still being installed. Try again when that ends"
+      look "$app" || die "cannot read application $app"
+      at_rest || die "application $app is still being installed. Try again when that ends"
     done
   fi
   jobs="$(oc get jobs -n $NS -l dust-install/again -o jsonpath='{.items[*].status.active}')" || die "cannot read the Jobs in $NS"
@@ -104,7 +115,7 @@ on_exit() { [ -z "$LOCKED" ] || oc delete configmap install-lock -n $NS --ignore
 trap on_exit EXIT
 STARTED=""
 interrupted() {
-  [ -z "$STARTED" ] || echo "Stopped watching. The work goes on in the cluster, and the admin right goes when it ends, at the latest after $((ADMIN_S / 3600)) hours." >&2
+  [ -z "$STARTED" ] || { echo "Stopped watching. The work goes on in the cluster."; right_note "$STARTED"; } >&2
   exit 130
 }
 trap interrupted INT TERM HUP
@@ -127,7 +138,7 @@ put_key() {   # $1 Secret, $2 name of the setting. The answer of oc can hold the
   local owner
   owner="$(oc get secret "$1" -n $KEYNS --ignore-not-found -o jsonpath='there {.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)" \
     || die "cannot read Secret $1 in $KEYNS"
-  case "$owner" in ""|"there dust-install") ;; *) die "Secret $1 in $KEYNS was not made by this installer. Nothing is changed";; esac
+  case "$owner" in ""|"there dust-install") ;; *) die "Secret $1 in $KEYNS was not made by this installer. It is left as it is";; esac
   printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"%s","namespace":"%s","labels":{"inference.llm-d.ai/ipp-managed":"true","app.kubernetes.io/managed-by":"dust-install"}},"stringData":{"api-key":"%s"}}' \
     "$1" "$KEYNS" "${!2}" | oc apply --server-side --field-manager=dust-install -f - >/dev/null 2>&1 \
     || die "could not write Secret $1 in $KEYNS (no right to, or something else changed it)"
@@ -155,9 +166,8 @@ if [ "$MODE" = step ]; then
     || die "cannot read the Jobs in $NS"
   IFS='|' read -r part run commit deadline <<<"$old"
   case "$part" in base) app=dust;; gateway) app=dust-gateway;; *) die "there is no step $STEP in the cluster. Run ./install.sh first";; esac
-  state="$(app_state "$app")" || die "cannot read application $app"
-  IFS='|' read -r seen _ _ srun srev arun arev _ <<<"$state"
-  [ "$seen" = seen ] && [ -n "$run" ] && [ -n "$commit" ] && [ "$run|$commit" = "$srun|$srev" ] && [ "$run|$commit" = "$arun|$arev" ] \
+  look "$app" || die "cannot read application $app"
+  [ "$SEEN" = seen ] && [ -n "$run" ] && [ -n "$commit" ] && [ "$run|$commit" = "$SRUN|$SREV" ] && [ "$run|$commit" = "$ARUN|$AREV" ] \
     || die "step $STEP in the cluster is not from the last install. Run ./install.sh"
   suspended="$(oc get cronjob install-guard -n $NS -o jsonpath='{.spec.suspend}')" && [ "$suspended" != true ] \
     || die "the CronJob install-guard is missing or off, so nothing would take the admin right away. Run ./install.sh"
@@ -165,7 +175,7 @@ if [ "$MODE" = step ]; then
   j="again-$STEP" b=dust-installer-again
   oc delete job "$j" -n $NS --ignore-not-found --wait >/dev/null || die "cannot remove the old Job $j"
   release $b || exit 1   # a new binding, so that its age is that of this run
-  STARTED=yes
+  STARTED=$b
   oc create clusterrolebinding $b --clusterrole=cluster-admin --serviceaccount=$NS:installer >/dev/null || die "cannot give the installer its right"
   printf '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"%s","namespace":"%s","labels":{"dust-install/again":"%s"}},"spec":{"backoffLimit":0,"activeDeadlineSeconds":%s,"template":{"metadata":{"labels":{"dust-install/step":"%s"}},"spec":%s}}}' \
     "$j" "$NS" "$STEP" "$deadline" "$STEP" "$pod" | oc create -f - >/dev/null || { release $b || true; die "cannot start Job $j"; }
@@ -180,7 +190,7 @@ if [ "$MODE" = step ]; then
     [ "$SECONDS" -lt "${WATCH_LIMIT_S:-$ADMIN_S}" ] || result=unknown
     [ -n "$result" ] || sleep 5
   done
-  [ "$result" != unknown ] || die "cannot tell how step $STEP ended: oc get job $j -n $NS. The admin right goes when it ends, at the latest after $((ADMIN_S / 3600)) hours"
+  [ "$result" != unknown ] || { right_note $b >&2; die "cannot tell how step $STEP ended: oc get job $j -n $NS"; }
   release $b || result="$result, but its admin right may still be there"
   [ "$result" = done ] || die "step $STEP: $result. See: oc logs job/$j -n $NS"
   warnings "$j" >/dev/null || die "step $STEP is not complete, see its WARN above"
@@ -256,23 +266,25 @@ spec:
         env:$VALUES
   # No automatic sync: a sync runs every step, so only install.sh starts one.
 YAML
-  STARTED=yes
+  STARTED="dust-installer-$2"
   oc patch application "$1" -n $GNS --type merge \
     -p '{"operation":{"initiatedBy":{"username":"install.sh"},"info":[{"name":"run","value":"'"$RUN"'"}],"sync":{"revision":"'"$REPO_COMMIT"'","syncStrategy":{"hook":{}}}}}' >/dev/null \
     || die "cannot start the sync of $1"
 }
 job_state() { oc get job "$1" -n $NS -o jsonpath='{.metadata.annotations.dust-install/run}/{.status.succeeded}/{.status.failed}/{.status.active}' 2>/dev/null || true; }   # for the screen only
 watch() {   # $1 application, $2 part. 0: this run succeeded. 1: it failed. 2: cannot tell
-  local state seen op phase run rev msg missed=0 line s st cur last=""
+  local missed=0 line s st cur last=""
   while :; do
-    if state="$(app_state "$1")" && [ -n "$state" ]; then
-      IFS='|' read -r seen op phase run rev _ _ msg <<<"$state"
-      if [ -z "$op" ] && [ "$phase" != Running ]; then
-        if [ "$run" = "$RUN" ]; then
-          case "$phase" in
-            Succeeded) [ "$rev" = "$REPO_COMMIT" ] && return 0; echo "$1 was installed from commit ${rev:-unknown}, not from the one asked for"; return 1;;
+    if look "$1" && [ "$SEEN" = seen ]; then
+      if at_rest; then
+        if [ "$SRUN" = "$RUN" ]; then
+          case "$PHASE" in
+            Succeeded)
+              [ "$SREV" = "$REPO_COMMIT" ] || { echo "$1 was installed from commit ${SREV:-unknown}, not from the one asked for"; return 1; }
+              [ "$ARUN|$AREV" = "$RUN|$REPO_COMMIT" ] || { echo "the settings of $1 were changed during the install"; return 1; }
+              return 0;;
             Failed|Error)
-              echo "$1 stopped: $msg"
+              echo "$1 stopped: $MSG"
               for s in $(steps "$2"); do
                 case "$(job_state "install-$s")" in "$RUN"/1/*) ;; "$RUN"/*/1/*) echo "--- step $s, last lines:"; oc logs "job/install-$s" -n $NS --tail=30 2>/dev/null || true;; esac
               done
@@ -281,7 +293,7 @@ watch() {   # $1 application, $2 part. 0: this run succeeded. 1: it failed. 2: c
         fi
         missed=$((missed + 1))   # nothing waits and the result is not ours: right after the start, or another sync
       else missed=0; fi
-    else missed=$((missed + 1)); phase=unknown; fi
+    else missed=$((missed + 1)); PHASE=unknown; fi
     [ "$missed" -lt 6 ] || { echo "the status of $1 cannot be read, or belongs to another run"; return 2; }
     [ "$SECONDS" -lt "${WATCH_LIMIT_S:-$ADMIN_S}" ] || { echo "$1 is not finished after $((SECONDS / 60)) minutes"; return 2; }
     line="" cur=""
@@ -289,7 +301,7 @@ watch() {   # $1 application, $2 part. 0: this run succeeded. 1: it failed. 2: c
       st="$(job_state "install-$s")"
       case "$st" in "$RUN"/1/*) line="$line $s:done";; "$RUN"/*/1/*) line="$line $s:FAILED";; "$RUN"/*/*/1) line="$line $s:running"; cur=$s;; esac
     done
-    st="${phase:-Pending}:${line:- starting}"
+    st="${PHASE:-Pending}:${line:- starting}"
     [ -z "$cur" ] || st="$st | $(oc logs "job/install-$cur" -n $NS --tail=1 2>/dev/null | cut -c1-120)"
     [ "$st" = "$last" ] || echo "$(date +%T) $st"; last="$st"
     sleep "${WATCH_S:-20}"
@@ -303,7 +315,7 @@ for part in $PARTS; do
   start "$app" "$part"
   rc=0; watch "$app" "$part" || rc=$?
   # Unknown end: the work may still go on, so the right stays until install-guard sees that it is over.
-  [ $rc != 2 ] || die "cannot tell how $app ended. Look at it in Argo CD. The admin right goes when it ends, at the latest after $((ADMIN_S / 3600)) hours"
+  [ $rc != 2 ] || { right_note "dust-installer-$part" >&2; die "cannot tell how $app ended. Look at it in Argo CD"; }
   release "dust-installer-$part" || bad="$bad admin-right"
   if [ $rc != 0 ]; then bad="$bad $app"; [ "$part" != base ] || break; fi
   for s in $(steps "$part"); do [ $rc != 0 ] || warnings "install-$s" || bad="$bad $s"; done
