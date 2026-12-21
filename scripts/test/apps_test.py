@@ -233,9 +233,17 @@ class Session(unittest.TestCase):
         self.assertGreaterEqual(len(stale), 3, "a reset overtook a view")
         self.assertGreaterEqual(len(moments), 20, "the viewers saw the clock move")
 
+    def answers(self):
+        """The check of scripts/answers.sh, with an oc that runs the command here instead of in the pod."""
+        port = urls["advisor"].rsplit(":", 1)[1]
+        script = 'oc() { shift 11; bash -c "${1/8080/%s}"; }; . scripts/answers.sh; answers' % port
+        return subprocess.run(["bash", "-c", script], cwd=ROOT, timeout=60).returncode
+
     def test_without_the_tool_server_and_after_a_restart(self):
         port = urls["tools"]
+        self.assertEqual((200, 0), (http("advisor", "/api/session")[0], self.answers()))
         stop("tools")
+        self.assertEqual((200, 1), (http("advisor", "/api/session")[0], self.answers()), "the clock is still there, the data is not")
         status, v = http("advisor", "/api/view")
         self.assertEqual((503, "tools_unavailable"), (status, v["error"]))
         # a new advisor starts without the tool server, answers when it is there, and has a higher epoch
