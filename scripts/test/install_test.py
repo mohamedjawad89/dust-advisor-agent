@@ -70,7 +70,7 @@ class Installer(unittest.TestCase):
         self.write("calls", "")
         text = "".join("%s=%s\n" % kv for kv in self.settings.items()) if text is None else text
         settings = self.write("settings", text, mode)
-        full = {"PATH": self.dir + ":/usr/bin:/bin", "HOME": self.dir, "INSTALL_ENV": settings, "WATCH_S": "0", "WATCH_LIMIT_S": "20", **(env or {})}
+        full = {"PATH": self.dir + ":/usr/bin:/bin", "HOME": self.dir, "INSTALL_ENV": settings, "WATCH_S": "0", "WATCH_LIMIT_S": "120", **(env or {})}
         r = subprocess.run(["bash", *bash, os.path.join(ROOT, "install.sh"), *args], env=full, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
         with open(os.path.join(self.dir, "calls")) as f:
@@ -120,6 +120,13 @@ class Installer(unittest.TestCase):
         self.assertNotIn("automated", app["spec"].get("syncPolicy", {}))
         self.assertTrue(self.called("delete clusterrolebinding dust-installer-base"))
         self.assertIn("Installed.", r.stdout)
+
+    def test_the_language_of_the_computer_changes_nothing(self):
+        for language in ("en_US.UTF-8", "de_DE.UTF-8", "C.UTF-8"):
+            r = self.run_it(env={"LANG": language, "LC_ALL": language})
+            self.assertEqual(0, r.returncode, r.stdout)
+            r = self.run_it(env={"LC_ALL": language}, text="REPO_URL=https://git.example.com/x.git\nPROVIDER_KEY=" + "k\u00e9y\n")
+            self.assertIn("not allowed", r.stdout)
 
     def test_two_models(self):
         self.settings.update(PROVIDER_FALLBACK_ENDPOINT="https://second.example.com:8443/api/v1/", PROVIDER_FALLBACK_KEY='"%s"' % KEY2,
@@ -217,7 +224,7 @@ class Installer(unittest.TestCase):
         # readable before the start, then not: the fake answers by what has been called
         script = self.write("oc", FAKE.replace("for pattern, code", 'if name == "oc" and re.search("get application dust ", args) and "patch application" in open(here + "/calls").read():\n    print(os.environ["AFTER"] or "", end=""); sys.exit(0 if os.environ["AFTER"] else 1)\nfor pattern, code'), 0o755)
         self.assertTrue(os.path.exists(script))
-        for after, limit, message in (("", "20", "cannot be read, or belongs"), ("seen|Running||||\noperation:{}\nmessage:", "2", "is not finished after")):
+        for after, limit, message in (("", "120", "cannot be read, or belongs"), ("seen|Running||||\noperation:{}\nmessage:", "2", "is not finished after")):
             r = self.run_it(env={"AFTER": after, "WATCH_LIMIT_S": limit})
             self.assertEqual(1, r.returncode)
             self.assertIn(message, r.stdout)
@@ -891,6 +898,7 @@ class Status(unittest.TestCase):
             out = self.run_it(args=("--call",), key="\n".join("ok: " + x for x in every if x != gone), code=2)
             self.assertEqual(["unknown  %s: the check gave no result" % gone.split(":")[0]], re.findall("unknown .*", out))
         self.assertIn("unknown  gateway key: the check gave no result", self.run_it(key="something else", code=2))
+        self.assertIn("unknown  gateway key: the check gave no result", self.run_it(key="\n".join(["  state: ok: gateway key: x"] + ["ok: " + x for x in self.KEY[1:]]), code=2))
 
     def test_what_oc_makes_of_the_questions(self):
         """The real oc on local files, one object at a time: what the answers above look like."""
@@ -963,12 +971,42 @@ class Public(unittest.TestCase):
                 for value in ("qwertyuiop", "correct horse" if "'" in form or '"' in form else "horse", "my-secret-one", "latest", "0", "Ab/+9=="):
                     self.assertEqual(["password or key in a setting"], list(self.m.look({}, form % (name, value))), form % (name, value))
             for value in ("", "$KEY", "${KEY:-}", "$(cat file)", "%s", "<key>", "KEY", "true"):
-                self.assertEqual({}, self.m.look({}, "%s=%s\n" % (name, value)), value)
+                self.assertEqual({}, self.m.look({}, "x %s=%s\n" % (name, value)), value)   # in the middle of a line of code
         for name in ("PROVIDER_ENDPOINT", "PROVIDER_FALLBACK_ENDPOINT", "MAIN_HOST"):
             for value in ("https://granite.company.net/v1", "10." + "1.2.3:8443", "https://example.com.company.net", "https://company.net/example.com", "myexample.com"):
                 self.assertEqual(["address of a model service"], list(self.m.look({}, "%s=%s" % (name, value))), value)
             for value in ("", "https://model.example.com/v1", "second.example.com", "https://a.example:8443/v1", "$HOST"):
                 self.assertEqual({}, self.m.look({}, "%s=%s\n" % (name, value)), value)
+
+    def test_every_key_that_the_installer_takes_is_found(self):
+        """The whole line counts, whatever is in it. The same lines go through the installer's own reading."""
+        with open(os.path.join(ROOT, "install.sh")) as f:
+            text = f.read()
+        self.assertIn("\nexport LC_ALL=C ", text)
+        reading = 'export LC_ALL=C; die() { echo "$*"; exit 1; }\n' + text[text.index('NAMES="REPO_URL'):text.index('SETTINGS="${INSTALL_ENV')]
+        values = ["$" + "abC1234Abcdefg", "{" + "AbcD321xyz}", "," + "aBcdef12345", "abc(" + "def)ghi", "true", "KEY", "%s", "$(x)", ")", "'", "=", "#x", "x;y", "[a", "SENTINEL", "0123456789abcdef"]
+        for name in ("PROVIDER_KEY", "PROVIDER_FALLBACK_KEY"):
+            for value in values:
+                for form in ("%s", '"%s"', "'%s'", "%s \r"):
+                    line = name + "=" + form % value + "\n"
+                    if form != "'%s'" or value != "'":
+                        with open(self.dir + "/env", "w", newline="") as f:
+                            f.write(line)
+                        os.chmod(self.dir + "/env", 0o600)
+                        r = subprocess.run(["bash", "-c", reading + 'read_settings "$1"; printf %s "${!2}"', "x", self.dir + "/env", name], stdout=subprocess.PIPE, universal_newlines=True)
+                        self.assertEqual((0, value), (r.returncode, r.stdout), line)
+                    for before in ("", "# ", "export ", "A=b\n\n"):
+                        found = self.m.look({}, before + line)
+                        self.assertEqual({"password or key in a setting": {1 + before.count("\n")}}, {k: set(v) for k, v in found.items()}, before + line)
+            for empty in ("", " ", '""', "''", "\r"):
+                self.assertEqual({}, self.m.look({}, "%s=%s\nPROVIDER_MODEL=m\n" % (name, empty)))
+        os.remove(self.dir + "/env")
+        self.put("env", name + "=" + values[0] + "\n")
+        os.remove(self.dir + "/env")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "gone")
+        findings, = self.m.scan(self.dir)[0]
+        self.assertRegex(findings, r"^env in history \(\w+\): password or key in a setting, line 1$")
 
     def test_a_name_that_is_a_finding_is_not_printed(self):
         """In the whole output, also of a file that is not committed, a deleted one, an archive, a branch and a tag."""

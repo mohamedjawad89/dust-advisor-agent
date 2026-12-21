@@ -42,6 +42,9 @@ SECRET = r"[\w.-]*(?:password|passwd|passphrase|secret|token|[_-]key|apikey)"
 ADDRESS = r"(?:PROVIDER(?:_FALLBACK)?_ENDPOINT|(?:MAIN|SECOND)_HOST)"
 SETTING = r"""(?i)(?<![\w.-])\w*?(?:%%s)\\?["']?[ \t]*(?:=(?!=)|:(?!=))[ \t]*%s|\bname\\?["']?:\s*["']?(?:%%s)["']?\s*,?\s*["']?value["']?:[ \t]*%s""" % (VALUE, VALUE)
 SETTINGS = {"password or key in a setting": re.compile(SETTING % (SECRET, SECRET)), "address of a model service": re.compile(SETTING % (ADDRESS, ADDRESS))}
+# The two lines of install.env that hold a key, read as install.sh reads them. Any character can be in a key, so here all
+# of the line counts and nothing is an exception. Also when the line is commented out.
+KEY_LINE = re.compile(r"^[ \t]*(?:#[ \t]*)*(?:export[ \t]+)?PROVIDER(?:_FALLBACK)?_KEY=(.*)$", re.M)
 # Compared with the whole value: what a program fills in, code, and the made-up values of the tests.
 NO_VALUE = re.compile(r"""\W*|\$[A-Za-z_({].*|%s(?:\W.*)?|[\[({<].*|r["'].*|\w+\(.*|lambda:?|(?i:true|false|none|null)|KEYS?2?|self\.\w+
     |stops|from-the-shell|from-outside|SENTINEL|0123456789abcdef|maas-upstream-(?:%s-%s|\$n-\$.*|other)|password:\ |eyJ""", re.X | re.S)
@@ -66,6 +69,9 @@ def look(kinds, text):
             value = (m[1] or m[2] or "").strip("\\\"'")
             if not NO_VALUE.fullmatch(value) and not (kind.startswith("address") and RESERVED.fullmatch(value)):
                 found.setdefault(kind, []).append(text.count("\n", 0, m.start()) + 1)
+    for m in KEY_LINE.finditer(text):
+        if m[1].strip() not in ("", '""', "''"):
+            found.setdefault("password or key in a setting", []).append(text.count("\n", 0, m.start(1)) + 1)
     return found
 
 

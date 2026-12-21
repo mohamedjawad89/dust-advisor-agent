@@ -15,6 +15,7 @@
 # namespaces, roles and operators' objects.
 { set +xva; } 2>/dev/null   # tracing would print the keys, and exporting would hand them to every program
 set -euo pipefail
+export LC_ALL=C   # else the language of the computer decides which characters a range like a-z holds
 cd "$(dirname "$0")"
 NS=dust-install GNS=openshift-gitops KEYNS=models-as-a-service
 PARTS="base gateway"

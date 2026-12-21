@@ -115,7 +115,7 @@ else
   elif ! grep -qE '^(PROBLEM|unknown): ' <<<"$out"; then   # then every check must have said ok
     need=("gateway key" "model list")
     for n in $names; do need+=("name $n"); [ -z "$CALL" ] || need+=("call $n"); done
-    for n in "${need[@]}"; do grep -qF "ok: $n: " <<<"$out" || say unknown "$n: the check gave no result"; done
+    for n in "${need[@]}"; do case $'\n'"$out" in *$'\n'"ok: $n: "*) ;; *) say unknown "$n: the check gave no result";; esac; done
   fi
 fi
 
