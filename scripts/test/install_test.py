@@ -10,7 +10,7 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 # Writes one line for each call: program, arguments, environment, standard input. Answers from the file state.json:
 # a list of [regular expression for the arguments, exit code, output].
-FAKE = r'''#!%s
+FAKE = r'''#!%s -SE
 import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 name, args = os.path.basename(__file__), " ".join(sys.argv[1:])
@@ -20,6 +20,10 @@ with open(here + "/calls", "a") as f:
 for pattern, code, out in json.load(open(here + "/state.json")):
     if re.search(pattern, name + " " + args):
         out = out.replace("@stdin", stdin)
+        if "@run" in out or "@commit" in out:   # the run and the commit that the last sync was started with
+            with open(here + "/calls") as f:
+                sync = [json.loads(a[a.index("{"):])["operation"] for a in (json.loads(l)["args"] for l in f) if a.startswith("patch application")]
+            out = out.replace("@run", sync[-1]["info"][0]["value"] if sync else "").replace("@commit", sync[-1]["sync"]["revision"] if sync else "")
         (sys.stderr if code else sys.stdout).write(out)
         sys.exit(code)
 ''' % sys.executable
@@ -29,10 +33,16 @@ READY = [
     ["^git ls-remote", 0, COMMIT + "\trefs/heads/main\n"],
     ["ingresses.config.openshift.io", 0, "apps.example.test"],
     ["get argocd openshift-gitops", 0, "4Gi"],
-    ["get application .*operationState.phase", 0, "Succeeded"],
+    ["get application dust-gateway", 0, ""],
+    ["get application", 0, "seen||Succeeded|@run|@commit|@run|@commit|"],
+    ["get crd applications", 0, "crd/applications"],
     ["get route", 0, "gitops.example.test"],
-    ["get job install-.*succeeded", 0, "1//"],
+    ["get job install-.*succeeded", 0, "@run/1//"],
 ]
+
+
+def app(phase="Succeeded", op="", run="@run", commit="@commit", message=""):
+    return ["get application dust ", 0, "|".join(("seen", op, phase, run, commit, run, commit, message))]
 
 
 class Installer(unittest.TestCase):
@@ -58,7 +68,7 @@ class Installer(unittest.TestCase):
         self.write("calls", "")
         text = "".join("%s=%s\n" % kv for kv in self.settings.items()) if text is None else text
         settings = self.write("settings", text, mode)
-        full = {"PATH": self.dir + ":/usr/bin:/bin", "HOME": self.dir, "INSTALL_ENV": settings, "WATCH_S": "0", **(env or {})}
+        full = {"PATH": self.dir + ":/usr/bin:/bin", "HOME": self.dir, "INSTALL_ENV": settings, "WATCH_S": "0", "WATCH_LIMIT_S": "20", **(env or {})}
         r = subprocess.run(["bash", *bash, os.path.join(ROOT, "install.sh"), *args], env=full, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
         with open(os.path.join(self.dir, "calls")) as f:
@@ -70,7 +80,12 @@ class Installer(unittest.TestCase):
             self.assertFalse(any(key in v for c in self.calls for v in c["env"].values()), "a key is in the environment of a program")
             elsewhere = [c["args"] for c in self.calls if key in c["stdin"] and '"kind":"Secret"' not in c["stdin"]]
             self.assertEqual([], elsewhere, "a key is written to something that is not its Secret")
+        if self.called("create configmap install-lock") and not any(re.search("create configmap", p[0]) for p in state):
+            self.assertTrue(self.called("delete configmap install-lock"), "the lock stays behind")
         return r
+
+    def called(self, pattern):
+        return [c["args"] for c in self.calls if re.search(pattern, c["args"])]
 
     def secrets(self):
         return [json.loads(c["stdin"]) for c in self.calls if '"kind":"Secret"' in c["stdin"]]
@@ -84,9 +99,10 @@ class Installer(unittest.TestCase):
         secret, = self.secrets()
         self.assertEqual(("maas-upstream-main", "models-as-a-service", {"api-key": KEY}),
                          (secret["metadata"]["name"], secret["metadata"]["namespace"], secret["stringData"]))
-        self.assertEqual({"inference.llm-d.ai/ipp-managed": "true"}, secret["metadata"]["labels"])
+        self.assertEqual({"inference.llm-d.ai/ipp-managed": "true", "app.kubernetes.io/managed-by": "dust-install"}, secret["metadata"]["labels"])
         self.assertTrue(all("--server-side" in c["args"] for c in self.calls if '"kind":"Secret"' in c["stdin"]),
                         "else oc keeps a second copy of the key in a note on the Secret")
+        self.assertFalse(self.called("force-conflicts"))
         app, = self.applications()
         self.assertEqual(COMMIT, app["spec"]["source"]["targetRevision"])
         values = app["spec"]["source"]["helm"]["valuesObject"]
@@ -95,7 +111,8 @@ class Installer(unittest.TestCase):
                          tuple(values["env"][k] for k in ("REPO_COMMIT", "MAIN_HOST", "MAIN_PORT", "MAIN_PATH", "MAIN_MODEL")))
         self.assertNotIn("SECOND_HOST", values["env"])
         self.assertNotIn("automated", app["spec"].get("syncPolicy", {}))
-        self.assertTrue(any("delete clusterrolebinding dust-installer-base" in c["args"] for c in self.calls))
+        self.assertTrue(self.called("delete clusterrolebinding dust-installer-base"))
+        self.assertIn("Installed.", r.stdout)
 
     def test_two_models(self):
         self.settings.update(PROVIDER_FALLBACK_ENDPOINT="https://second.example.com:8443/api/v1/", PROVIDER_FALLBACK_KEY='"%s"' % KEY2,
@@ -128,13 +145,15 @@ class Installer(unittest.TestCase):
                 (good + "PROVIDER_KEY='%s\"x'\n" % KEY, "not allowed"),
                 (good + "PROVIDER_KEY=$(touch %s/ran)%s\nPROVIDER_MODEL=m\nPROVIDER_ENDPOINT=http://a.example\n" % (self.dir, KEY), "has a space"),
                 (good + "PROVIDER_MODEL=m\nPROVIDER_KEY=%s\nPROVIDER_ENDPOINT=http://a.example/v1\n" % KEY, "must look like https"),
+                (good + "PROVIDER_MODEL=m\nPROVIDER_KEY=%s\nPROVIDER_ENDPOINT=https://a.example/v1\nPROVIDER_FALLBACK_MODEL=m\n"
+                        "PROVIDER_FALLBACK_KEY=%s\nPROVIDER_FALLBACK_ENDPOINT=a.example/v1\n" % (KEY, KEY2), "PROVIDER_FALLBACK_ENDPOINT must look"),
                 (good + "PROVIDER_MODEL=m\nPROVIDER_KEY=%s\nPROVIDER_ENDPOINT=https://me:%s@a.example/v1\n" % (KEY, KEY), "must look like https"),
                 ("REPO_URL=https://me:%s@git.example.com/dust.git\n" % KEY, "REPO_URL must be"),
                 ("REPO_URL=<your repository>\n", "not filled in")):
             r = self.run_it(text=text)
             self.assertEqual(1, r.returncode, message)
             self.assertIn(message, r.stdout)
-            self.assertEqual([], self.applications())
+            self.assertEqual([], self.calls, "something was asked or written before the settings were checked")
         self.assertFalse(os.path.exists(os.path.join(self.dir, "ran")), "the settings file was run")
 
     def test_a_file_that_others_can_read_is_refused(self):
@@ -167,32 +186,104 @@ class Installer(unittest.TestCase):
                 self.assertIn(want, r.stdout)
 
     def test_a_failed_step_is_named_and_the_admin_right_goes(self):
-        r = self.run_it(state=[["operationState.phase", 0, "Failed"], ["get job install-operators .*succeeded", 0, "/1/"],
+        r = self.run_it(state=[app("Failed", message="one or more hooks failed"), ["get job install-operators .*succeeded", 0, "@run//1/"],
                                ["logs job/install-operators", 0, "FAILED: rhods-operator\n"]])
         self.assertEqual(1, r.returncode)
         self.assertIn("step operators, last lines:\nFAILED: rhods-operator", r.stdout)
-        self.assertTrue(any("delete clusterrolebinding dust-installer-base" in c["args"] for c in self.calls))
+        self.assertTrue(self.called("delete clusterrolebinding dust-installer-base"))
+
+    def test_only_the_result_of_this_run_counts(self):
+        for state, message in (
+                (["get application dust .*operationState", 1, "forbidden"], "cannot read application dust"),
+                (app(run="earlier"), "belongs to another run"),
+                (app("Failed", run="earlier"), "belongs to another run"),
+                (app(commit="f" * 40), "installed from commit " + "f" * 40)):
+            r = self.run_it(state=[state])
+            self.assertEqual(1, r.returncode, message)
+            self.assertIn(message, r.stdout)
+            self.assertNotIn("Installed.", r.stdout)
+
+    def test_the_cluster_stops_answering_or_never_finishes(self):
+        # readable before the start, then not: the fake answers by what has been called
+        script = self.write("oc", FAKE.replace("for pattern, code", 'if name == "oc" and re.search("get application dust ", args) and "patch application" in open(here + "/calls").read():\n    print(os.environ["AFTER"] or "", end=""); sys.exit(0 if os.environ["AFTER"] else 1)\nfor pattern, code'), 0o755)
+        self.assertTrue(os.path.exists(script))
+        for after, limit, message in (("", "20", "cannot be read, or belongs"), ("seen|install.sh|Running|||||", "2", "is not finished after")):
+            r = self.run_it(env={"AFTER": after, "WATCH_LIMIT_S": limit})
+            self.assertEqual(1, r.returncode)
+            self.assertIn(message, r.stdout)
+            self.assertIn("The admin right goes when it ends", r.stdout)
+            self.assertFalse(self.called("delete clusterrolebinding"), "the work may still need it; install-guard takes it away")
+
+    def test_nothing_is_written_while_another_run_is_at_work(self):
+        for state, message in ((app("Running"), "still being installed"), (app(op="somebody"), "still being installed"),
+                               (["create configmap install-lock", 1, "exists"], "another install.sh is at work"),
+                               (["get jobs .*dust-install/again", 0, "1"], "a single step is still running"),
+                               (["get jobs .*dust-install/again", 1, "forbidden"], "cannot read the Jobs"),
+                               (["get crd", 1, "timeout"], "cannot read the cluster")):
+            for args in ((), ("--step", "secrets"), ("--step", "rhoai")):
+                r = self.run_it(*args, state=[state])
+                self.assertEqual((1, [], []), (r.returncode, self.secrets(), self.applications()), message)
+                self.assertIn(message, r.stdout)
+                self.assertFalse(self.called("clusterrolebinding|patch"))
+
+    def test_an_admin_right_that_stays_is_reported(self):
+        for state in (["delete clusterrolebinding", 1, "forbidden"], ["get clusterrolebinding", 0, "still/there"], ["get clusterrolebinding", 1, "timeout"]):
+            r = self.run_it(state=[state])
+            self.assertEqual(1, r.returncode)
+            self.assertIn("Run: oc delete clusterrolebinding dust-installer-base", r.stdout)
+
+    def test_a_warning_of_a_step_means_not_complete(self):
+        for state in (["logs job/install-rhoai", 0, "x\nWARN: OpenShift AI is not complete\n  run again: ./install.sh --step rhoai\n"],
+                      ["logs job/install-rhoai", 1, "gone"]):
+            r = self.run_it(state=[state])
+            self.assertEqual(1, r.returncode)
+            self.assertIn("not complete: rhoai", r.stdout)
+
+    def test_a_secret_of_somebody_else_is_left_alone(self):
+        r = self.run_it(state=[["get secret maas-upstream-main", 0, "there "]])
+        self.assertEqual((1, []), (r.returncode, self.secrets()))
+        self.assertIn("was not made by this installer", r.stdout)
+        self.assertEqual(0, self.run_it(state=[["get secret maas-upstream-main", 0, "there dust-install"]]).returncode)
+
+    SPEC = {"serviceAccountName": "installer", "containers": [{"name": "step"}]}
+
+    def again(self, end="1/", job="run1|" + COMMIT, state=()):
+        return self.run_it("--step", "rhoai", state=[*state, ["get job again-rhoai", 0, end], app(run="run1", commit=COMMIT),
+                           ["get job install-rhoai .*annotations", 0, "base|%s|3600" % job],
+                           ["get job install-rhoai .*spec.template.spec", 0, json.dumps(self.SPEC)], ["get cronjob install-guard", 0, ""]])
 
     def test_one_step_again(self):
-        spec = {"serviceAccountName": "installer", "containers": [{"name": "step"}]}
-        state = [["get job install-rhoai .*dust-install/part", 0, "base"], ["get job install-rhoai .*activeDeadline", 0, "3600"],
-                 ["get job install-rhoai .*spec.template.spec", 0, json.dumps(spec)]]
-        for end, code in (("1//", 0), ("/1/", 1)):
-            r = self.run_it("--step", "rhoai", state=[["get job again-rhoai", 0, end]] + state)
+        for end, code in (("1/", 0), ("/1", 1)):
+            r = self.again(end)
             self.assertEqual(code, r.returncode, r.stdout)
             job, = [json.loads(c["stdin"]) for c in self.calls if c["args"].startswith("create -f")]
-            self.assertEqual((spec, 3600), (job["spec"]["template"]["spec"], job["spec"]["activeDeadlineSeconds"]))
-            self.assertIn("delete clusterrolebinding dust-installer-again", self.calls[-1]["args"])
+            self.assertEqual((self.SPEC, 3600), (job["spec"]["template"]["spec"], job["spec"]["activeDeadlineSeconds"]))
+            order = [c for c in self.called("clusterrolebinding|create -f") if not c.startswith("get")]
+            self.assertEqual(["delete", "create", "create", "delete"], [c.split()[0] for c in order])
             self.assertEqual([], self.secrets())
 
+    def test_a_step_that_must_not_run_again(self):
+        for kw, message in ((dict(job="run0|" + COMMIT), "not from the last install"), (dict(job="run1|" + "f" * 40), "not from the last install"),
+                            (dict(job="|"), "not from the last install"), (dict(state=[app(run="", commit="")]), "not from the last install"),
+                            (dict(state=[["get cronjob", 1, "not found"]]), "install-guard is missing"), (dict(state=[["get cronjob", 0, "true"]]), "install-guard is missing")):
+            r = self.again(**kw)
+            self.assertEqual(1, r.returncode, message)
+            self.assertIn(message, r.stdout)
+            self.assertFalse(self.called("create clusterrolebinding|create -f"))
+
+    def test_a_step_whose_end_is_not_known(self):
+        r = self.again(state=[["get job again-rhoai", 1, "timeout"]])
+        self.assertEqual(1, r.returncode)
+        self.assertIn("cannot tell how step rhoai ended", r.stdout)
+
     def test_step_secrets_writes_the_key_again(self):
-        r = self.run_it("--step", "secrets", state=[["get job install-secrets", 1, ""]])
-        self.assertEqual((0, 1, []), (r.returncode, len(self.secrets()), self.applications()))
+        r = self.run_it("--step", "secrets")
+        self.assertEqual((0, 1, []), (r.returncode, len(self.secrets()), self.applications()), r.stdout)
 
 
 class Chart(unittest.TestCase):
     def render(self, part):
-        out = subprocess.run(["helm", "template", "dust", "gitops/bootstrap", "--set", "part=" + part, "--set-string", "env.REPO_COMMIT=" + COMMIT],
+        out = subprocess.run(["helm", "template", "dust", "gitops/bootstrap", "--set", "part=" + part, "--set-string", "env.RUN=run1,env.REPO_URL=https://git.example.com/a.git,env.REPO_COMMIT=" + COMMIT],
                              cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout
         return [d for d in yaml.safe_load_all(out) if d]
 
@@ -209,17 +300,51 @@ class Chart(unittest.TestCase):
             jobs = {d["metadata"]["name"]: d for d in docs if d["kind"] == "Job"}
             for d in jobs.values():
                 pod = d["spec"]["template"]["spec"]
-                self.assertEqual("installer", pod["serviceAccountName"])
+                self.assertEqual("installer-guard" if "close" in d["metadata"]["name"] else "installer", pod["serviceAccountName"])
                 text = json.dumps(d)
                 self.assertNotIn("--token", text)
                 self.assertNotIn("secretRef", text, "no Job of the installer gets a key")
+                self.assertNotIn("configMapRef", text, "settings that can change after the Job was made")
                 self.assertTrue(all(c["securityContext"]["runAsNonRoot"] for c in pod["containers"]))
             close = jobs["install-close-" + part]
             self.assertEqual("PostSync,SyncFail", close["metadata"]["annotations"]["argocd.argoproj.io/hook"])
-            binding, = [d for d in docs if d["kind"] == "ClusterRoleBinding"]
-            self.assertIn(binding["metadata"]["name"], close["spec"]["template"]["spec"]["containers"][0]["command"])
+            admin = [d["metadata"]["name"] for d in docs if d["kind"] == "ClusterRoleBinding" and d["roleRef"]["name"] == "cluster-admin"]
+            self.assertEqual(["dust-installer-" + part], admin)
+            self.assertIn("b=%s\n" % admin[0], close["spec"]["template"]["spec"]["containers"][0]["args"][0])
             for s in steps:
                 self.assertEqual(s["part"] == part, "install-" + s["name"] in jobs)
+                if s["part"] == part:
+                    job = jobs["install-" + s["name"]]
+                    self.assertEqual(("run1", COMMIT), tuple(job["metadata"]["annotations"]["dust-install/" + k] for k in ("run", "commit")))
+                    env = {e["name"]: e["value"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+                    self.assertEqual((COMMIT, "https://git.example.com/a.git"), (env["REPO_COMMIT"], env["REPO_URL"]))
+
+    def test_the_guard_takes_the_admin_right_away(self):
+        docs = self.render("base")
+        cron = next(d for d in docs if d["kind"] == "CronJob")
+        pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        self.assertEqual("installer-guard", pod["serviceAccountName"])
+        role = next(d for d in docs if d["kind"] == "ClusterRole")
+        self.assertEqual([["get", "delete"]], [rule["verbs"] for rule in role["rules"]])
+        with open(os.path.join(ROOT, "install.sh")) as f:
+            limit = re.search(r"^ADMIN_S=(\d+)", f.read(), re.M)[1]
+        script = pod["containers"][0]["args"][0]
+        self.assertIn('-ge %s ]' % limit, script)
+        NAMES = ("base", "gateway", "again")
+        for age, busy, gone in ((60, "", ()), (400, "", NAMES), (400, "work", ()), (400, "error", ()), (15000, "work", NAMES), (15000, "error", NAMES)):
+            with tempfile.TemporaryDirectory() as d:
+                for name, text in (("oc", FAKE), ("date", '#!/bin/sh\n[ "$1" = +%%s ] && echo 100000 || echo %d\n' % (100000 - age))):
+                    with open(d + "/" + name, "w") as f:
+                        f.write(text)
+                    os.chmod(d + "/" + name, 0o755)
+                code = 1 if busy == "error" else 0
+                with open(d + "/state.json", "w") as f:
+                    json.dump([["get clusterrolebinding", 0, "2026-01-01T00:00:00Z"], ["get application", code, "/Running" if busy else "/Failed"],
+                               ["get jobs", code, "1" if busy else ""]], f)
+                r = subprocess.run(["bash", "-c", script], env={"PATH": d + ":/usr/bin:/bin"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+                with open(d + "/calls") as f:
+                    deleted = [json.loads(line)["args"].split()[2] for line in f if '"delete ' in line]
+                self.assertEqual((0, ["dust-installer-" + n for n in gone]), (r.returncode, deleted), (age, busy, r.stdout))
 
     def test_a_job_uses_only_the_named_commit(self):
         """Runs the start of a step's Job against a local repository in which the branch has moved on."""
@@ -251,40 +376,68 @@ class Chart(unittest.TestCase):
 
 class Operators(unittest.TestCase):
     """scripts/ensure-operators.py with a fake oc."""
-    def run_it(self, channel):
+    PIN = "rhods-operator.3.5.4"
+
+    def run_it(self, channel=(PIN,), subs=(), csvs=(), live=PIN, catalog=0):
+        """subs and csvs: what is there before. live: the version the cluster reports after the start."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        with open(d + "/oc", "w") as f:
-            f.write(FAKE)
-        os.chmod(d + "/oc", 0o755)
-        empty = json.dumps({"items": []})
-        catalog = {"items": [{"metadata": {"name": "rhods-operator"}, "status": {"channels": [
-            {"name": "stable-3.x", "entries": [{"name": n} for n in channel]}]}}]}
-        sub = {"metadata": {"name": "rhods-operator"}, "spec": {"name": "rhods-operator", "installPlanApproval": "Manual", "startingCSV": "rhods-operator.3.5.4"},
-               "status": {"installedCSV": "rhods-operator.3.5.4"}}
-        plans = {"items": [{"metadata": {"name": "p1"}, "spec": {"approved": False, "clusterServiceVersionNames": ["rhods-operator.3.5.4"]}},
-                           {"metadata": {"name": "p2"}, "spec": {"approved": False, "clusterServiceVersionNames": ["rhods-operator.3.5.5"]}}]}
+        for name in ("oc", "sleep"):
+            with open(d + "/" + name, "w") as f:
+                f.write(FAKE)
+            os.chmod(d + "/" + name, 0o755)
+        lst = lambda items: json.dumps({"items": list(items)})
+        offers = {"metadata": {"name": "rhods-operator"}, "status": {"channels": [{"name": "stable-3.x", "entries": [{"name": n} for n in channel]}]}}
+        plans = [{"metadata": {"name": "p%d" % n}, "spec": {"approved": False, "clusterServiceVersionNames": ["rhods-operator.3.5.%d" % n]}} for n in (4, 5)]
         with open(d + "/state.json", "w") as f:
-            json.dump([["get packagemanifests", 0, json.dumps(catalog)], ["get ns", 0, "default"], ["-A", 0, empty],
-                       ["get subscriptions", 0, json.dumps({"items": [sub]})], ["get installplans", 0, json.dumps(plans)],
-                       ["get csv", 0, "Succeeded"]], f)
+            json.dump([["get packagemanifests", catalog, lst([offers])], ["get ns", 0, "default"], ["get subscriptions.* -A", 0, lst(subs)],
+                       ["get clusterserviceversions.* -A", 0, lst(csvs)], ["-A", 0, lst([])],
+                       # after the start: no version at first, so that a plan is approved, then the live one
+                       ["get subscriptions", 0, lst([self.sub(live)])], ["get installplans", 0, lst(plans)], ["get csv", 0, "Succeeded"]], f)
         with open(os.path.join(ROOT, "gitops/bootstrap/operators/rhoai.yaml")) as f:
             wanted = f.read()
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts/ensure-operators.py")], env={"PATH": d + ":/usr/bin:/bin"}, input=wanted,
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts/ensure-operators.py")], input=wanted, env={"PATH": d + ":/usr/bin:/bin", "OPERATOR_DEADLINE_S": "0"},
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         with open(d + "/calls") as f:
             return r, [json.loads(line)["args"] for line in f]
 
-    def test_only_the_fixed_version_is_approved(self):
-        r, calls = self.run_it(["rhods-operator.3.5.5", "rhods-operator.3.5.4"])
-        self.assertEqual(0, r.returncode, r.stdout)
-        self.assertEqual(["p1"], [re.search(r"installplan (\S+)", c)[1] for c in calls if c.startswith("patch installplan")])
+    def sub(self, version, approval="Manual", starting=PIN):
+        return {"metadata": {"name": "rhods-operator", "namespace": "redhat-ods-operator"}, "status": {"installedCSV": version} if version else {},
+                "spec": {"name": "rhods-operator", "installPlanApproval": approval, "startingCSV": starting}}
 
-    def test_a_version_that_is_not_offered_stops_at_once(self):
-        r, calls = self.run_it(["rhods-operator.3.5.5"])
+    def test_only_the_fixed_version_is_approved(self):
+        # the live Subscription names a newer version: the version in this repository decides
+        old = self.sub
+        self.sub = lambda version, **kw: old(None, starting="rhods-operator.3.5.5")
+        r, calls = self.run_it(["rhods-operator.3.5.5", self.PIN])
+        self.assertEqual(["p4"], [re.search(r"installplan (\S+)", c)[1] for c in calls if c.startswith("patch installplan")], r.stdout)
+        self.assertEqual(1, r.returncode, "it never reported the version")
+        self.sub = old
+        r, _ = self.run_it()
+        self.assertEqual(0, r.returncode, r.stdout)
+
+    def test_another_version_ends_in_an_error(self):
+        r, calls = self.run_it(live="rhods-operator.3.5.5")
         self.assertEqual(1, r.returncode)
-        self.assertIn("does not offer rhods-operator.3.5.4. It offers: rhods-operator.3.5.5", r.stdout)
-        self.assertFalse(any(c.startswith("apply") for c in calls))
+        self.assertIn("it runs as rhods-operator.3.5.5", r.stdout)
+        self.assertFalse(any(c.startswith("patch") for c in calls))
+
+    def test_what_stops_before_any_change(self):
+        csv = lambda name, phase="Succeeded": {"metadata": {"name": name, "namespace": "x", "labels": {"operators.coreos.com/rhods-operator.x": ""}}, "status": {"phase": phase}}
+        for kw, message in ((dict(channel=["rhods-operator.3.5.5"]), "does not offer rhods-operator.3.5.4. It offers: rhods-operator.3.5.5"),
+                            (dict(catalog=1), "cannot be read"),
+                            (dict(subs=[self.sub("rhods-operator.3.5.5")]), "as rhods-operator.3.5.5. This demo needs"),
+                            (dict(subs=[self.sub(None, starting="rhods-operator.3.5.5")]), "as rhods-operator.3.5.5. This demo needs"),
+                            (dict(subs=[self.sub(self.PIN, approval="Automatic")]), "it updates itself"),
+                            (dict(csvs=[csv("rhods-operator.3.5.5")]), "This demo needs"), (dict(csvs=[csv(self.PIN, "Failed")]), "(Failed)")):
+            r, calls = self.run_it(**kw)
+            self.assertEqual(1, r.returncode, message)
+            self.assertIn(message, r.stdout)
+            self.assertFalse(any(c.startswith(("apply", "patch", "delete")) for c in calls))
+        for kw in (dict(subs=[self.sub(self.PIN)]), dict(csvs=[csv(self.PIN)])):
+            r, calls = self.run_it(**kw)
+            self.assertEqual(0, r.returncode, r.stdout)
+            self.assertFalse(any(c.startswith(("apply", "patch")) for c in calls))
 
 
 class OpenShiftAI(unittest.TestCase):
@@ -324,6 +477,16 @@ class OpenShiftAI(unittest.TestCase):
         self.assertNotIn("Removed", patch)
         self.assertIn("parts that are on: dashboard ray", r.stdout)
 
+    def test_the_model_registry_is_not_moved(self):
+        r, calls = self.run_it([["registriesNamespace", 0, "Managed elsewhere"], ["get datasciencecluster -o", 0, "mine"], self.SHOW])
+        self.assertEqual(1, r.returncode)
+        self.assertIn("in namespace elsewhere", r.stdout)
+        self.assertFalse(any(c["args"].startswith("patch") for c in calls))
+
+    def test_an_unreadable_list_of_parts_is_an_error(self):
+        r, _ = self.run_it([["conditions", 0, "True/2/2"], ["get datasciencecluster -o", 0, "mine"], ["-o json$", 1, "timeout"]])
+        self.assertNotEqual(0, r.returncode)
+
     def test_ready_for_older_settings_is_not_ready(self):
         r, _ = self.run_it([["conditions", 0, "True/2/1"], ["get datasciencecluster -o", 0, "mine"], self.SHOW])
         self.assertEqual(1, r.returncode)
@@ -340,11 +503,14 @@ if __name__ == "__main__":   # every test has its own folder and its own fakes, 
         result = unittest.TestResult()
         test.run(result)
         return test, result.failures + result.errors
+    tests = [t for t in each(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])) if re.search("|".join(sys.argv[1:]), t.id())]
     with ThreadPoolExecutor(4) as pool:
-        done = list(pool.map(one, each(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"]))))
+        done = list(pool.map(one, tests))
     for test, problems in done:
         for _, text in problems:
             print("FAIL %s\n%s" % (test.id(), text))
+    if not done:
+        print("no test with that name")
     failed = sum(1 for _, problems in done if problems)
     print("%d tests, %d failed" % (len(done), failed))
     sys.exit(1 if failed or not done else 0)

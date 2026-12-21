@@ -7,11 +7,15 @@
 # Settings: install.env (see install.env.example), or the file named in INSTALL_ENV.
 # A model key goes from install.env to one Secret, through standard input. It is never an argument, a setting of Argo CD,
 # or part of any output, and no Job of the installer gets it.
+# Rights: the account of the steps is cluster admin while they run. The CronJob install-guard takes that away in the
+# cluster, also when this script is gone. Argo CD's controller becomes cluster admin and stays it: it creates the demo's
+# namespaces, roles and operators' objects.
 { set +xva; } 2>/dev/null   # tracing would print the keys, and exporting would hand them to every program
 set -euo pipefail
 cd "$(dirname "$0")"
 NS=dust-install GNS=openshift-gitops KEYNS=models-as-a-service
 PARTS="base"
+ADMIN_S=14400   # seconds: the longest an install may take and keep the admin right (also in templates/installer.yaml)
 die() { echo "install.sh: $*" >&2; exit 1; }
 
 MODE=all STEP=""
@@ -46,33 +50,87 @@ read_settings() {   # reads, never runs, the file. A bad line is named by its nu
 SETTINGS="${INSTALL_ENV:-install.env}"
 read_settings "$SETTINGS"
 
-HOST="" PORT="" BASEPATH=""
-split_endpoint() {   # $1 name of the setting: sets HOST, PORT and BASEPATH
-  local v="${!1}"
-  [[ "$v" =~ ^https://([A-Za-z0-9.-]+)(:([0-9]+))?(/[A-Za-z0-9._/-]*)?$ ]] || die "$1 must look like https://host/v1, without a name or key in it"
-  HOST="${BASH_REMATCH[1]}" PORT="${BASH_REMATCH[3]:-443}" BASEPATH="${BASH_REMATCH[4]:-}"
-  BASEPATH="${BASEPATH%/}"
-}
-model_settings() {   # $1 prefix: 0 when all three are set, 1 when none is, stops when some are missing
-  local e="$1_ENDPOINT" k="$1_KEY" m="$1_MODEL"
+VALUES=""
+add() { VALUES="$VALUES
+          $1: \"$2\""; }
+model_settings() {   # $1 prefix of the settings, $2 of the values: 1 when it is not filled in, stops when it is wrong
+  local e="$1_ENDPOINT" k="$1_KEY" m="$1_MODEL" path
   [ -n "${!k:-}${!m:-}" ] || return 1   # the example fills in only the address
   [ -n "${!e:-}" ] && [ -n "${!k:-}" ] && [ -n "${!m:-}" ] || die "$e, $k and $m belong together: set all three"
   [[ "${!k}" != *" "* ]] || die "$k has a space in it"
   [[ "${!m}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "$m holds a character that is not allowed"
+  [[ "${!e}" =~ ^https://([A-Za-z0-9.-]+)(:([0-9]+))?(/[A-Za-z0-9._/-]*)?$ ]] || die "$e must look like https://host/v1, without a name or key in it"
+  path="${BASH_REMATCH[4]:-}"
+  add "$2_HOST" "${BASH_REMATCH[1]}"; add "$2_PORT" "${BASH_REMATCH[3]:-443}"
+  add "$2_PATH" "${path%/}/chat/completions"; add "$2_MODEL" "${!m}"
 }
 MAIN="" SECOND=""
-if model_settings PROVIDER; then MAIN=yes; fi
-if model_settings PROVIDER_FALLBACK; then SECOND=yes; fi
+if model_settings PROVIDER MAIN; then MAIN=yes; fi
+if model_settings PROVIDER_FALLBACK SECOND; then SECOND=yes; fi
 [ -z "$SECOND" ] || [ -n "$MAIN" ] || die "PROVIDER_FALLBACK_* is set but PROVIDER_* is not"
+[ "$STEP" != secrets ] || [ -n "$MAIN" ] || die "PROVIDER_* is not filled in"
+REPO_REVISION="${REPO_REVISION:-main}"
+[[ "${REPO_URL:-}" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || die "REPO_URL must be an https address without a name or key in it"
+[[ "$REPO_REVISION" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "REPO_REVISION is not a branch, tag or commit"
 
 command -v oc >/dev/null || die "oc is missing"
 [ "$(oc auth can-i '*' '*' --all-namespaces 2>/dev/null)" = yes ] || die "sign in with oc as a cluster admin first"
 
+# ---- one run at a time, and what the cluster says ----------------------------------------------------------------
+# Every run has its own name. It is in the settings of the application, in every Job and in the sync itself, so a result
+# or a Job of another run is never taken for this one.
+RUN="$(date -u +%Y%m%d%H%M%S)-$RANDOM$RANDOM" LOCKED=""
+app_state() {   # $1 application: "seen|user of a waiting sync|phase|run of the sync|commit of the sync|run in the settings|commit in the settings|message"
+  oc get application "$1" -n $GNS --ignore-not-found -o jsonpath='seen|{.operation.initiatedBy.username}|{.status.operationState.phase}|{.status.operationState.operation.info[?(@.name=="run")].value}|{.status.operationState.syncResult.revision}|{.spec.source.helm.valuesObject.env.RUN}|{.spec.source.targetRevision}|{.status.operationState.message}' 2>/dev/null
+}
+lock() {
+  local out app jobs op phase rest
+  oc get ns $NS >/dev/null 2>&1 || oc create ns $NS >/dev/null || die "cannot create namespace $NS"
+  oc create configmap install-lock -n $NS --from-literal=run="$RUN" >/dev/null 2>&1 \
+    || die "another install.sh is at work, or one was killed. If none is: oc delete configmap install-lock -n $NS"
+  LOCKED=yes
+  out="$(oc get crd applications.argoproj.io --ignore-not-found -o name)" || die "cannot read the cluster"
+  if [ -n "$out" ]; then
+    for app in dust dust-gateway; do
+      out="$(app_state "$app")" || die "cannot read application $app"
+      IFS='|' read -r _ op phase rest <<<"$out"
+      [ -z "$op" ] && [ "$phase" != Running ] || die "application $app is still being installed. Try again when that ends"
+    done
+  fi
+  jobs="$(oc get jobs -n $NS -l dust-install/again -o jsonpath='{.items[*].status.active}')" || die "cannot read the Jobs in $NS"
+  [ -z "$jobs" ] || die "a single step is still running. Try again when it ends"
+}
+on_exit() { [ -z "$LOCKED" ] || oc delete configmap install-lock -n $NS --ignore-not-found >/dev/null 2>&1 || true; }
+trap on_exit EXIT
+STARTED=""
+interrupted() {
+  [ -z "$STARTED" ] || echo "Stopped watching. The work goes on in the cluster, and the admin right goes when it ends, at the latest after $((ADMIN_S / 3600)) hours." >&2
+  exit 130
+}
+trap interrupted INT TERM HUP
+release() {   # $1 binding: takes the admin right away and makes sure
+  local left
+  if oc delete clusterrolebinding "$1" --ignore-not-found >/dev/null 2>&1 \
+    && left="$(oc get clusterrolebinding "$1" --ignore-not-found -o name 2>/dev/null)" && [ -z "$left" ]; then return 0; fi
+  echo "install.sh: could not confirm that the installer's admin right is gone. Run: oc delete clusterrolebinding $1" >&2
+  return 1
+}
+warnings() {   # $1 Job: prints its warnings. 1 when there are some or the log cannot be read
+  local log
+  log="$(oc logs "job/$1" -n $NS 2>/dev/null)" || { echo "WARN: the log of Job $1 cannot be read"; return 1; }
+  log="$(grep -A1 '^WARN:' <<<"$log" | grep -v '^--$')" || return 0
+  printf '%s\n' "$log"; return 1
+}
+
 # ---- the model keys ----------------------------------------------------------------------------------------------
 put_key() {   # $1 Secret, $2 name of the setting. The answer of oc can hold the key, so none of it is shown
-  printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"%s","namespace":"%s","labels":{"inference.llm-d.ai/ipp-managed":"true"}},"stringData":{"api-key":"%s"}}' \
-    "$1" "$KEYNS" "${!2}" | oc apply --server-side --force-conflicts --field-manager=dust-install -f - >/dev/null 2>&1 \
-    || die "could not write Secret $1 in $KEYNS"
+  local owner
+  owner="$(oc get secret "$1" -n $KEYNS --ignore-not-found -o jsonpath='there {.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)" \
+    || die "cannot read Secret $1 in $KEYNS"
+  case "$owner" in ""|"there dust-install") ;; *) die "Secret $1 in $KEYNS was not made by this installer. Nothing is changed";; esac
+  printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"%s","namespace":"%s","labels":{"inference.llm-d.ai/ipp-managed":"true","app.kubernetes.io/managed-by":"dust-install"}},"stringData":{"api-key":"%s"}}' \
+    "$1" "$KEYNS" "${!2}" | oc apply --server-side --field-manager=dust-install -f - >/dev/null 2>&1 \
+    || die "could not write Secret $1 in $KEYNS (no right to, or something else changed it)"
   echo "Secret $1: written"
 }
 write_keys() {
@@ -83,42 +141,53 @@ write_keys() {
   put_key maas-upstream-main PROVIDER_KEY
   [ -z "$SECOND" ] || put_key maas-upstream-second PROVIDER_FALLBACK_KEY
 }
-if [ "$STEP" = secrets ]; then
-  [ -n "$MAIN" ] || die "PROVIDER_* is not filled in"
-  write_keys
-  oc get job install-secrets -n $NS >/dev/null 2>&1 || exit 0
-fi
 
 # ---- one step ----------------------------------------------------------------------------------------------------
-job_done() { oc get job "$1" -n $NS -o jsonpath='{.status.succeeded}/{.status.failed}/{.status.active}' 2>/dev/null || true; }
 if [ "$MODE" = step ]; then
   # The Job of the last install, started again: same commit, same settings.
-  part="$(oc get job "install-$STEP" -n $NS -o jsonpath='{.metadata.annotations.dust-install/part}' 2>/dev/null)" \
-    || die "there is no step $STEP in the cluster. Run ./install.sh first"
-  case "$part" in base|gateway) ;; *) die "$STEP is not a step of the installer";; esac
-  j="again-$STEP" b="dust-installer-again"
-  get() { oc get job "install-$STEP" -n $NS -o jsonpath="$1"; }
-  spec="$(printf '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"%s","namespace":"%s"},"spec":{"backoffLimit":0,"activeDeadlineSeconds":%s,"template":{"metadata":{"labels":{"dust-install/step":"%s"}},"spec":%s}}}' \
-    "$j" "$NS" "$(get '{.spec.activeDeadlineSeconds}')" "$STEP" "$(get '{.spec.template.spec}')")"
-  oc delete job "$j" -n $NS --ignore-not-found --wait >/dev/null
-  trap 'oc delete clusterrolebinding $b --ignore-not-found >/dev/null' EXIT   # the step is over: no admin right left
-  trap 'exit 130' INT TERM
-  oc create clusterrolebinding $b --clusterrole=cluster-admin --serviceaccount=$NS:installer --dry-run=client -o yaml | oc apply -f - >/dev/null
-  printf '%s' "$spec" | oc create -f - >/dev/null
-  echo "step $STEP runs again (Job $j)"
+  lock
+  if [ "$STEP" = secrets ]; then
+    write_keys
+    there="$(oc get job install-secrets -n $NS --ignore-not-found -o name)" || die "cannot read the Jobs in $NS"
+    [ -n "$there" ] || exit 0
+  fi
+  old="$(oc get job "install-$STEP" -n $NS --ignore-not-found -o jsonpath='{.metadata.annotations.dust-install/part}|{.metadata.annotations.dust-install/run}|{.metadata.annotations.dust-install/commit}|{.spec.activeDeadlineSeconds}')" \
+    || die "cannot read the Jobs in $NS"
+  IFS='|' read -r part run commit deadline <<<"$old"
+  case "$part" in base) app=dust;; gateway) app=dust-gateway;; *) die "there is no step $STEP in the cluster. Run ./install.sh first";; esac
+  state="$(app_state "$app")" || die "cannot read application $app"
+  IFS='|' read -r seen _ _ srun srev arun arev _ <<<"$state"
+  [ "$seen" = seen ] && [ -n "$run" ] && [ -n "$commit" ] && [ "$run|$commit" = "$srun|$srev" ] && [ "$run|$commit" = "$arun|$arev" ] \
+    || die "step $STEP in the cluster is not from the last install. Run ./install.sh"
+  suspended="$(oc get cronjob install-guard -n $NS -o jsonpath='{.spec.suspend}')" && [ "$suspended" != true ] \
+    || die "the CronJob install-guard is missing or off, so nothing would take the admin right away. Run ./install.sh"
+  pod="$(oc get job "install-$STEP" -n $NS -o jsonpath='{.spec.template.spec}')" && [ -n "$pod" ] || die "cannot read Job install-$STEP"
+  j="again-$STEP" b=dust-installer-again
+  oc delete job "$j" -n $NS --ignore-not-found --wait >/dev/null || die "cannot remove the old Job $j"
+  release $b || exit 1   # a new binding, so that its age is that of this run
+  STARTED=yes
+  oc create clusterrolebinding $b --clusterrole=cluster-admin --serviceaccount=$NS:installer >/dev/null || die "cannot give the installer its right"
+  printf '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"%s","namespace":"%s","labels":{"dust-install/again":"%s"}},"spec":{"backoffLimit":0,"activeDeadlineSeconds":%s,"template":{"metadata":{"labels":{"dust-install/step":"%s"}},"spec":%s}}}' \
+    "$j" "$NS" "$STEP" "$deadline" "$STEP" "$pod" | oc create -f - >/dev/null || { release $b || true; die "cannot start Job $j"; }
+  echo "step $STEP runs again (Job $j, commit $commit)"
   for i in $(seq 1 60); do oc logs "job/$j" -n $NS --tail=1 >/dev/null 2>&1 && break; sleep 5; done
-  oc logs -f "job/$j" -n $NS || true
-  while :; do
-    case "$(job_done "$j")" in 1/*) echo "step $STEP: done"; exit 0;; */1/*) die "step $STEP failed: oc logs job/$j -n $NS";; esac
-    [ -n "$(oc get job "$j" -n $NS -o name 2>/dev/null)" ] || die "Job $j is gone"
-    sleep 5
+  oc logs -f "job/$j" -n $NS 2>/dev/null || true
+  missed=0 result=""
+  while [ -z "$result" ]; do
+    if st="$(oc get job "$j" -n $NS -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null)"; then
+      missed=0; case "$st" in 1/*) result=done;; */1) result=failed;; esac
+    elif missed=$((missed + 1)); [ $missed -ge 5 ]; then result=unknown; fi
+    [ "$SECONDS" -lt "${WATCH_LIMIT_S:-$ADMIN_S}" ] || result=unknown
+    [ -n "$result" ] || sleep 5
   done
+  [ "$result" != unknown ] || die "cannot tell how step $STEP ended: oc get job $j -n $NS. The admin right goes when it ends, at the latest after $((ADMIN_S / 3600)) hours"
+  release $b || result="$result, but its admin right may still be there"
+  [ "$result" = done ] || die "step $STEP: $result. See: oc logs job/$j -n $NS"
+  warnings "$j" >/dev/null || die "step $STEP is not complete, see its WARN above"
+  echo "step $STEP: done"; exit 0
 fi
 
 # ---- the commit --------------------------------------------------------------------------------------------------
-REPO_REVISION="${REPO_REVISION:-main}"
-[[ "${REPO_URL:-}" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || die "REPO_URL must be an https address without a name or key in it"
-[[ "$REPO_REVISION" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "REPO_REVISION is not a branch, tag or commit"
 if [[ "$REPO_REVISION" =~ ^[0-9a-f]{40}$ ]]; then REPO_COMMIT="$REPO_REVISION"
 else
   command -v git >/dev/null || die "git is missing"
@@ -131,7 +200,9 @@ else
   [[ "$REPO_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "$REPO_URL has no branch or tag $REPO_REVISION"
 fi
 CLUSTER_DOMAIN="$(oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}')"
-echo "Repository $REPO_URL, commit $REPO_COMMIT"
+[ -n "$CLUSTER_DOMAIN" ] || die "cannot read the domain of the cluster"
+echo "Repository $REPO_URL, commit $REPO_COMMIT, run $RUN"
+lock
 
 # ---- OpenShift GitOps --------------------------------------------------------------------------------------------
 echo "==> OpenShift GitOps"
@@ -147,6 +218,7 @@ YAML
     echo "$(date +%T) waiting for the operator ($i/45)"; sleep 20; done
 fi
 oc rollout status deploy/openshift-gitops-server -n $GNS --timeout=600s
+echo "Argo CD's controller is cluster admin from now on, also after this install."
 oc adm policy add-cluster-role-to-user cluster-admin -z openshift-gitops-argocd-application-controller -n $GNS >/dev/null
 # With OpenShift AI on the cluster the controller stalls at its default of 2 GB.
 limit="$(oc get argocd openshift-gitops -n $GNS -o jsonpath='{.spec.controller.resources.limits.memory}')" small=""
@@ -162,26 +234,12 @@ fi
 
 echo "==> Model keys"
 write_keys
-oc get ns $NS >/dev/null 2>&1 || oc create ns $NS >/dev/null
 
 # ---- the applications --------------------------------------------------------------------------------------------
-VALUES=""
-add() { VALUES="$VALUES
-          $1: \"$2\""; }
-add REPO_URL "$REPO_URL"; add REPO_COMMIT "$REPO_COMMIT"; add CLUSTER_DOMAIN "$CLUSTER_DOMAIN"
+add REPO_URL "$REPO_URL"; add REPO_COMMIT "$REPO_COMMIT"; add RUN "$RUN"; add CLUSTER_DOMAIN "$CLUSTER_DOMAIN"
 add DUST_VIEWERS "${DUST_VIEWERS:-}"; add DUST_PRESENTERS "${DUST_PRESENTERS:-}"
-if [ -n "$MAIN" ]; then
-  split_endpoint PROVIDER_ENDPOINT
-  add MAIN_HOST "$HOST"; add MAIN_PORT "$PORT"; add MAIN_PATH "$BASEPATH/chat/completions"; add MAIN_MODEL "$PROVIDER_MODEL"
-fi
-if [ -n "$SECOND" ]; then
-  split_endpoint PROVIDER_FALLBACK_ENDPOINT
-  add SECOND_HOST "$HOST"; add SECOND_PORT "$PORT"; add SECOND_PATH "$BASEPATH/chat/completions"; add SECOND_MODEL "$PROVIDER_FALLBACK_MODEL"
-fi
 start() {   # $1 application, $2 part
-  local running="$(oc get application "$1" -n $GNS -o jsonpath='{.operation}' 2>/dev/null || true)"
-  [ -z "$running" ] || { echo "$1 is already being installed: watching that one"; return; }
-  oc apply -f - >/dev/null <<YAML
+  oc apply -f - >/dev/null <<YAML || die "cannot write application $1"
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata: {name: $1, namespace: $GNS}
@@ -198,33 +256,42 @@ spec:
         env:$VALUES
   # No automatic sync: a sync runs every step, so only install.sh starts one.
 YAML
+  STARTED=yes
   oc patch application "$1" -n $GNS --type merge \
-    -p '{"operation":{"initiatedBy":{"username":"install.sh"},"sync":{"syncStrategy":{"hook":{}}}}}' >/dev/null
+    -p '{"operation":{"initiatedBy":{"username":"install.sh"},"info":[{"name":"run","value":"'"$RUN"'"}],"sync":{"revision":"'"$REPO_COMMIT"'","syncStrategy":{"hook":{}}}}}' >/dev/null \
+    || die "cannot start the sync of $1"
 }
-watch() {   # $1 application, $2 part: returns 1 when it failed
-  local op phase line s st cur msg last=""
+job_state() { oc get job "$1" -n $NS -o jsonpath='{.metadata.annotations.dust-install/run}/{.status.succeeded}/{.status.failed}/{.status.active}' 2>/dev/null || true; }   # for the screen only
+watch() {   # $1 application, $2 part. 0: this run succeeded. 1: it failed. 2: cannot tell
+  local state seen op phase run rev msg missed=0 line s st cur last=""
   while :; do
-    op="$(oc get application "$1" -n $GNS -o jsonpath='{.operation.sync}')"
-    phase="$(oc get application "$1" -n $GNS -o jsonpath='{.status.operationState.phase}')"
+    if state="$(app_state "$1")" && [ -n "$state" ]; then
+      IFS='|' read -r seen op phase run rev _ _ msg <<<"$state"
+      if [ -z "$op" ] && [ "$phase" != Running ]; then
+        if [ "$run" = "$RUN" ]; then
+          case "$phase" in
+            Succeeded) [ "$rev" = "$REPO_COMMIT" ] && return 0; echo "$1 was installed from commit ${rev:-unknown}, not from the one asked for"; return 1;;
+            Failed|Error)
+              echo "$1 stopped: $msg"
+              for s in $(steps "$2"); do
+                case "$(job_state "install-$s")" in "$RUN"/1/*) ;; "$RUN"/*/1/*) echo "--- step $s, last lines:"; oc logs "job/install-$s" -n $NS --tail=30 2>/dev/null || true;; esac
+              done
+              return 1;;
+          esac
+        fi
+        missed=$((missed + 1))   # nothing waits and the result is not ours: right after the start, or another sync
+      else missed=0; fi
+    else missed=$((missed + 1)); phase=unknown; fi
+    [ "$missed" -lt 6 ] || { echo "the status of $1 cannot be read, or belongs to another run"; return 2; }
+    [ "$SECONDS" -lt "${WATCH_LIMIT_S:-$ADMIN_S}" ] || { echo "$1 is not finished after $((SECONDS / 60)) minutes"; return 2; }
     line="" cur=""
     for s in $(steps "$2"); do
-      st="$(job_done "install-$s")"
-      case "$st" in 1/*) line="$line $s:done";; */1/*) line="$line $s:FAILED";; */*/1) line="$line $s:running"; cur=$s;; esac
+      st="$(job_state "install-$s")"
+      case "$st" in "$RUN"/1/*) line="$line $s:done";; "$RUN"/*/1/*) line="$line $s:FAILED";; "$RUN"/*/*/1) line="$line $s:running"; cur=$s;; esac
     done
-    msg="$(date +%T) ${phase:-Pending}:${line:- starting}"
-    [ -z "$cur" ] || msg="$msg | $(oc logs "job/install-$cur" -n $NS --tail=1 2>/dev/null | cut -c1-120)"
-    [ "$msg" = "$last" ] || echo "$msg"; last="$msg"
-    if [ -z "$op" ]; then
-      case "$phase" in
-        Succeeded) return 0;;
-        Failed|Error)
-          echo "$1 stopped: $(oc get application "$1" -n $GNS -o jsonpath='{.status.operationState.message}')"
-          for s in $(steps "$2"); do
-            case "$(job_done "install-$s")" in 1/*|*/*/1) ;; */1/*) echo "--- step $s, last lines:"; oc logs "job/install-$s" -n $NS --tail=30 2>/dev/null || true;; esac
-          done
-          return 1;;
-      esac
-    fi
+    st="${phase:-Pending}:${line:- starting}"
+    [ -z "$cur" ] || st="$st | $(oc logs "job/install-$cur" -n $NS --tail=1 2>/dev/null | cut -c1-120)"
+    [ "$st" = "$last" ] || echo "$(date +%T) $st"; last="$st"
     sleep "${WATCH_S:-20}"
   done
 }
@@ -234,10 +301,12 @@ for part in $PARTS; do
   app=dust; [ "$part" = base ] || app="dust-$part"
   echo "==> Application $app, https://$(oc get route openshift-gitops-server -n $GNS -o jsonpath='{.spec.host}')/applications/$GNS/$app"
   start "$app" "$part"
-  watch "$app" "$part" || bad="$bad $app"
-  oc delete clusterrolebinding "dust-installer-$part" --ignore-not-found >/dev/null   # the last Job does this too
-  [ -z "$bad" ] || [ "$part" != base ] || break
+  rc=0; watch "$app" "$part" || rc=$?
+  # Unknown end: the work may still go on, so the right stays until install-guard sees that it is over.
+  [ $rc != 2 ] || die "cannot tell how $app ended. Look at it in Argo CD. The admin right goes when it ends, at the latest after $((ADMIN_S / 3600)) hours"
+  release "dust-installer-$part" || bad="$bad admin-right"
+  if [ $rc != 0 ]; then bad="$bad $app"; [ "$part" != base ] || break; fi
+  for s in $(steps "$part"); do [ $rc != 0 ] || warnings "install-$s" || bad="$bad $s"; done
 done
-for part in $PARTS; do for s in $(steps "$part"); do oc logs "job/install-$s" -n $NS 2>/dev/null | grep -A1 '^WARN:' | grep -v '^--$' || true; done; done
 [ -z "$bad" ] || die "not complete:$bad. Fix the cause and run ./install.sh again, or one step with --step"
 echo "Installed."

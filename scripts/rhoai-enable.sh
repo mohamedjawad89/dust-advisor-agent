@@ -41,10 +41,17 @@ print(json.dumps({"apiVersion": "datasciencecluster.opendatahub.io/" + sys.argv[
                   "metadata": {"name": "default-dsc"}, "spec": {"components": parts}}))
 PY
 else
+  # Moving the registry would take it away from whoever uses it.
+  new="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["spec"]["components"].get("modelregistry", {}).get("registriesNamespace", ""))' "$want")"
+  now="$(oc get datasciencecluster "$dsc" -o jsonpath='{.spec.components.modelregistry.managementState} {.spec.components.modelregistry.registriesNamespace}')"
+  if [ -n "$new" ] && [ "${now%% *}" = Managed ] && [ -n "${now#* }" ] && [ "${now#* }" != "$new" ]; then
+    echo "the model registry of this cluster is in namespace ${now#* }, this demo needs $new. Nothing is changed"; exit 1
+  fi
   echo "DataScienceCluster: $dsc is there, merging $want"
   oc patch datasciencecluster "$dsc" --type merge -p "$(python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$want")"
 fi
-echo "parts that are on: $(oc get datasciencecluster "$dsc" -o json | jq -r '[.spec.components | to_entries[] | select(.value.managementState == "Managed") | .key] | join(" ")')"
+on="$(oc get datasciencecluster "$dsc" -o json | jq -r '[.spec.components | to_entries[] | select(.value.managementState == "Managed") | .key] | join(" ")')"
+echo "parts that are on: ${on:?}"
 
 for i in $(seq 1 120); do
   state="$(oc get datasciencecluster "$dsc" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}/{.metadata.generation}/{.status.observedGeneration}')"

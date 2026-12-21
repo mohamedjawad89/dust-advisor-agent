@@ -7,4 +7,3 @@ Copied code
     scripts/ensure-operators.py
     scripts/install-step.sh
     scripts/rhoai-enable.sh
-    scripts/test/script-references-test.sh

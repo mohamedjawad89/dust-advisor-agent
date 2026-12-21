@@ -1,6 +1,6 @@
 {{- if not (has .Values.part (list "base" "gateway")) }}{{ fail "part must be base or gateway" }}{{ end }}
-# The steps install operators, so their account is cluster admin while an install runs. The last Job of each part removes
-# this binding, also after a failure, and the next run of install.sh brings it back.
+# The steps install operators, so their account is cluster admin while an install runs. The Job install-close removes this
+# binding at the end, install-guard does when that did not happen, and the next run of install.sh brings it back.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -17,16 +17,111 @@ metadata:
   namespace: dust-install
   annotations: {argocd.argoproj.io/sync-wave: "-10"}
 ---
+# Takes the installer's admin right away from inside the cluster, whatever became of install.sh and the other Jobs. Its
+# own account can remove exactly these three bindings and look whether an install is still running.
 apiVersion: v1
-kind: ConfigMap
+kind: ServiceAccount
 metadata:
-  name: install-values
+  name: installer-guard
   namespace: dust-install
-  annotations: {argocd.argoproj.io/sync-wave: "-10"}
-data:
-{{- range $k, $v := .Values.env }}
-  {{ $k }}: {{ toString $v | quote }}
-{{- end }}
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dust-installer-guard
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    resourceNames: [dust-installer-base, dust-installer-gateway, dust-installer-again]
+    verbs: [get, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dust-guard
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dust-installer-guard}
+subjects: [{kind: ServiceAccount, name: installer-guard, namespace: dust-install}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dust-installer-guard
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+rules: [{apiGroups: [batch], resources: [jobs], verbs: [get, list]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dust-installer-guard
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dust-installer-guard}
+subjects: [{kind: ServiceAccount, name: installer-guard, namespace: dust-install}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dust-installer-guard
+  namespace: openshift-gitops
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+rules: [{apiGroups: [argoproj.io], resources: [applications], resourceNames: [dust, dust-gateway], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dust-installer-guard
+  namespace: openshift-gitops
+  annotations: {argocd.argoproj.io/sync-wave: "-12"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dust-installer-guard}
+subjects: [{kind: ServiceAccount, name: installer-guard, namespace: dust-install}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: install-guard
+  namespace: dust-install
+  annotations: {argocd.argoproj.io/sync-wave: "-11"}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        spec:
+          serviceAccountName: installer-guard
+          restartPolicy: Never
+          containers:
+            - name: guard
+              image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+              command: [bash, -c]
+              args:
+                - |
+                  bad=0 now=$(date +%s)
+                  for b in base gateway again; do
+                    born=$(oc get clusterrolebinding "dust-installer-$b" --ignore-not-found -o jsonpath='{.metadata.creationTimestamp}') || { bad=1; continue; }
+                    [ -n "$born" ] || continue
+                    age=$((now - $(date -d "$born" +%s)))
+                    [ "$age" -ge 300 ] || continue   # just given: the work is about to start
+                    case $b in
+                      base) busy=$(oc get application dust -n openshift-gitops -o jsonpath='{.operation.initiatedBy.username}/{.status.operationState.phase}');;
+                      gateway) busy=$(oc get application dust-gateway -n openshift-gitops -o jsonpath='{.operation.initiatedBy.username}/{.status.operationState.phase}');;
+                      again) busy=$(oc get jobs -n dust-install -l dust-install/again -o jsonpath='{.items[*].status.active}');;
+                    esac || busy=unknown
+                    case "$busy" in ""|/|/Succeeded|/Failed|/Error) over=yes;; *) over="";; esac
+                    if [ -n "$over" ] || [ "$age" -ge 14400 ]; then   # 4 hours, ADMIN_S in install.sh
+                      oc delete clusterrolebinding "dust-installer-$b" --ignore-not-found || bad=1
+                    else echo "dust-installer-$b stays: $busy"; fi
+                  done
+                  exit $bad
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
 ---
 apiVersion: image.openshift.io/v1
 kind: ImageStream

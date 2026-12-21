@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # install-step.sh <step> : one step of the install. A Job in namespace dust-install runs it from a checked copy of one
-# commit (gitops/bootstrap/templates/jobs.yaml). It gets settings from the ConfigMap install-values and never a key.
-# A WARN names what to run again, and the install goes on. Only a step that the next ones need stops it.
+# commit (gitops/bootstrap/templates/jobs.yaml). Its settings are written in the Job, and it never gets a key.
+# A WARN names what to run again and the next steps still run, but install.sh ends with "not complete". Only a step that
+# the next ones need stops them.
 # Steps, in order: operators rhoai
 set -uo pipefail
 cd "$(dirname "$0")/.."

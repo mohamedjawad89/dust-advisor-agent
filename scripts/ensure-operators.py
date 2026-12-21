@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Detect-or-install every operator in a Subscription stream, then wait for all of them.
+"""Installs every operator in a stream of Subscriptions in exactly the version it names, then waits for all of them.
 
   oc kustomize gitops/bootstrap/operators | scripts/ensure-operators.py
 
-Per package it prints "already installed" (a Subscription or an OLM-installed CSV for that package in ANY
-namespace, so an operator the lab shipped is reused) or "installing" (Namespace if missing, OperatorGroup
-only when the namespace has none -- a second OperatorGroup breaks OLM for the namespace -- and the
-Subscription). A Subscription with installPlanApproval Manual + startingCSV gets exactly that InstallPlan
-approved (pins a version), and it is an error when the catalog does not offer that version. An operator that is
-already there in another version is used and named in a WARN. Then it polls every 30 s, printing each CSV phase, until all are Succeeded.
-Deadline 20 min (expected 2-10 min + 50 %). Exit 1 on a Failed CSV or the deadline, naming the package.
+Every Subscription must have startingCSV and manual approval. Before anything is changed it checks all of them:
+  - an operator that is there in another version, or on its way to one, is left alone and is an error
+  - the catalog must offer the version
+Then it creates what is missing (Namespace, an OperatorGroup only when the namespace has none, Subscription), approves
+only the InstallPlan of that version, and polls every 30 s until the operators run in that version.
+Deadline 20 min. Exit 1 names the package.
 """
 import json, os, subprocess, sys, time
 import yaml
@@ -25,8 +24,11 @@ def oc(*args, stdin=None, check=True):
 
 
 def items(kind, *selector):
-    out = oc("get", kind, "-A", *selector, "-o", "json", check=False)
-    return json.loads(out)["items"] if out.strip() else []
+    return json.loads(oc("get", kind, "-A", *selector, "-o", "json"))["items"]
+
+
+def items_in(kind, ns):
+    return json.loads(oc("get", kind, "-n", ns, "-o", "json"))["items"]
 
 
 def apply(doc):
@@ -54,105 +56,92 @@ def main():
     og_ns = by_ns("operatorgroups.operators.coreos.com")
     namespaces = set(oc("get", "ns", "-o", "jsonpath={.items[*].metadata.name}").split())
 
-    watch = {}  # pkg -> (namespace, wanted subscription or None)
+    plan, problems = {}, []   # package -> (namespace, version, Subscription to create or None)
     for want in subs_wanted:
-        pkg, ns = want["spec"]["name"], want["metadata"]["namespace"]
+        spec, ns = want["spec"], want["metadata"]["namespace"]
+        pkg, pin = spec["name"], spec.get("startingCSV")
+        if not pin or spec.get("installPlanApproval") != "Manual":
+            problems.append(f"{pkg}: no fixed version in the Subscription")
+            continue
         have = next((s for s in subs if s["spec"]["name"] == pkg), None)
-        pin = want["spec"].get("startingCSV")
+        csv = next((c for c in csvs if any(k.startswith(f"operators.coreos.com/{pkg}.") for k in c["metadata"].get("labels", {}))), None)
         if have:
-            hns = have["metadata"]["namespace"]
-            now = have.get("status", {}).get("installedCSV")
-            if pin and now and now != pin:
-                print(f"WARN: {pkg} is installed as {now}, this demo was written for {pin}")
-            print(f"already installed: {pkg} (Subscription in {hns}, {have.get('status', {}).get('installedCSV', 'installing')})")
-            cfg = want["spec"].get("config")
-            if cfg and have["spec"].get("config") != cfg:  # e.g. the operator's resources
-                oc("patch", "subscription", have["metadata"]["name"], "-n", hns, "--type", "merge",
-                   "-p", json.dumps({"spec": {"config": cfg}}))
-                print(f"  {pkg}: Subscription config set")
-            watch[pkg] = (hns, have)
+            hns, st = have["metadata"]["namespace"], have.get("status", {})
+            now = st.get("installedCSV") or have["spec"].get("startingCSV") or "a version it does not name"
+            if now != pin:
+                problems.append(f"{pkg} is already in {hns} as {now}. This demo needs {pin}. It is left as it is")
+            elif have["spec"].get("installPlanApproval") != "Manual":
+                problems.append(f"{pkg} is already in {hns} as {pin}, but it updates itself. Set its approval to Manual first")
+            else:
+                print(f"already there: {pkg} ({pin} in {hns})")
+                if spec.get("config") and have["spec"].get("config") != spec["config"]:
+                    print(f"  {pkg}: its settings differ from the ones this demo was written for; they are left as they are")
+                plan[pkg] = (hns, pin, None)
+        elif csv:
+            name, phase = csv["metadata"]["name"], csv.get("status", {}).get("phase")
+            if name == pin and phase == "Succeeded":
+                print(f"already there: {pkg} ({pin} in {csv['metadata']['namespace']}, without a Subscription)")
+            else:
+                problems.append(f"{pkg} is already in {csv['metadata']['namespace']} as {name} ({phase}). This demo needs {pin}. It is left as it is")
+        else:
+            there = offered(want)
+            if there is None:
+                problems.append(f"{pkg}: the catalog {spec['source']} cannot be read or does not have it")
+            elif pin not in there:
+                problems.append(f"{pkg}: channel {spec['channel']} does not offer {pin}. It offers: {' '.join(there) or 'nothing'}")
+            else:
+                plan[pkg] = (ns, pin, want)
+    if problems:
+        for p in problems:
+            print("FAILED: " + p)
+        print("nothing was changed")
+        sys.exit(1)
+
+    for pkg, (ns, pin, want) in plan.items():
+        if not want:
             continue
-        csv = next((c for c in csvs if any(k.startswith(f"operators.coreos.com/{pkg}.")
-                                           for k in c["metadata"].get("labels", {}))), None)
-        if csv:
-            print(f"already installed: {pkg} (CSV {csv['metadata']['name']} in {csv['metadata']['namespace']}, no Subscription)")
-            continue
-        there = offered(want) if pin else None
-        if there is not None and pin not in there:
-            print(f"FAILED: {pkg}: channel {want['spec']['channel']} does not offer {pin}. It offers: {' '.join(there) or 'nothing'}")
-            sys.exit(1)
-        print(f"installing: {pkg} (channel {want['spec']['channel']}, namespace {ns})")
+        print(f"installing: {pkg} ({pin}, namespace {ns})")
         if ns not in namespaces:
             apply({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": ns}})
             namespaces.add(ns)
-        if ns != "openshift-operators":
-            if ns in og_ns:
-                print(f"  OperatorGroup already present in {ns}: not adding another")
-            else:
-                og = next((d for d in docs if d["kind"] == "OperatorGroup" and d["metadata"]["namespace"] == ns), None)
-                if og:
-                    apply(og)
-                    og_ns.add(ns)
+        og = next((d for d in docs if d["kind"] == "OperatorGroup" and d["metadata"]["namespace"] == ns), None)
+        if og and ns not in og_ns:   # a second one stops every operator in the namespace
+            apply(og)
+            og_ns.add(ns)
         apply(want)
-        watch[pkg] = (ns, want)
 
     start, done, failed = time.time(), set(), {}
     while True:
         line = []
-        for pkg, (ns, want) in watch.items():
+        for pkg, (ns, pin, _) in plan.items():
             if pkg in done or pkg in failed:
                 continue
-            sub = json.loads(oc("get", "subscriptions.operators.coreos.com", "-n", ns, "-o", "json"))["items"]
-            sub = next((s for s in sub if s["spec"]["name"] == pkg), {})
-            spec, st = sub.get("spec", {}), sub.get("status", {})
-            if spec.get("installPlanApproval") == "Manual" and spec.get("startingCSV"):
-                for ip in json.loads(oc("get", "installplans.operators.coreos.com", "-n", ns, "-o", "json"))["items"]:
-                    if (not ip["spec"].get("approved") and
-                            spec["startingCSV"] in ip["spec"].get("clusterServiceVersionNames", [])):
-                        oc("patch", "installplan", ip["metadata"]["name"], "-n", ns, "--type", "merge",
-                           "-p", '{"spec":{"approved":true}}')
-                        print(f"  approved InstallPlan {ip['metadata']['name']} for {spec['startingCSV']}")
-            name = st.get("installedCSV") or st.get("currentCSV")
-            phase = "no CSV yet"
-            if name:
-                phase = oc("get", "csv", name, "-n", ns, "-o", "jsonpath={.status.phase}", check=False) or "pending"
-            if phase not in ("Succeeded", "Failed") and name:
-                # An upgrade whose InstallPlan failed never finishes (OLM does not retry it), but the CSV it replaces
-                # keeps running: the operator works, so take it and name the retry.
-                ip = (st.get("installPlanRef") or {}).get("name", "")   # null after the retry patch below
-                old = oc("get", "csv", name, "-n", ns, "-o", "jsonpath={.spec.replaces}", check=False)
-                if (ip and old and
-                        oc("get", "installplan", ip, "-n", ns, "-o", "jsonpath={.status.phase}", check=False) == "Failed" and
-                        oc("get", "csv", old, "-n", ns, "-o", "jsonpath={.status.phase}", check=False) == "Replacing"):
-                    # Seen on this cluster: OLM re-resolved after the failed plan and the Pending CSV were deleted and
-                    # the Subscription status named the running CSV again; deleting the InstallPlan alone left it
-                    # UpgradePending.
-                    print(f"  {pkg}: the upgrade to {name} failed (InstallPlan {ip}); {old} keeps running and is used."
-                          f" To retry it, first check the operator pod is Running:\n"
-                          f"    oc get pods -n {ns}\n"
-                          f"  then:\n"
-                          f"    oc delete installplan {ip} -n {ns} && oc delete csv {name} -n {ns} &&"
-                          f" oc patch subscription {sub['metadata']['name']} -n {ns} --subresource=status --type=merge"
-                          f" -p '{{\"status\":{{\"currentCSV\":\"{old}\",\"installedCSV\":\"{old}\","
-                          f"\"state\":\"AtLatestKnown\",\"installPlanRef\":null,\"installplan\":null}}}}'")
-                    phase = "Succeeded"
-            if phase == "Succeeded":
+            sub = next((s for s in items_in("subscriptions.operators.coreos.com", ns) if s["spec"]["name"] == pkg), {})
+            now = sub.get("status", {}).get("installedCSV")
+            if now and now != pin:
+                failed[pkg] = f"it runs as {now}, not as {pin}"
+                continue
+            if not now:
+                for ip in items_in("installplans.operators.coreos.com", ns):
+                    if not ip["spec"].get("approved") and pin in ip["spec"].get("clusterServiceVersionNames", []):
+                        oc("patch", "installplan", ip["metadata"]["name"], "-n", ns, "--type", "merge", "-p", '{"spec":{"approved":true}}')
+                        print(f"  approved InstallPlan {ip['metadata']['name']} for {pin}")
+            phase = oc("get", "csv", pin, "-n", ns, "-o", "jsonpath={.status.phase}", check=False) or "not there yet"
+            if phase == "Succeeded" and now:
                 done.add(pkg)
             elif phase == "Failed":
-                failed[pkg] = oc("get", "csv", name, "-n", ns, "-o", "jsonpath={.status.message}", check=False)
+                failed[pkg] = oc("get", "csv", pin, "-n", ns, "-o", "jsonpath={.status.message}", check=False)
             line.append(f"{pkg}={phase}")
-        if len(done) + len(failed) == len(watch):
+        if len(done) + len(failed) == len(plan):
             break
         if time.time() - start > DEADLINE_S:
-            for pkg in watch:
-                if pkg not in done and pkg not in failed:
-                    failed[pkg] = "deadline exceeded"
+            failed.update({pkg: "deadline exceeded" for pkg in plan if pkg not in done and pkg not in failed})
             break
         print(time.strftime("%H:%M:%S"), " ".join(line), flush=True)
         time.sleep(30)
     for pkg, why in failed.items():
-        print(f"FAILED: {pkg}: {why}  (oc get csv,subscription,installplan -n {watch[pkg][0]})")
-    print(f"operators ready: {len(done)}/{len(watch)} watched")
+        print(f"FAILED: {pkg}: {why}  (oc get csv,subscription,installplan -n {plan[pkg][0]})")
+    print(f"operators ready: {len(done)} of {len(plan)}")
     sys.exit(1 if failed else 0)
 
 

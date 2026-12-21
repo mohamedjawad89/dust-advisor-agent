@@ -11,6 +11,7 @@ metadata:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: "0"
+    dust-install/run: {{ .Values.env.RUN | quote }}
 spec:
   backoffLimit: 1
   activeDeadlineSeconds: 1800
@@ -46,6 +47,8 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: {{ .wave | quote }}
     dust-install/part: {{ .part }}
+    dust-install/run: {{ $.Values.env.RUN | quote }}
+    dust-install/commit: {{ $.Values.env.REPO_COMMIT | quote }}
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: {{ .deadline }}
@@ -68,8 +71,11 @@ spec:
               git fetch -q --depth 1 "$REPO_URL" "$REPO_COMMIT" && git checkout -q --detach FETCH_HEAD
               [ "$(git rev-parse HEAD)" = "$REPO_COMMIT" ] || { echo "the repository did not give commit $REPO_COMMIT"; exit 1; }
               exec scripts/install-step.sh {{ .name }}
-          env: [{name: HOME, value: /work}]
-          envFrom: [{configMapRef: {name: install-values}}]
+          env:   # written into the Job, so a Job that is started again cannot get newer settings
+            - {name: HOME, value: /work}
+{{- range $k, $v := $.Values.env }}
+            - {name: {{ $k }}, value: {{ toString $v | quote }}}
+{{- end }}
           resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
           securityContext: {{ toJson $sc }}
           volumeMounts: [{name: work, mountPath: /work}]
@@ -91,10 +97,14 @@ spec:
   activeDeadlineSeconds: 300
   template:
     spec:
-      serviceAccountName: installer
+      serviceAccountName: installer-guard
       restartPolicy: Never
       containers:
         - name: close
           image: {{ $img }}/openshift/cli:latest
-          command: [oc, delete, clusterrolebinding, dust-installer-{{ .Values.part }}, --ignore-not-found]
+          command: [bash, -c]
+          args:
+            - |
+              b=dust-installer-{{ .Values.part }}
+              oc delete clusterrolebinding $b --ignore-not-found && left=$(oc get clusterrolebinding $b --ignore-not-found -o name) && [ -z "$left" ]
           securityContext: {{ toJson $sc }}

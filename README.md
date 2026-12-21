@@ -20,4 +20,6 @@ What exists so far:
 Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` and `scripts/test/model-kit-test.sh` (Python 3.9 or later and openssl, no network). `scripts/test/apps-test.sh` builds and tests the two services (Java 21 and Maven; the first build downloads libraries). `apps/README.md` says how they work.
 `scripts/test/install-test.sh` checks the installer without a cluster (Python with PyYAML, helm).
 
+Rights on the cluster: the installer's own account is cluster admin while its steps run, and a Job inside the cluster takes that away at the end, or after four hours at the latest. The controller of OpenShift GitOps (Argo CD) becomes cluster admin and stays it. Use a cluster of your own for this demo.
+
 Licence: Apache 2.0, see `LICENSE`. `NOTICES` lists copied code.
