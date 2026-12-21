@@ -114,7 +114,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from: [{namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}}]
-      ports: [{port: 4180}]
+      ports: [{port: 8443}]
   egress:
     - to: [{podSelector: {matchLabels: {app: advisor}}}]
       ports: [{port: 8443}]
@@ -135,10 +135,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: sign-in, namespace: dust-app, labels: {app: sign-in, app.kubernetes.io/managed-by: dust-install}}
+metadata:
+  name: sign-in
+  namespace: dust-app
+  labels: {app: sign-in, app.kubernetes.io/managed-by: dust-install}
+  annotations: {service.beta.openshift.io/serving-cert-secret-name: sign-in-tls}   # the router trusts this certificate
 spec:
   selector: {app: sign-in}
-  ports: [{name: web, port: 4180, targetPort: 4180}]
+  ports: [{name: https, port: 8443, targetPort: 8443}]
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
@@ -149,8 +153,9 @@ metadata:
   annotations: {haproxy.router.openshift.io/timeout: 60s}   # an answer can take 30 seconds, which is also where the router stops
 spec:
   to: {kind: Service, name: sign-in}
-  port: {targetPort: web}
-  tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
+  port: {targetPort: https}
+  # The router opens TLS and starts it again to the proxy: tokens and cookies of people never cross the pod network in clear.
+  tls: {termination: reencrypt, insecureEdgeTerminationPolicy: Redirect}
 ---
 apiVersion: v1
 kind: Service
@@ -266,8 +271,12 @@ spec:
             - --provider=openshift
             - --openshift-service-account=sign-in
             - '--openshift-sar={"namespace":"dust-app","resource":"services","resourceName":"sign-in","verb":"get"}'
-            - --http-address=:4180
-            - --https-address=
+            - --http-address=
+            - --https-address=:8443
+            - --tls-cert
+            - /tls/tls.crt
+            - --tls-key
+            - /tls/tls.key
             - --upstream=https://advisor.dust-app.svc:8443
             - --upstream-ca=/ca/service-ca.crt
             - --pass-host-header=true
@@ -280,11 +289,12 @@ spec:
             - --cookie-samesite=lax
             - --cookie-expire=12h
             - --skip-provider-button=true
-          ports: [{containerPort: 4180, name: sign-in}]
-          readinessProbe: {httpGet: {path: /oauth/healthz, port: 4180}, initialDelaySeconds: 5, periodSeconds: 10}
+          ports: [{containerPort: 8443, name: https}]
+          readinessProbe: {httpGet: {path: /oauth/healthz, port: 8443, scheme: HTTPS}, initialDelaySeconds: 5, periodSeconds: 10}
           resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          volumeMounts: [{name: cookie, mountPath: /cookie, readOnly: true}, {name: ca, mountPath: /ca, readOnly: true}]
+          volumeMounts: [{name: cookie, mountPath: /cookie, readOnly: true}, {name: ca, mountPath: /ca, readOnly: true}, {name: tls, mountPath: /tls, readOnly: true}]
       volumes:
         - {name: cookie, emptyDir: {medium: Memory}}
+        - {name: tls, secret: {secretName: sign-in-tls}}
         - {name: ca, configMap: {name: openshift-service-ca.crt}}

@@ -23,7 +23,7 @@ objects="$(objects_of - <<<"$files")" || fail "cannot read $F"
 own_only <<<"$objects"
 others="$(other_policies)" || fail "cannot read the network policies in dust-app. Nothing is changed"
 [ -z "$others" ] || fail "there are other network policies in dust-app, which could let somebody in: ${others% }. Nothing is changed"
-others="$(who_can)" || fail "cannot ask who has rights in dust-app. Nothing is changed"
+others="$({ objects_of gitops/platform/model/accounts.yaml && printf '%s\n' "$objects"; } | who_can)" || fail "cannot ask who has rights in dust-app. Nothing is changed"
 [ -z "$others" ] || { sed 's/^/  /' <<<"$others"; fail "the accounts above could get around the sign-in. Take these rights away in dust-app. Nothing is changed"; }
 oc apply -f - <<<"$files"
 bad=""
