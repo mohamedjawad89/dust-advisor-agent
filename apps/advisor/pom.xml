@@ -9,4 +9,20 @@
     <version>1.0.0</version>
   </parent>
   <artifactId>dust-advisor</artifactId>
+
+  <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <!-- One copy in the repository; the build packs it. -->
+      <resource>
+        <directory>../../contracts</directory>
+        <targetPath>data</targetPath>
+        <includes>
+          <include>tools.json</include>
+        </includes>
+      </resource>
+    </resources>
+  </build>
 </project>
