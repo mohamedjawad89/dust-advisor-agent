@@ -1,0 +1,1279 @@
+{
+ "scenario_id": "sample-dust-storm",
+ "scenario_version": "1",
+ "note": "Calculated by contracts/calculator/risk.py. Scores are rounded to four decimals; levels use the unrounded score.",
+ "results": [
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T06:00:00+03:00",
+   "forecast_issue": "2026-04-15T06:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 305": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 118": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 422": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 560": {
+     "status": "scored",
+     "score": 0.0313,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0113,
+      "route": 0.02
+     },
+     "worst_end": "departure"
+    },
+    "SND 731": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 090": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 650": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 412": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 808": {
+     "status": "scored",
+     "score": 0.0355,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0225,
+      "route": 0.013
+     },
+     "worst_end": "arrival"
+    },
+    "SND 515": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 620": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    }
+   }
+  },
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T09:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 0.9798,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.2138,
+      "route": 0.091
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.996,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.225,
+      "route": 0.096
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.4234,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2121,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 0.076,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.076
+     },
+     "worst_end": "arrival"
+    },
+    "SND 560": {
+     "status": "scored",
+     "score": 0.007,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.007
+     },
+     "worst_end": "arrival"
+    },
+    "SND 731": {
+     "status": "scored",
+     "score": 0.021,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.021
+     },
+     "worst_end": "arrival"
+    },
+    "SND 090": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.024,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.024
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 0.038,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 0.9798,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.2138,
+      "route": 0.091
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.996,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.225,
+      "route": 0.096
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.4234,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2121,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 0.041,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.041
+     },
+     "worst_end": "arrival"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "scored",
+     "score": 0.021,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.021
+     },
+     "worst_end": "arrival"
+    },
+    "SND 090": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.024,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.024
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 0.038,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T12:00:00+03:00",
+   "forecast_issue": "2026-04-15T12:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 0.9798,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.2138,
+      "route": 0.091
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.996,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.225,
+      "route": 0.096
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.4234,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2121,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "scored",
+     "score": 0.021,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.021
+     },
+     "worst_end": "arrival"
+    },
+    "SND 090": {
+     "status": "scored",
+     "score": 0.133,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.09,
+      "route": 0.043
+     },
+     "worst_end": "arrival"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.024,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.024
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "scored",
+     "score": 0.3097,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.1157,
+      "gust": 0.135,
+      "route": 0.059
+     },
+     "worst_end": "departure"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 0.038,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T14:15:00+03:00",
+   "forecast_issue": "2026-04-15T12:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.4234,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2121,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "landed"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "scored",
+     "score": 0.133,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.09,
+      "route": 0.043
+     },
+     "worst_end": "arrival"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "scored",
+     "score": 0.3097,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.1157,
+      "gust": 0.135,
+      "route": 0.059
+     },
+     "worst_end": "departure"
+    },
+    "SND 377": {
+     "status": "landed"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T15:00:00+03:00",
+   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "landed"
+    },
+    "SND 422": {
+     "status": "landed"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "scored",
+     "score": 0.1168,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0788,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "scored",
+     "score": 0.046,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.046
+     },
+     "worst_end": "arrival"
+    },
+    "SND 377": {
+     "status": "landed"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.0",
+   "replay_time": "2026-04-15T18:00:00+03:00",
+   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "landed"
+    },
+    "SND 422": {
+     "status": "landed"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "landed"
+    },
+    "SND 377": {
+     "status": "landed"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T06:00:00+03:00",
+   "forecast_issue": "2026-04-15T06:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 305": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 118": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 422": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 560": {
+     "status": "scored",
+     "score": 0.0313,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0113,
+      "route": 0.02
+     },
+     "worst_end": "departure"
+    },
+    "SND 731": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 090": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 650": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 412": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 808": {
+     "status": "scored",
+     "score": 0.0355,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0225,
+      "route": 0.013
+     },
+     "worst_end": "arrival"
+    },
+    "SND 515": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 620": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T09:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 0.9798,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.2138,
+      "route": 0.091
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.996,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.225,
+      "route": 0.096
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.637,
+     "level": "red",
+     "parts": {
+      "visibility": 0.4258,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 0.076,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.076
+     },
+     "worst_end": "arrival"
+    },
+    "SND 560": {
+     "status": "scored",
+     "score": 0.007,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.007
+     },
+     "worst_end": "arrival"
+    },
+    "SND 731": {
+     "status": "scored",
+     "score": 0.021,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.021
+     },
+     "worst_end": "arrival"
+    },
+    "SND 090": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.024,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.024
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 0.038,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 0.9798,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.2138,
+      "route": 0.091
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.996,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.225,
+      "route": 0.096
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.637,
+     "level": "red",
+     "parts": {
+      "visibility": 0.4258,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 0.041,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.041
+     },
+     "worst_end": "arrival"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "scored",
+     "score": 0.021,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.021
+     },
+     "worst_end": "arrival"
+    },
+    "SND 090": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.024,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.024
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 0.038,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T12:00:00+03:00",
+   "forecast_issue": "2026-04-15T12:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 0.9798,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.2138,
+      "route": 0.091
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.996,
+     "level": "red",
+     "parts": {
+      "visibility": 0.675,
+      "gust": 0.225,
+      "route": 0.096
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.637,
+     "level": "red",
+     "parts": {
+      "visibility": 0.4258,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "scored",
+     "score": 0.021,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.021
+     },
+     "worst_end": "arrival"
+    },
+    "SND 090": {
+     "status": "scored",
+     "score": 0.3407,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2077,
+      "gust": 0.09,
+      "route": 0.043
+     },
+     "worst_end": "arrival"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.024,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.024
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "scored",
+     "score": 0.5678,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.3738,
+      "gust": 0.135,
+      "route": 0.059
+     },
+     "worst_end": "departure"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 0.038,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T14:15:00+03:00",
+   "forecast_issue": "2026-04-15T12:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.637,
+     "level": "red",
+     "parts": {
+      "visibility": 0.4258,
+      "gust": 0.1463,
+      "route": 0.065
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "landed"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "scored",
+     "score": 0.3407,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2077,
+      "gust": 0.09,
+      "route": 0.043
+     },
+     "worst_end": "arrival"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "scored",
+     "score": 0.5678,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.3738,
+      "gust": 0.135,
+      "route": 0.059
+     },
+     "worst_end": "departure"
+    },
+    "SND 377": {
+     "status": "landed"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T15:00:00+03:00",
+   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "landed"
+    },
+    "SND 422": {
+     "status": "landed"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "scored",
+     "score": 0.2829,
+     "level": "green",
+     "parts": {
+      "visibility": 0.1662,
+      "gust": 0.0788,
+      "route": 0.038
+     },
+     "worst_end": "arrival"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "scored",
+     "score": 0.046,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0,
+      "route": 0.046
+     },
+     "worst_end": "arrival"
+    },
+    "SND 377": {
+     "status": "landed"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "1.1",
+   "replay_time": "2026-04-15T18:00:00+03:00",
+   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "landed"
+    },
+    "SND 422": {
+     "status": "landed"
+    },
+    "SND 560": {
+     "status": "landed"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "landed"
+    },
+    "SND 377": {
+     "status": "landed"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  }
+ ]
+}

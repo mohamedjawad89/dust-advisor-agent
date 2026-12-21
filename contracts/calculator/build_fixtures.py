@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Builds contracts/fixtures: the sample day, the expected scores and the example tool calls.
+
+The storm is a formula: one dust cloud that grows, crosses Riyadh and fades. Everything here is invented sample data.
+Run it after a deliberate change; the contract test fails when the files and this script differ.
+
+  contracts/calculator/build_fixtures.py [output directory]
+"""
+import json, math, pathlib, re, sys
+from datetime import datetime, timedelta
+from fractions import Fraction
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import risk
+
+DATE, OFFSET = "2026-04-15", "+03:00"
+AIRPORTS = {"RUH": ("Riyadh", 46.70, 24.96), "JED": ("Jeddah", 39.16, 21.68), "DMM": ("Dammam", 49.80, 26.47),
+            "MED": ("Madinah", 39.70, 24.55), "AHB": ("Abha", 42.66, 18.24), "TUU": ("Tabuk", 36.62, 28.37),
+            "ELQ": ("Qassim", 43.77, 26.30), "DXB": ("Dubai", 55.36, 25.25)}
+FLIGHTS = [("SND 214", "JED", "RUH", "11:30", "13:15"), ("SND 305", "RUH", "DMM", "12:30", "13:45"),
+           ("SND 118", "MED", "RUH", "13:00", "14:36"), ("SND 422", "DMM", "JED", "10:00", "12:24"),
+           ("SND 560", "RUH", "AHB", "08:30", "10:24"), ("SND 731", "TUU", "DMM", "11:15", "13:36"),
+           ("SND 090", "AHB", "RUH", "14:00", "15:45"), ("SND 650", "JED", "DXB", "11:00", "13:54"),
+           ("SND 233", "RUH", "JED", "15:00", "17:00"), ("SND 377", "ELQ", "DMM", "12:00", "13:24"),
+           ("SND 412", "JED", "MED", "07:00", "08:00"), ("SND 808", "DMM", "RUH", "07:30", "08:36"),
+           ("SND 515", "TUU", "JED", "08:00", "09:48"), ("SND 620", "AHB", "JED", "06:30", "07:42")]
+ALTERNATE, CONNECTIONS = {"SND 214": "ELQ"}, {"SND 214": 23}      # the only flight with these samples so far
+ISSUES = [("06:00", 45), ("09:00", 15), ("12:00", 15), ("15:00", 0)]   # issue time, minutes the forecast storm is late
+FORECAST_DUST = 0.97
+DELAY_VISIBILITY_KM = 3.0
+
+
+def at(hhmm):
+    return datetime.fromisoformat("%sT%s:00%s" % (DATE, hhmm, OFFSET))
+
+
+def dust(lon, lat, t):
+    """Dust index 0..1 at a place and time (hours after noon)."""
+    x, y, r = 45.0 + 0.3 * (t + 6), 24.4 + 0.1 * (t + 6), 1.3 + 0.07 * (t + 6)
+    strength = max(0.12, math.exp(-(((t - 0.8) / 4.2) ** 2)))
+    return strength * math.exp(-((lon - x) ** 2 + ((lat - y) * 1.3) ** 2) / r ** 2)
+
+
+def hours(t):
+    return (t - at("12:00")).total_seconds() / 3600
+
+
+def rounded(x, places):
+    n = math.floor(x * 10 ** places + 0.5)
+    return n / 10 ** places if places else n
+
+
+def weather(d):
+    return {"visibility": rounded(max(0.4, 10 * (1 - 0.95 * d)), 1), "gust": rounded(14 + 22 * d, 0), "dust_index": rounded(d, 2)}
+
+
+def steps(first, last):
+    while first <= last:
+        yield first
+        first += risk.STEP
+
+
+def sample_day():
+    place = {k: v[1:] for k, v in AIRPORTS.items()}
+    observed = {k: [dict(valid_time=t.isoformat(), **weather(dust(*place[k], hours(t)))) for t in steps(at("06:00"), at("18:00"))] for k in AIRPORTS}
+    forecasts = []
+    for issue, late in ISSUES:
+        start, end = at(issue), at(issue) + timedelta(hours=6)
+        d = lambda lon, lat, t: FORECAST_DUST * dust(lon, lat, hours(t - timedelta(minutes=late)))
+        routes = {}
+        for f, a, b, dep, arr in FLIGHTS:
+            dep, arr, seg, m = at(dep), at(arr), {}, 0
+            while dep + timedelta(minutes=m) <= arr:                    # every minute of the planned track
+                t = dep + timedelta(minutes=m); k = (t - dep) / (arr - dep); s = risk.next_step(t)
+                lon, lat = (place[a][i] + (place[b][i] - place[a][i]) * k for i in (0, 1))
+                seg[s] = max(seg.get(s, 0), d(lon, lat, s)); m += 1
+            inside = [dict(valid_time=s.isoformat(), dust_index=rounded(v, 2)) for s, v in sorted(seg.items()) if start <= s <= end]
+            if inside:
+                routes[f] = inside
+        forecasts.append({"issued": start.isoformat(), "valid_to": end.isoformat(), "storm_late_minutes": late,
+                          "units": dict(risk.UNITS),
+                          "airports": {k: [dict(valid_time=t.isoformat(), **weather(d(*place[k], t))) for t in steps(start, end)] for k in AIRPORTS},
+                          "routes": routes})
+    return {"sample": True, "notice": "Invented sample data: airline, flights, storm, reports and forecasts. Airport names, codes and positions are real.",
+            "scenario_id": "sample-dust-storm", "scenario_version": "1", "date": DATE, "utc_offset": OFFSET,
+            "replay_from": at("06:00").isoformat(), "replay_to": at("18:00").isoformat(), "delay_visibility_km": DELAY_VISIBILITY_KM,
+            "airports": [{"code": k, "name": n, "lon": lon, "lat": lat} for k, (n, lon, lat) in AIRPORTS.items()],
+            "flights": [{"flight": f, "from": a, "to": b, "departure": at(d).isoformat(), "arrival": at(r).isoformat(),
+                         "alternate": ALTERNATE.get(f), "connections_at_risk": CONNECTIONS.get(f)} for f, a, b, d, r in FLIGHTS],
+            "observed": {"units": dict(risk.UNITS), "airports": observed}, "forecasts": forecasts}
+
+
+def expected(day):
+    out = {"scenario_id": day["scenario_id"], "scenario_version": day["scenario_version"],
+           "note": "Calculated by contracts/calculator/risk.py. Scores are rounded to four decimals; levels use the unrounded score.", "results": []}
+    for version in ("1.0", "1.1"):
+        rule = risk.rule_file(version)
+        for t in ("06:00", "09:00", "11:00", "12:00", "14:15", "15:00", "18:00"):
+            fc, flights = risk.newest_issue(day, at(t)), {}
+            for f in day["flights"]:
+                r = risk.score(rule, f, fc, at(t))
+                flights[f["flight"]] = {"status": r["status"]} if r["status"] == "landed" else \
+                    {"status": r["status"], "reason": r["reason"]} if r["status"] == "not_scored" else \
+                    {"status": "scored", "score": risk.half_up(r["score"], 4), "level": r["level"],
+                     "parts": {k: risk.half_up(v, 4) for k, v in r["parts"].items()}, "worst_end": r["worst"]["name"]}
+            out["results"].append({"rule_version": version, "replay_time": at(t).isoformat(), "forecast_issue": fc["issued"], "flights": flights})
+    return out
+
+
+class Example:
+    """One example tool call: the request the backend sends and the result it must get."""
+    def __init__(self, day, tool, arguments, now="11:00", rule="1.0", first=1):
+        self.day, self.now, self.rule, self.first = day, at(now), risk.rule_file(rule), first
+        self.fc = risk.newest_issue(day, self.now)
+        self.snapshot = {"scenario_id": day["scenario_id"], "scenario_version": day["scenario_version"], "replay_time": self.now.isoformat(),
+                         "forecast_issue": self.fc["issued"], "rule_version": rule, "session_epoch": 1, "request_id": "req-example-1"}
+        self.request = {"snapshot": self.snapshot, "tool": tool, "first_evidence_id": first, "arguments": arguments}
+        self.evidence, self.options = [], None
+        self.src = {"forecast": {"type": "forecast", "issue": self.fc["issued"]}, "observed": {"type": "observed"}, "schedule": {"type": "schedule"},
+                    "bookings": {"type": "sample_bookings"}, "rule": {"type": "rule", "issue": self.fc["issued"], "rule_version": rule}}
+
+    def add(self, subject, field, value, unit, valid, source, reason=None):
+        e = {"evidence_id": "e%d" % (self.first + len(self.evidence)),
+             "subject": {"type": "flight" if subject.startswith("SND") else "airport", "id": subject}, "field": field,
+             "value": value, "unit": unit, "valid_time": valid.isoformat() if valid else None,
+             "source": self.src[source] if isinstance(source, str) else source}
+        if value is None:
+            e["missing_reason"] = reason
+        self.evidence.append(e)
+        return e["evidence_id"]
+
+    def flight(self, name):
+        return next(f for f in self.day["flights"] if f["flight"] == name)
+
+    def row(self, airport, t):
+        return next((r for r in self.fc["airports"][airport] if r["valid_time"] == risk.next_step(t).isoformat()), None)
+
+    def window(self, airport):
+        return [r for r in self.fc["airports"][airport] if risk.when(r["valid_time"]) >= self.now]
+
+    def done(self):
+        result = {"snapshot": self.snapshot, "tool": self.request["tool"], "status": "ok", "evidence": self.evidence}
+        if self.options is not None:
+            result["options"] = self.options
+        return {"request": self.request, "result": result}
+
+
+def ex_report(day, airport, **k):
+    x = Example(day, "get_airport_report", {"airport": airport}, **k)
+    r = next(r for r in day["observed"]["airports"][airport] if r["valid_time"] == x.now.isoformat())
+    x.add(airport, "visibility", r["visibility"], "km", x.now, "observed")
+    x.add(airport, "gust", r["gust"], "kt", x.now, "observed")
+    x.add(airport, "dust_index", r["dust_index"], "index", x.now, "observed")
+    x.add(airport, "below_sample_minimum", r["visibility"] < float(x.rule["sample_minimum_km"]), "flag", x.now, "observed")
+    return x.done()
+
+
+def ex_dust(day, airports, time, **k):
+    x = Example(day, "dust_forecast", {"airports": airports, "time": time}, **k)
+    for a in airports:
+        r = x.row(a, at(time)); top = max(x.window(a), key=lambda r: r["dust_index"])
+        x.add(a, "dust_index", r["dust_index"], "index", risk.when(r["valid_time"]), "forecast")
+        x.add(a, "highest_dust_index", top["dust_index"], "index", risk.when(top["valid_time"]), "forecast")
+    return x.done()
+
+
+def ex_visibility(day, airports, time=None, **k):
+    x = Example(day, "visibility_forecast", dict({"airports": airports}, **({"time": time} if time else {})), **k)
+    low = float(x.rule["sample_minimum_km"])
+    for a in airports:
+        if time:
+            r = x.row(a, at(time)); t = risk.when(r["valid_time"])
+            x.add(a, "visibility", r["visibility"], "km", t, "forecast")
+            x.add(a, "below_sample_minimum", r["visibility"] < low, "flag", t, "forecast")
+        rows = x.window(a); least = min(rows, key=lambda r: r["visibility"]); below = [risk.when(r["valid_time"]) for r in rows if r["visibility"] < low]
+        x.add(a, "lowest_visibility", least["visibility"], "km", risk.when(least["valid_time"]), "forecast")
+        x.add(a, "goes_below_sample_minimum", bool(below), "flag", risk.when(x.fc["valid_to"]), "forecast")
+        for field, t in (("first_below_sample_minimum", below[0] if below else None), ("last_below_sample_minimum", below[-1] if below else None)):
+            x.add(a, field, t.isoformat() if t else None, "time", t, "forecast", "not_in_window")
+    return x.done()
+
+
+def ex_risk(day, name, **k):
+    x = Example(day, "flight_risk_score", {"flight": name}, **k)
+    f = x.flight(name); r = risk.score(x.rule, f, x.fc, x.now)
+    x.add(name, "departure", f["departure"], "time", None, "schedule")
+    x.add(name, "arrival", f["arrival"], "time", None, "schedule")
+    if r["status"] != "scored":
+        why = r.get("reason", "landed")
+        x.add(name, "score", None, "score", None, "rule", why)
+        x.add(name, "level", None, "text", None, "rule", why)
+        return x.done()
+    w = r["worst"]; t = w["valid_time"]
+    x.add(name, "score", risk.half_up(r["score"], 4), "score", t, "rule")
+    x.add(name, "level", r["level"], "text", t, "rule")
+    x.add(name, "contribution_visibility", risk.half_up(r["parts"]["visibility"], 4), "score", t, "rule")
+    x.add(name, "contribution_gust", risk.half_up(r["parts"]["gust"], 4), "score", t, "rule")
+    x.add(name, "contribution_route_dust", risk.half_up(r["parts"]["route"], 4), "score", r["route_step"], "rule")
+    x.add(name, "worst_end", w["name"], "text", t, "rule")
+    x.add(name, "worst_end_visibility", float(w["visibility"]), "km", t, "forecast")
+    x.add(name, "worst_end_below_sample_minimum", w["visibility"] < x.rule["sample_minimum_km"], "flag", t, "forecast")
+    x.add(name, "worst_end_gust", int(w["gust"]), "kt", t, "forecast")
+    x.add(name, "highest_route_dust_index", float(r["route_dust"]), "index", r["route_step"], "forecast")
+    return x.done()
+
+
+def ex_connections(day, name, **k):
+    x = Example(day, "connection_check", {"flight": name}, **k)
+    x.add(name, "connections_at_risk", x.flight(name)["connections_at_risk"], "count", None, "bookings", "no_sample_data")
+    return x.done()
+
+
+def ex_manual(day, **k):
+    x = Example(day, "search_ops_manual", {"query": "delay dust arrival"}, **k)
+    x.evidence.append({"evidence_id": "e%d" % x.first, "subject": {"type": "manual", "id": "4.2"}, "field": "section_text",
+                       "value": "Sample manual. When the destination forecast is below the sample minimum at the arrival time, consider a delay first.",
+                       "unit": "text", "valid_time": None, "source": {"type": "manual", "section": "4.2"}})
+    return x.done()
+
+
+def ex_options(day, name, **k):
+    x = Example(day, "flight_options", {"flight": name}, **k)
+    f = x.flight(name); arr = risk.when(f["arrival"]); own = risk.next_step(arr)
+    label = "Illustrative option, not a dispatch clearance"
+    clear = next((risk.when(r["valid_time"]) for r in x.fc["airports"][f["to"]] if risk.when(r["valid_time"]) >= own and r["visibility"] >= day["delay_visibility_km"]), None)
+    if clear:
+        late = timedelta(0) if clear == own else clear - arr
+        ids = [x.add(name, "delay", int(late.total_seconds() // 60), "min", None, "forecast"),
+               x.add(name, "new_departure", (risk.when(f["departure"]) + late).isoformat(), "time", None, "forecast"),
+               x.add(name, "new_arrival", (arr + late).isoformat(), "time", None, "forecast"),
+               x.add(name, "new_arrival_visibility", x.row(f["to"], clear)["visibility"], "km", clear, "forecast")]
+        delay = {"option": "delay", "available": True, "label": label, "evidence_ids": ids}
+    else:
+        delay = {"option": "delay", "available": False, "reason": "none_in_forecast_window", "label": label, "evidence_ids": []}
+    alt = f["alternate"]
+    ids = [x.add(name, "alternate", "%s (%s)" % (AIRPORTS[alt][0], alt), "text", None, "schedule"),
+           x.add(name, "alternate_visibility", x.row(alt, arr)["visibility"], "km", own, "forecast")]
+    vis = x.row(f["to"], arr)["visibility"]
+    hold = [x.add(name, "arrival_visibility", vis, "km", own, "forecast"),
+            x.add(name, "arrival_below_sample_minimum", vis < float(x.rule["sample_minimum_km"]), "flag", own, "forecast")]
+    x.options = [delay, {"option": "depart_with_alternate", "available": True, "label": label, "evidence_ids": ids},
+                 {"option": "hold", "available": True, "label": label, "evidence_ids": hold}]
+    return x.done()
+
+
+def ex_error(day, name, **k):
+    x = Example(day, "flight_risk_score", {"flight": name}, **k).done()
+    x["result"].update(status="error", evidence=[], error={"code": "unknown_flight", "message": "No flight %s in the sample schedule." % name})
+    return x
+
+
+def examples(day):
+    seven = {}
+    first = 1
+    for key, make in (("airport-report", lambda n: ex_report(day, "RUH", first=n)), ("dust-forecast", lambda n: ex_dust(day, ["RUH"], "13:15", first=n)),
+                      ("visibility-forecast", lambda n: ex_visibility(day, ["RUH"], "13:15", first=n)), ("risk-snd214", lambda n: ex_risk(day, "SND 214", first=n)),
+                      ("connections-snd214", lambda n: ex_connections(day, "SND 214", first=n)), ("manual", lambda n: ex_manual(day, first=n)),
+                      ("options-snd214", lambda n: ex_options(day, "SND 214", first=n))):
+        seven[key] = make(first); first += len(seven[key]["result"]["evidence"])
+    # one answer uses the seven above together; the rest are answers of their own
+    seven["other-visibility-all-airports"] = ex_visibility(day, list(AIRPORTS))
+    seven["other-risk-snd118-rule-1.0"] = ex_risk(day, "SND 118")
+    seven["other-risk-snd118-rule-1.1"] = ex_risk(day, "SND 118", rule="1.1")
+    seven["other-risk-not-scored"] = ex_risk(day, "SND 233")
+    seven["other-connections-no-data"] = ex_connections(day, "SND 305")
+    seven["other-error-unknown-flight"] = ex_error(day, "SND 999")
+    return seven
+
+
+def broken(calls):
+    """Examples that must be rejected: the code check.py reports, the reason, and the calls."""
+    out = {}
+
+    def case(name, expect, why, change, keys=("risk-snd214",)):
+        c = [json.loads(json.dumps(calls[k])) for k in keys]     # plain copies, nothing shared
+        change(*c)
+        out[name] = (expect, why, c)
+
+    ev = lambda c, field: next(e for e in c["result"]["evidence"] if e["field"] == field)
+    case("missing-unit", "schema", "A value without a unit.", lambda c: ev(c, "worst_end_gust").pop("unit"))
+    case("missing-without-reason", "schema", "A missing value gives no reason.", lambda c: ev(c, "score").update(value=None))
+    case("value-with-missing-reason", "schema", "Zero stands in for a missing value.", lambda c: ev(c, "score").update(value=0, missing_reason="missing_input"))
+    case("dust-index-above-one", "schema", "A dust index outside 0 to 1, for example a percentage.", lambda c: ev(c, "highest_route_dust_index").update(value=91))
+    case("replay-time-off-step", "schema", "The replay time is not on a 15-minute step.",
+         lambda c: [c[k]["snapshot"].update(replay_time="2026-04-15T11:07:00+03:00") for k in ("request", "result")])
+    case("option-without-label", "schema", "An option without its label could read as a clearance.", lambda c: c["result"]["options"][0].pop("label"), ("options-snd214",))
+    case("four-options", "schema", "More than three options.", lambda c: c["result"]["options"].append(dict(c["result"]["options"][0])), ("options-snd214",))
+    case("error-with-evidence", "schema", "A failed call must not carry values.", lambda c: c["result"].update(status="error", error={"code": "invalid_arguments", "message": "x"}))
+    case("wrong-unit", "unit", "The right number in the wrong unit.", lambda c: ev(c, "worst_end_visibility").update(unit="index", value=0.9))
+    case("wrong-subject", "subject", "A value of another flight.", lambda c: ev(c, "score").update(subject={"type": "flight", "id": "SND 118"}))
+    case("older-forecast", "old_source", "A value from an older forecast.", lambda c: ev(c, "worst_end_visibility")["source"].update(issue="2026-04-15T06:00:00+03:00"))
+    case("other-rule-version", "old_source", "A score from another rule version.", lambda c: ev(c, "score")["source"].update(rule_version="1.1"))
+    case("report-from-the-future", "future_report", "An observed value from after the replay time.", lambda c: ev(c, "visibility").update(valid_time="2026-04-15T13:15:00+03:00"), ("airport-report",))
+    case("forecast-from-the-future", "future_forecast", "The snapshot pins a forecast that is not issued yet.",
+         lambda c: ([c[k]["snapshot"].update(forecast_issue="2026-04-15T12:00:00+03:00") for k in ("request", "result")],
+                    [e["source"].update(issue="2026-04-15T12:00:00+03:00") for e in c["result"]["evidence"] if "issue" in e["source"]]))
+    case("snapshot-set-by-model", "arguments", "The model tries to set the replay time.", lambda c: c["request"]["arguments"].update(replay_time="2026-04-15T15:00:00+03:00"))
+    case("unknown-tool", "tool", "A tool that does not exist.", lambda c: [c[k].update(tool="cancel_flight") for k in ("request", "result")])
+    case("unknown-field", "field", "A field the tool does not have.", lambda c: ev(c, "score").update(field="accuracy"))
+    case("result-of-other-snapshot", "result_snapshot", "The result was made after a reset.", lambda c: c["result"]["snapshot"].update(session_epoch=2))
+    case("repeated-evidence-id", "evidence_id", "Two calls of one answer both start at e1.",
+         lambda a, b: [c["request"].update(first_evidence_id=1) or [e.update(evidence_id="e%d" % i) for i, e in enumerate(c["result"]["evidence"], 1)] for c in (a, b)], ("airport-report", "risk-snd214"))
+    case("mixed-snapshots", "mixed_snapshots", "The replay moved on between two calls of one answer.",
+         lambda a, b: [b[k]["snapshot"].update(replay_time="2026-04-15T11:15:00+03:00") for k in ("request", "result")], ("airport-report", "risk-snd214"))
+    return out
+
+
+def build(out):
+    out = pathlib.Path(out); [(out / d).mkdir(parents=True, exist_ok=True) for d in ("tools", "invalid")]
+    day = sample_day()
+    (out / "sample-day.json").write_text(compact(json.dumps(day, indent=1)) + "\n")
+    exact = risk.load(out / "sample-day.json")
+    (out / "expected-scores.json").write_text(json.dumps(expected(exact), indent=1) + "\n")
+    calls = examples(day)
+    for name, x in calls.items():
+        (out / "tools" / (name + ".json")).write_text(json.dumps(x, indent=1) + "\n")
+    for name, (expect, why, changed) in broken(calls).items():
+        (out / "invalid" / (name + ".json")).write_text(json.dumps({"why": why, "expect": expect, "calls": changed}, indent=1) + "\n")
+
+
+def compact(text):
+    """One line per table row keeps the file readable."""
+    return re.sub(r"\{\s*(\"valid_time\"[^{}]*?)\s*\}", lambda m: "{" + re.sub(r"\s*\n\s*", " ", m.group(1)) + "}", text)
+
+
+if __name__ == "__main__":
+    build(sys.argv[1] if len(sys.argv) > 1 else risk.ROOT / "contracts/fixtures")
