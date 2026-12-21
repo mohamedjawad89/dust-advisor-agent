@@ -4,21 +4,25 @@
 #   export CLUSTER=https://api.example.com:6443    the cluster that is meant. Every command stops on another one
 #   export RESULTS=<folder>                        where calls, logs and verdicts go. Not in this repository. They hold no key
 #   trial.sh up       the made-up model service, two test models, and a gateway key made by the usual Job. A call must work
-#   trial.sh calls | tls | limit | key             one part, see gateway_check.py. Ends with 0 only when all of it passed
-#   trial.sh run      the four parts in this order. Stops at the first one that did not pass
+#   trial.sh closed   who has no right is refused: routes, new keys, calls. See refused_check.py
+#   trial.sh calls | tls | limit | key             one part, see gateway_check.py
+#                     Each part ends with 0 only when all of it passed
+#   trial.sh run      the five parts in this order. Stops at the first one that did not pass
 #   trial.sh restore  puts the usual settings back, if a part could not do that itself
 #   trial.sh down     revokes the keys and removes what the trial made. "down leave-keys" when the gateway does not answer
 # Everything it makes carries the note dust/trial=yes. Before each change it looks at all names that it uses, and stops when
 # something there does not carry the note.
 # PYTHON=<path> names another Python. SETTLE=<seconds>: how long to wait after a change and after the last call, 30 if not
-# set. That is a time, not a proof: a change that reaches the gateway later can make a good gateway look bad, never the
-# trial pass. So repeat a part that did not pass with a longer time before you decide anything.
+# set. That is a time, not a proof that the gateway has the change. The verdicts say what was seen during the calls. A part
+# that did not pass can mean a change that came late: repeat it with a longer time before you decide anything. A part that
+# passed shows the refusal or the key that was seen, and not which setting caused it. The part limit, for example, does not
+# show whether the small limit or an earlier one stopped the model.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../../.."
 PY="${PYTHON:-python3}" SETTLE="${SETTLE:-30}" HERE=scripts/test/trial HOST=trial-model.dust-trial.svc.cluster.local
 KEYNS=models-as-a-service INF=inference.opendatahub.io MAAS=maas.opendatahub.io OURS=app.kubernetes.io/managed-by=dust-install
-fail() { echo "FAILED: $*"; exit 1; }
+fail() { echo "FAILED: $*" >&2; exit 1; }
 address_id() { "$PY" -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:10])' "$HOST:$1/v1/chat/completions"; }   # as install.sh does
 
 # ---- where we are ------------------------------------------------------------------------------------------------
@@ -80,7 +84,7 @@ results() {
 
 # ---- set up ------------------------------------------------------------------------------------------------------
 code() {   # $1 namespace
-  oc create configmap trial-code -n "$1" --from-file=$HERE/model_service.py --from-file=$HERE/gateway_check.py --dry-run=client -o json | oc apply -f - >/dev/null
+  oc create configmap trial-code -n "$1" --from-file=$HERE/model_service.py --from-file=$HERE/gateway_check.py --from-file=$HERE/refused_check.py --dry-run=client -o json | oc apply -f - >/dev/null
 }
 provider_key() {   # $1 main or second, $2 port, $3 which test key. The key goes from Secret to Secret and is never shown
   local name; name="maas-upstream-$1-$(address_id "$2")" || return 1
@@ -197,6 +201,102 @@ J
   tee -a "$name-verdict.txt" < "$name-judge.txt"; rm -f "$name-judge.txt"
   case $rc in 0) echo "passed: $name-verdict.txt";; *) echo "NOT PASSED: $name-verdict.txt. A change that reached the gateway late can look like this too. Repeat it with a longer SETTLE"; return 1;; esac
 }
+
+# ---- who has no right --------------------------------------------------------------------------------------------
+GW_LABEL=maas.opendatahub.io/gateway-access-default-tenant ROUTES=httproutes.gateway.networking.k8s.io
+STRANGERS="dust-model/default dust-app/default dust-app/advisor dust-app/model-key dust-install/default"   # advisor: the backend, later
+route() {   # $1 namespace. A route to nothing: also where it is accepted, it leads nowhere
+  echo '{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": {"name": "trial-route", "namespace": "'"$1"'", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
+    "spec": {"parentRefs": [{"name": "maas-default-gateway", "namespace": "openshift-ingress"}], "rules": [{"matches": [{"path": {"type": "Exact", "value": "/trial-closed"}}]}]}}'
+}
+routes_closed() {   # one line for each question, as the judge writes them
+  local i state="" ns who as out
+  oc delete $ROUTES trial-route -n dust-trial --ignore-not-found --wait --timeout=60s >/dev/null || fail "cannot remove the last trial-route"
+  route dust-trial | oc create -f - >/dev/null || fail "cannot write a route in dust-trial"
+  for i in $(seq 1 24); do
+    state="$(oc get $ROUTES trial-route -n dust-trial -o jsonpath='{range .status.parents[*].conditions[?(@.type=="Accepted")]}{.status}/{.reason} {end}' 2>/dev/null)" || state=""
+    [ -z "$state" ] || break
+    sleep "${WAIT_S:-5}"
+  done
+  case "$state" in
+    "False/NotAllowedByListeners ") echo "ok: route from a namespace without the label: the gateway does not take it (NotAllowedByListeners)";;
+    *True/*) echo "PROBLEM: route from a namespace without the label: the gateway takes it";;
+    *) echo "unknown: route from a namespace without the label: the gateway says ${state:-nothing about it}";;
+  esac
+  oc delete $ROUTES trial-route -n dust-trial --wait --timeout=60s >/dev/null || fail "cannot remove trial-route in dust-trial"
+  for ns in $KEYNS redhat-ai-gateway-infra; do   # asked for with --dry-run=server: rights and rules are looked at, nothing is written
+    if ! route $ns | oc create --dry-run=server -f - >/dev/null 2>&1; then echo "unknown: route in $ns: an admin cannot make one either, so a refusal shows nothing"; continue; fi
+    for who in $STRANGERS dust-model/dust-model-client person; do
+      as="system:serviceaccount:${who/\//:}"; set -- "--as=$as"
+      if [ $who = person ]; then as=trial-person; set -- --as=$as --as-group=system:authenticated --as-group=system:authenticated:oauth; fi
+      if out="$(route $ns | oc create --dry-run=server "$@" -f - 2>&1)"; then echo "PROBLEM: route in $ns: $who may make one"
+      else case "$out" in
+        *"(Forbidden)"*"User \"$as\" cannot create resource \"httproutes\""*) echo "ok: route in $ns: $who may not make one";;
+        *) echo "unknown: route in $ns: whether $who may make one. It failed for another reason";;
+      esac; fi
+      may "$who" "change a route in $ns" patch $ROUTES -n $ns "$@"
+    done
+  done
+  for who in $STRANGERS dust-model/dust-model-client person; do   # with the label its own namespace could have routes
+    as="system:serviceaccount:${who/\//:}"; set -- "--as=$as"
+    [ $who != person ] || set -- --as=trial-person --as-group=system:authenticated --as-group=system:authenticated:oauth
+    ns="${who%%/*}"; [ $who != person ] || ns=dust-app
+    may "$who" "label namespace $ns" patch "namespaces/$ns" "$@"
+  done
+}
+may() {   # $1 who, $2 what, the rest: for oc auth can-i. It ends with 1 for "no" and also for an error, so the word counts
+  local who="$1" what="$2" word; shift 2
+  word="$(oc auth can-i "$@" 2>/dev/null)" || true
+  case "$word" in no|"no - "*) echo "ok: $who may not $what";; yes) echo "PROBLEM: $who may $what";; *) echo "unknown: whether $who may $what";; esac
+}
+tries() {   # $1 namespace, $2 account. Its own token and nothing else is in the pod
+  local i state=""
+  oc delete job trial-refused -n "$1" --ignore-not-found --cascade=foreground --wait --timeout=60s >/dev/null || fail "cannot remove the last Job trial-refused in $1"
+  oc create -f - >/dev/null <<J || fail "cannot start the tries of $1/$2"
+{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "trial-refused", "namespace": "$1", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
+ "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 300, "template": {"spec": {"restartPolicy": "Never", "serviceAccountName": "$2",
+  "containers": [{"name": "tries", "image": "image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest",
+    "command": ["python3", "-I", "/code/refused_check.py", "try"],
+    "env": [{"name": "GATEWAY", "value": "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local"}, {"name": "ACCOUNT", "value": "$1/$2"}],
+    "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}},
+    "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}, "readOnlyRootFilesystem": true, "runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}},
+    "volumeMounts": [{"name": "code", "mountPath": "/code", "readOnly": true}]}],
+  "volumes": [{"name": "code", "configMap": {"name": "trial-code"}}]}}}}
+J
+  for i in $(seq 1 70); do
+    state="$(oc get job trial-refused -n "$1" -o jsonpath='there {range .status.conditions[?(@.status=="True")]}{.type} {end}' 2>/dev/null)" || state=""
+    case "$state" in *" Complete "*|*" Failed "*) break;; esac
+    sleep "${WAIT_S:-5}"
+  done
+  # Also after a failure: a key that was made is in this log. The judge sees that the list is not whole
+  oc logs job/trial-refused -n "$1" >> "$3" || fail "cannot read what $1/$2 got"
+}
+closed() {
+  local name who ns rc=0 since before bound=""
+  part unchanged || return 1   # the gateway works, and with the right key it answers
+  key_job list || fail "the gateway does not list the keys of the account that has the right, so a refusal of the others shows nothing"
+  owned all
+  name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-closed"
+  routes_closed > "$name-routes.txt"
+  oc apply -f - >/dev/null <<<'{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "advisor", "namespace": "dust-app", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}}}' || fail "cannot make the account of the backend"
+  for who in $STRANGERS; do bound="$bound${bound:+, }{\"kind\": \"ServiceAccount\", \"namespace\": \"${who%/*}\", \"name\": \"${who#*/}\"}"; done
+  oc apply -f - >/dev/null <<<'{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "trial-refused-image", "namespace": "dust-install", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
+    "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "system:image-puller"}, "subjects": ['"$bound"']}' || fail "cannot give the accounts the image"
+  for ns in dust-app dust-model dust-install; do code $ns || fail "cannot write the code in $ns"; done
+  service_log "$name-before.log"; before="$POD"; since="$(wc -l < "$name-before.log" | tr -d ' ')"
+  : > "$name-tries.jsonl"
+  for who in $STRANGERS; do tries "${who%/*}" "${who#*/}" "$name-tries.jsonl"; done
+  sleep "$SETTLE"
+  service_log "$name-after.log"
+  [ "$POD" = "$before" ] || fail "the made-up service was replaced during the tries, so its log is not complete"
+  "$PY" -I $HERE/refused_check.py judge "$name-tries.jsonl" "$name-after.log" "since=$since" $STRANGERS > "$name-judge.txt" || rc=$?
+  { echo "==> closed"; cat "$name-routes.txt" "$name-judge.txt"; } | tee "$name-verdict.txt"; rm -f "$name-routes.txt" "$name-judge.txt"
+  grep -q '^ok: route from a namespace without the label' "$name-verdict.txt" && ! grep -Eq '^(PROBLEM|unknown):' "$name-verdict.txt" || rc=1
+  # and still: so a gateway that broke in between, and refuses everybody, does not pass
+  key_job list && part unchanged || { echo "the gateway does not work any more for the account that has the right, so the refusals show nothing"; rc=1; }
+  [ $rc = 0 ] && echo "passed: $name-verdict.txt" || { echo "NOT PASSED: $name-verdict.txt"; return 1; }
+}
+
 RESTORE=""
 at_exit() {   # whatever happened: a changed port, key or limit does not stay
   local rc=$?
@@ -223,6 +323,7 @@ run_part() {
   WINDOW=""
   models 8443
   case "$1" in
+    closed) closed || rc=1;;
     calls) part calls || rc=1;;
     tls)
       RESTORE=yes
@@ -314,7 +415,7 @@ down() {
 }
 
 COMMAND="${1:-}"
-case "$COMMAND ${2:-}" in "up "|"calls "|"tls "|"limit "|"key "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
+case "$COMMAND ${2:-}" in "up "|"closed "|"calls "|"tls "|"limit "|"key "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
 right_cluster
 case "$COMMAND" in
   up) up;;
@@ -326,7 +427,7 @@ case "$COMMAND" in
     results
     ours || fail "there is no trial. Start it with: trial.sh up"
     owned all
-    [ "$COMMAND" != run ] || COMMAND="calls tls limit key"
+    [ "$COMMAND" != run ] || COMMAND="closed calls tls limit key"
     for p in $COMMAND; do run_part "$p" || fail "$p did not pass, so the trial stops here. No real key goes into the cluster"; done
     echo "passed: $COMMAND";;
 esac

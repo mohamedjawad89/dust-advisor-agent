@@ -110,8 +110,8 @@ class Runner(unittest.TestCase):
         self.quick()
         code, out = self.run_it("run")
         self.assertEqual(0, code, out)
-        self.assertEqual(6, out.count("passed: /"), out)
-        self.assertIn("passed: calls tls limit key", out)
+        self.assertEqual(9, out.count("passed: /"), out)
+        self.assertIn("passed: closed calls tls limit key", out)
         self.assertIn("limit: dust-main is stopped after 1 calls", out)
         self.assertIn("changed key: the gateway uses the new one", out)
         self.assertTrue(self.usual())
@@ -123,7 +123,7 @@ class Runner(unittest.TestCase):
         for name in os.listdir(self.env["RESULTS"]):
             with open(self.env["RESULTS"] + "/" + name) as f:
                 texts += f.read()
-        self.assertEqual(36, len(os.listdir(self.env["RESULTS"])), "four files for each of nine")
+        self.assertEqual(48, len(os.listdir(self.env["RESULTS"])), "four files for each of twelve")
         self.assertNotIn("trial-key-", texts)
         self.assertIn("Window of the small limit: 61m", texts)
         code, out = self.run_it("down")
@@ -131,6 +131,57 @@ class Runner(unittest.TestCase):
         self.assertIn("gateway keys revoked: 1", out)
         self.assertEqual([], self.world["gateway_keys"])
         self.assertEqual(before, self.world["objects"], "nothing is left, and nothing else is gone")
+
+    def test_who_has_no_right(self):
+        self.quick()
+        self.up()
+        code, out = self.run_it("closed")
+        self.assertEqual(0, code, out)
+        self.assertIn("ok: route from a namespace without the label", out)
+        self.assertEqual(14, len(re.findall("^ok: route in .* may not make one$", out, re.M)), out)
+        self.assertEqual(21, len(re.findall("^ok: .* may not (?:change a route|label)", out, re.M)), out)
+        self.assertEqual(25, len(re.findall(r"^ok: .* is refused \(status 40[13]\)$", out, re.M)), out)
+        self.assertNotIn("httproute dust-trial trial-route", self.world["objects"])
+
+    def test_who_has_a_right_too_many(self):
+        self.quick()
+        self.up()
+        sa = "system:serviceaccount:"
+        # in one run what does not hide the other, and each kind of check also alone
+        for change, texts in (({"route": "True/Accepted "}, ["PROBLEM: route from a namespace without the label"]),
+                              ({"route": "", "may": [sa + "dust-app:advisor route in models-as-a-service", "trial-person route in redhat-ai-gateway-infra", sa + "dust-model:default namespaces/dust-model",
+                                                     "trial-person httproutes.gateway.networking.k8s.io"], "open": ["dust-model/default key-any", "dust-app/advisor key-dust", "dust-install/default call-nothing"]},
+                               ["the gateway says nothing about it", "PROBLEM: route in models-as-a-service: dust-app/advisor may make one", "PROBLEM: route in redhat-ai-gateway-infra: person may make one",
+                                "PROBLEM: dust-model/default may label namespace dust-model", "PROBLEM: person may change a route in models-as-a-service", "PROBLEM: arrivals: 1 requests came",
+                                "PROBLEM: dust-model/default: it got a new key without a named subscription, which is revoked again", "PROBLEM: dust-app/advisor: it got a new key for the subscription dust, which is revoked",
+                                "PROBLEM: dust-install/default: a call without a key was answered"]),
+                              ({"may": [sa + "dust-app:default namespaces/dust-app"]}, ["PROBLEM: dust-app/default may label"]),
+                              ({"open": ["dust-app/advisor key-dust"], "fault2": "stays", "route": "False/NoMatchingParent "}, ["is NOT revoked and may work for 30 days, id: stranger-1", "the gateway says False/NoMatchingParent"])):
+            self.not_passed(change, texts)
+
+    def test_a_refusal_that_shows_nothing(self):
+        self.quick()
+        self.up()
+        for change, texts in (({"can_i": ""}, ["unknown: whether person may label namespace dust-app"]), ({"fault": "no routes"}, ["an admin cannot make one either"]),
+                              ({"fault": "other refusal"}, ["It failed for another reason"]), ({"fault": "broken"}, ["got status 500. That is not a refusal in so many words"]),
+                              ({"fault": "tries end early"}, ["unknown: tries: the list of them is not complete"])):
+            self.not_passed(change, texts)
+
+    def not_passed(self, change, texts):
+        self.world.update({"fault": "", "fault2": "", "may": [], "open": [], "route": "False/NotAllowedByListeners ", "can_i": "no", **change})
+        code, out = self.run_it("closed")
+        self.assertEqual(1, code, change)
+        for text in texts + ["NOT PASSED"]:
+            self.assertIn(text, out)
+        self.assertNotIn("SECRET", out)
+
+    def test_nobody_is_refused_by_a_gateway_that_works_for_nobody(self):
+        self.quick()
+        self.up()
+        self.world["fault"] = "gateway down"
+        code, out = self.run_it("closed")
+        self.assertEqual(1, code)
+        self.assertIn("so a refusal of the others shows nothing", out)
 
     def test_a_part_that_fails_stops_the_trial(self):
         self.quick()

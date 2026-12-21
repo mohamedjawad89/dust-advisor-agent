@@ -8,8 +8,73 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "trial"))
 import gateway_check as g  # noqa: E402
 import model_service as m  # noqa: E402
+import refused_check as r  # noqa: E402
 
 KEYS = {"first": "trial-key-SECRET-1", "second": "trial-key-SECRET-2"}
+
+
+class Refused(unittest.TestCase):
+    """The verdict of refused_check.py."""
+    LOG = [{"n": 0, "what": "ready"}]
+
+    def said(self, account="a/x", answer=lambda method, path, bearer, body=None: (403, {})):
+        out = []
+        r.attempt(account, "TOKEN", out.append, answer, 0)
+        return out
+
+    def words(self, *a):
+        out = r.judge(*a)
+        self.assertNotIn("SECRET", " ".join(out))
+        return [x.split(":")[0] for x in out], "\n".join(out)
+
+    def test_what_is_asked(self):
+        asked = []
+        self.said(answer=lambda method, path, bearer, body=None: (asked.append((method, path, bearer, body)), (403, {}))[1])
+        self.assertEqual([r.KEYS_PATH] * 2 + [r.CHAT] * 3, [x[1] for x in asked])
+        with open(os.path.join(HERE, "../../gitops/platform/model/model-key.py")) as f:
+            self.assertIn(json.dumps(r.WANTED), f.read(), "the same request as the one that works")
+        self.assertEqual({k: v for k, v in r.WANTED.items() if k != "subscription"}, asked[1][3])
+        self.assertEqual(["TOKEN"] * 3 + [""], [x[2] for x in asked[:4]])
+        self.assertNotIn(asked[4][2], ("", "TOKEN"))
+
+    def test_refused(self):
+        words, _ = self.words(self.said() + self.said("b/y"), self.LOG, 1, ["b/y", "a/x"])
+        self.assertEqual(["ok"] * 11, words)
+
+    def test_not_a_refusal(self):
+        for status in (0, 200, 302, 400, 404, 429, 500, 503):
+            words, text = self.words(self.said(answer=lambda *a: (status, {})), self.LOG, 1, ["a/x"])
+            self.assertEqual({"PROBLEM" if status == 200 else "unknown"}, set(words[:5]), text)
+
+    def test_a_key_for_a_stranger(self):
+        for gone, key_id, text in (("revoked", "id-1", "is revoked again"), ("active", "id-1", "NOT revoked and may work for 30 days, id: id-1"), ("revoked", "../x", "id: not known"), ("revoked", None, "id: not known")):
+            for status in (201, 500):   # an answer with a key in it counts, whatever its status
+                words, out = self.words(self.said(answer=lambda method, path, *a: (200, {"status": gone}) if method == "DELETE" else (status, {"key": "SECRET", "id": key_id}) if path == r.KEYS_PATH else (403, {})), self.LOG, 1, ["a/x"])
+                self.assertEqual(["PROBLEM", "PROBLEM"], words[:2])
+                self.assertIn(text, out)
+
+    def test_what_arrived_or_is_not_whole(self):
+        said = self.said()
+        arrived = self.LOG + [{"n": 1, "what": "arrival", "id": 1}, {"n": 2, "what": "outcome", "id": 1, "status": 401}]
+        self.assertEqual("PROBLEM", self.words(said, arrived, 1, ["a/x"])[0][0])
+        self.assertNotIn("PROBLEM", self.words(said, arrived, 3, ["a/x"])[0])
+        for bad in (said[:-1], said[:2] + said[3:], said + said, [], said + self.said("b/y")):
+            self.assertIn("unknown", self.words(bad, self.LOG, 1, ["a/x"])[0], bad)
+        for lines, since in ((self.LOG, 0), (self.LOG, 2), ([], 1), (arrived[:2], 2), ([{"n": 1, "what": "ready"}], 1)):
+            self.assertIn("unknown", self.words(said, lines, since, ["a/x"])[0])
+        self.assertIn("unknown", self.words(said, self.LOG, 1, ["a/x", "b/y"])[0])
+
+    def test_as_a_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, lines in (("tries", self.said()), ("log", self.LOG), ("broken", ["x"])):
+                with open(d + "/" + name, "w") as f:
+                    f.write("".join(json.dumps(x) + "\n" for x in lines))
+            run = lambda *a: subprocess.run([sys.executable, "-I", os.path.join(HERE, "trial/refused_check.py"), *a], stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode
+            self.assertEqual(0, run("judge", d + "/tries", d + "/log", "since=1", "a/x"))
+            self.assertEqual(2, run("judge", d + "/broken", d + "/log", "since=1", "a/x"))
+            self.assertEqual(2, run("judge", d + "/tries", d + "/none", "since=1", "a/x"))
+            for wrong in ((), ("judge", d + "/tries", d + "/log", "since=1"), ("judge", d + "/tries", d + "/log", "a/x", "b/y"), ("try", "x")):
+                self.assertEqual(3, run(*wrong))
 
 
 class WithService(unittest.TestCase):

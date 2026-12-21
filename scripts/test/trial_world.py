@@ -53,6 +53,31 @@ def send(w, plan):
     return "\n".join(out) + "\n"
 
 
+def tries(w, account):
+    """What refused_check.py gets for one account. What is in "open" is let in, the fault "broken" answers 500."""
+    sys.path.insert(0, os.path.join(HERE, "trial"))
+    import refused_check as r
+    out, names = [], iter(r.TRIES)
+
+    def gateway(method, path, bearer, body=None):
+        if method == "DELETE":
+            return 200, {"status": "active" if w.get("fault2") == "stays" else "revoked"}
+        name = next(names)
+        if w.get("fault") == "broken":
+            return 500, {}
+        if "%s %s" % (account, name) not in w.get("open", []):
+            return 401 if name in ("call-nothing", "call-wrong") else 403, {}
+        if name.startswith("key"):
+            return 201, {"key": "sk-oai-SECRET-of-a-stranger", "id": "stranger-1"}
+        w["arrivals"] += 1
+        w["log"] += [{"n": len(w["log"]), "what": "arrival", "id": w["arrivals"], "port": "right", "method": "POST", "path": "chat", "key": "first"},
+                     {"n": len(w["log"]) + 1, "what": "outcome", "id": w["arrivals"], "status": 200, "case": "ok", "checksum": "x"}]
+        return 200, {}
+
+    r.attempt(account, "x", lambda line: out.append(json.dumps(line)), gateway, 0)
+    return "\n".join(out[:-1] if w.get("fault") == "tries end early" else out) + "\n"
+
+
 def oc(w, args, stdin):
     a, objects = " ".join(args), w["objects"]
     ns = args[args.index("-n") + 1] if "-n" in args else ""
@@ -61,6 +86,16 @@ def oc(w, args, stdin):
         words[1:2] = words[1].split("/", 1)
     if a == "whoami --show-server":
         return 0, API
+    if a.startswith("auth can-i patch"):
+        who = [x for x in args if x.startswith("--as=")][0][5:]
+        return (0, "yes") if who + " " + args[3] in w.get("may", []) else (1, w.get("can_i", "no"))
+    if "--dry-run=server" in args:
+        who, where = ([x[5:] for x in args if x.startswith("--as=")] or [""])[0], json.loads(stdin)["metadata"]["namespace"]
+        if w.get("fault") == "no routes" or who and w.get("fault") == "other refusal":
+            return 1, "error: no matches for kind HTTPRoute" if not who else 'Error from server (Forbidden): users "%s" is forbidden: User "admin" cannot impersonate resource "users"' % who
+        if not who or "%s route in %s" % (who, where) in w.get("may", []):
+            return 0, ""
+        return 1, 'Error from server (Forbidden): error when creating "STDIN": httproutes.gateway.networking.k8s.io is forbidden: User "%s" cannot create resource "httproutes" in API group' % who
     if a.startswith("auth can-i"):
         return 0, w.get("admin", "yes")
     if a.startswith("create configmap"):
@@ -103,6 +138,11 @@ def oc(w, args, stdin):
                         objects["secret %s maas-upstream-main-0123456789" % KEYNS] = {"metadata": {"name": "maas-upstream-main-0123456789"}}
                     if fault == "restart":
                         w["pod"] = "trial-model-2/0 "
+                if d["metadata"]["name"] == "trial-refused":
+                    pod = d["spec"]["template"]["spec"]
+                    account = "%s/%s" % (d["metadata"]["namespace"], pod["serviceAccountName"])
+                    assert {"name": "ACCOUNT", "value": account} in pod["containers"][0]["env"]
+                    d["log"], d["state"] = tries(w, account), "Complete"
                 if d["metadata"]["name"] == "trial-key":
                     env = {e["name"]: e["value"] for e in d["spec"]["template"]["spec"]["containers"][0]["env"]}
                     d["state"] = "Failed" if w.get("fault") == "gateway down" or w.get("fault") == "one key stays" and env["MODE"] == "drop" else "Complete"
@@ -153,6 +193,8 @@ def oc(w, args, stdin):
                 .replace("{.metadata.generation}", cell(d, "generation")).replace("{.metadata.resourceVersion}", cell(d, "resourceVersion")).replace("{.spec.endpoint}", (d.get("spec") or {}).get("endpoint", ""))
             assert "{" not in "".join(map(put, found)), form
             return 0, "".join(put(d) + "\n" for d in found)
+        if 'type=="Accepted"' in form:
+            return 0, w.get("route", "False/NotAllowedByListeners ")
         if form == "jsonpath=there " + owner:
             return 0, "there " + cell(found[0], "labels", "app.kubernetes.io/managed-by") if found else ""
         if ".status.phase" in form:

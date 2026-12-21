@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the trial of the model gateway, on this computer only (127.0.0.1, a made-up oc). Takes about three minutes.
+# Checks the trial of the model gateway, on this computer only (127.0.0.1, a made-up oc). Takes about four minutes.
 #   trial-test.sh             everything
 #   trial-test.sh <name>...   only these tests of the service and the verdict (trial_test.py)
 # Needs Python with PyYAML, openssl and jq. PYTHON=<path> names another Python.
