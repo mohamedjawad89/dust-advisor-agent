@@ -83,6 +83,45 @@ class InMemory(Safe):
                     ("starts with the question alone", lambda b, p, n: b["messages"].append({"role": "user", "content": "And SND 305?"}) if n == 1 else None)):
                 self.refused(name, reason, change)
 
+    def test_no_field_of_the_snapshot_reaches_the_model(self):
+        snapshot = fake_endpoint.EXAMPLES[("flight_risk_score", '{"flight": "SND 214"}')]["request"]["snapshot"]
+        self.assertEqual(set(snapshot), set(fake_endpoint.check.SCHEMA["$defs"]["snapshot"]["required"]))
+        system = lambda content: lambda b, p, n: b["messages"].insert(0, {"role": "system", "content": content})
+        result = lambda edit: lambda b, p, n: edit_result(b, edit)
+        for k, v in dict(snapshot, first_evidence_id=1).items():
+            one, camel = {k: v}, k.split("_")[0] + "".join(w.title() for w in k.split("_")[1:])
+            for change in (system(json.dumps(one)), system(json.dumps({"context": [{"now": one}]})), system(json.dumps({"context": json.dumps(one)})), system(json.dumps(json.dumps(one))),
+                           system("Context: %s=%s" % (k, v)), system(json.dumps({camel: v})), system(json.dumps({"source": one})), system([{"type": "text", "text": json.dumps(one)}]),
+                           lambda b, p, n: b.update(metadata=one), lambda b, p, n: b["messages"][0].update(one),
+                           result(lambda c: c.update(one)), result(lambda c: c.update(snapshot=one)), result(lambda c: c["evidence"][0].update(one)), result(lambda c: c.update(note=json.dumps(one)))):
+                self.refused("normal", "must not see the snapshot", change)
+            self.refused("rejected-answer", "must not see the snapshot", lambda b, p, n: b["messages"][-1].update(content="Not accepted. " + json.dumps(one)) if n == 3 else None)
+            self.refused("invalid-tool-call", "must not see the snapshot", lambda b, p, n: edit_result(b, lambda c: c.update(error=json.dumps(one)) if "error" in c else None))
+        for k in ("scenario_id", "replay_time", "forecast_issue", "request_id"):
+            self.refused("normal", "must not see the snapshot", system("The answer is for %s." % snapshot[k]))
+
+    def test_names_that_are_not_the_snapshot_pass(self):
+        """Context the backend checked, provenance of a value, and an error about an argument the model made up."""
+        seen = []
+
+        def look(b, p, n):
+            b["messages"].insert(0, {"role": "system", "content": "Selected flight: SND 214. Rule: dust risk. Name the rule version only when asked."})
+            seen.extend(m["content"] for m in tool_messages(b))
+        with dirty(look):
+            self.assertEqual(run_case.run("normal", memory=True)[0], [])
+            self.assertEqual(run_case.run("invalid-tool-call", memory=True)[0], [])
+        self.assertTrue(any('"rule_version"' in x for x in seen) and any("error" in json.loads(x) and "replay_time" in x for x in seen), "the test shows neither case")
+        self.refused("normal", "the history is not", lambda b, p, n: b["messages"][1].update(content="It is 11:00.") if n == 2 else None)
+
+    def test_a_call_without_a_name_gets_no_correction(self):
+        for name, word, asked in (("", "malformed_reply", 1), ("  ", "malformed_reply", 1), ("cancel_flight", None, 3)):
+            c = case("invalid-tool-call")
+            c["primary"]["exchanges"][0]["body"]["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = name
+            c["fallback"]["exchanges"] = case("malformed-reply")["fallback"]["exchanges"]
+            _, got, log = run_case.run(c, memory=True)
+            self.assertEqual((got.get("primary_failed"), sum(e["provider"] == "primary" for e in log)), (word, asked), repr(name))
+            self.assertEqual((got["outcome"], got["model"], got["primary_ready"]), ("answer", "fake-granite-fallback" if word else "fake-granite-primary", True), repr(name))
+
     def test_the_second_provider_starts_again(self):
         first = {}
 

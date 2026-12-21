@@ -133,7 +133,8 @@ def read(reply):
     try:
         m, model = reply["choices"][0]["message"], reply["model"]
         calls = m.get("tool_calls") or []
-        good = isinstance(model, str) and all(isinstance(x, str) for c in calls for x in (c["id"], c["function"]["name"], c["function"]["arguments"]))
+        good = isinstance(model, str) and all(isinstance(x, str) for c in calls for x in (c["id"], c["function"]["name"], c["function"]["arguments"])) and \
+            all(c["function"]["name"].strip() for c in calls)         # no name, no call to correct
         if good and len({c["id"] for c in calls}) == len(calls) and (calls or isinstance(m["content"], str)):
             return model, m, calls
     except (LookupError, TypeError, AttributeError):

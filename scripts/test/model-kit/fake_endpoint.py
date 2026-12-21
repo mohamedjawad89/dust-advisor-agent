@@ -10,7 +10,7 @@ certificate are made for one run. With memory=True there is no port and no certi
 
 Python 3.9 or later and the openssl command. No other library.
 """
-import argparse, http.server, json, os, pathlib, secrets, signal, ssl, subprocess, sys, tempfile, threading
+import argparse, http.server, json, os, pathlib, re, secrets, signal, ssl, subprocess, sys, tempfile, threading
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "contracts"))
@@ -86,6 +86,52 @@ def facts(evidence):
     return [[e.get(k) for k in ("evidence_id", "subject", "field", "value", "unit", "valid_time", "airport")] for e in evidence]
 
 
+SNAPSHOT = list(check.SCHEMA["$defs"]["snapshot"]["properties"]) + ["first_evidence_id"]
+# the names as written in JSON, with dashes or in camel case; not as two plain words, which a sentence may well hold
+SNAPSHOT_NAME = re.compile("(?<![a-z])(%s)(?![a-z])" % "|".join(n.replace("_", "[_-]?") for n in SNAPSHOT), re.I)
+# the values that cannot be anything else; "1.0" or an epoch of 1 could be
+SNAPSHOT_VALUES = {d["request"]["snapshot"][n] for d in EXAMPLES.values() for n in ("scenario_id", "replay_time", "forecast_issue", "request_id")}
+
+
+def shows_snapshot(x, tool=False, source=False):
+    """Whether x holds a snapshot field, at any depth and also inside JSON text. tool: x is what a tool message says.
+    There the source of a value names its rule version, an error may name the argument it refuses, and times are results."""
+    if isinstance(x, dict):
+        for k, v in x.items():
+            if k == "snapshot" or SNAPSHOT_NAME.search(k) and not (source and k == "rule_version"):
+                return True
+            if not (tool and k == "error" and isinstance(v, str) and not v.lstrip().startswith(("{", "[", '"'))) and shows_snapshot(v, tool, tool and k == "source"):
+                return True
+        return False
+    if isinstance(x, list):
+        return any(shows_snapshot(v, tool, source) for v in x)
+    if not isinstance(x, str):
+        return False
+    try:
+        inner = json.loads(x)
+    except ValueError:
+        inner = None
+    if isinstance(inner, (dict, list, str)):
+        return shows_snapshot(inner, tool, source)
+    return bool(SNAPSHOT_NAME.search(x)) or not tool and any(v in x for v in SNAPSHOT_VALUES)
+
+
+def leaks(body, question):
+    """Whether a request shows the model any part of the snapshot. Left out: the tool list, which is compared with the
+    contract, the question, which is sent word for word, and the arguments the model wrote itself."""
+    if shows_snapshot({k: v for k, v in body.items() if k not in ("tools", "messages")}):
+        return True
+    for m in body["messages"]:
+        m = json.loads(json.dumps(m))
+        for c in m.get("tool_calls") or []:
+            c["function"].pop("arguments", None)
+        if m.get("role") == "user" and m.get("content") == question:
+            m.pop("content")
+        if shows_snapshot(m, m.get("role") == "tool"):
+            return True
+    return False
+
+
 def fault(body, question, model, played):
     """Why a request is not the one the case expects next, or None. played holds the replies given so far.
     The reasons are fixed sentences: they never repeat anything from the request."""
@@ -96,7 +142,7 @@ def fault(body, question, model, played):
     offered = {t["function"]["name"]: t["function"].get("parameters") for t in body.get("tools") or []}
     if offered != {n: t["arguments"] for n, t in check.TOOLS.items()}:
         return "the tools are not those of the contract"
-    if any(w in json.dumps(body) for w in ("scenario_id", "forecast_issue", "session_epoch", "request_id", "first_evidence_id")):
+    if leaks(body, question):
         return "the model must not see the snapshot"
     messages = list(body["messages"])
     while messages and messages[0].get("role") == "system":
@@ -110,7 +156,7 @@ def fault(body, question, model, played):
     for reply in played:
         said = reply["body"]["choices"][0]["message"]
         calls = said.get("tool_calls") or []
-        if not rest or rest[0].get("role") != "assistant" or called(rest[0]) != called(said) or not calls and rest[0].get("content") != said["content"]:
+        if not rest or rest[0].get("role") != "assistant" or called(rest[0]) != called(said) or (rest[0].get("content") or None) != (said.get("content") or None):
             return "the history is not the conversation so far"
         if not calls:                                                # asked again after an answer: the check rejected it
             why, rest = rest[1] if len(rest) > 1 else {}, rest[2:]

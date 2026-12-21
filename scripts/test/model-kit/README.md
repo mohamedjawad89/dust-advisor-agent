@@ -14,7 +14,7 @@ A fake model provider, for building and testing the assistant without an account
 | `forbidden` | 403 | Second; first marked not ready |
 | `redirect` | 307 to another origin (same address, another port) | Second; first marked not ready; the other origin gets no request; the log names the status, not the new address |
 | `unknown-model` | 404, the model name is not offered | Second; first marked not ready. A 400 that says so counts the same |
-| `malformed-reply` | 200, with a tool call that names no function | Second, with no correction round: there is no call to correct. First stays ready |
+| `malformed-reply` | 200, with a tool call that names no function (an empty name counts too) | Second, with no correction round: there is no call to correct. First stays ready |
 | `invalid-tool-call` | An argument the tool does not have, then a correct call | First provider, after one correction |
 | `invalid-tool-call-twice` | Broken JSON, then an unknown tool | Second provider, starting again |
 | `rejected-answer` | The first answer types a number instead of a reference, the second is right | First provider, after one retry with the reason |
@@ -44,7 +44,7 @@ A request the case does not expect gets a 400 with the reason, and the case fail
 - after an answer the check rejected: that answer as an assistant message, then one user message with the reason
 - for a valid call, a JSON object whose `evidence` holds the values of that call, numbered from e1 in the order of the calls
 - for a call round with an invalid call, a JSON object with an `error` for every call, and no evidence
-- no part of the snapshot and no key anywhere in the request
+- no key anywhere in the request, and no field of the snapshot: not in a system message, a tool message or a field of its own, also not nested or as JSON text. Allowed are the rule version in the `source` of a value, and an error that names a refused argument. The kit finds the names of the fields, and the sample scenario id, request id and full times. It cannot recognise "11:00" or "version 1.0" in a sentence
 
 A refused request does not use up the reply, so a correct one can follow.
 
