@@ -1,6 +1,6 @@
 {
  "why": "An observed value from after the replay time.",
- "expect": "future_report",
+ "expect": "time",
  "calls": [
   {
    "request": {

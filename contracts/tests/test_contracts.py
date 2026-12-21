@@ -66,6 +66,12 @@ class DraftResults(unittest.TestCase):
         ev = {e["field"]: e["value"] for e in read(FIX / "tools/options-snd214.json")["result"]["evidence"]}
         self.assertEqual((ev["delay"], ev["new_arrival"][11:16]), (75, "14:30"))
         self.assertGreater(ev["new_arrival_visibility"], 3)
+        self.assertEqual(self.delay("other-options-snd305-11.00"), "none_in_forecast_window")
+        self.assertEqual(self.delay("other-options-snd305-12.00"), 120)
+
+    def delay(self, name):
+        r = read(FIX / "tools" / (name + ".json"))["result"]
+        return r["options"][0].get("reason") or next(e["value"] for e in r["evidence"] if e["field"] == "delay")
 
     def test_worked_by_hand(self):
         """The two sums of contracts/worked-example.md."""
@@ -176,14 +182,34 @@ class Contract(unittest.TestCase):
         for p in (FIX / "tools").glob("other-*.json"):
             self.assertEqual(check.check_calls([read(p)]), [], p.name)
 
+    def test_every_reason_for_an_option(self):
+        """The sample day has no dusty arrival without an alternate, so that one uses a changed day."""
+        seen = {o["reason"] for p in (FIX / "tools").glob("*options*.json") for o in read(p)["result"]["options"] if "reason" in o}
+        day, exact = read(FIX / "sample-day.json"), risk.load(FIX / "sample-day.json")
+        for d in (day, exact):
+            next(f for f in d["flights"] if f["flight"] == "SND 214")["alternate"] = None
+        call = build_fixtures.ex_options(day, "SND 214")
+        self.assertEqual(check.check_calls([call], exact), [])
+        self.assertEqual([o.get("reason") for o in call["result"]["options"]], [None, "no_sample_alternate", None])
+        self.assertEqual(seen | {"no_sample_alternate"}, set(check.SCHEMA["$defs"]["option"]["properties"]["reason"]["enum"]))
+
+    def test_options_of_every_flight_at_every_step(self):
+        day, t = read(FIX / "sample-day.json"), at("06:00")
+        while t <= at("18:00"):
+            for f in day["flights"]:
+                for make in (build_fixtures.ex_options, build_fixtures.ex_risk):
+                    call = make(day, f["flight"], now=t.strftime("%H:%M"))
+                    self.assertEqual(check.check_calls([call], DAY), [], "%s %s" % (f["flight"], t))
+            t += risk.STEP
+
     def test_broken_examples_are_rejected_for_their_reason(self):
         files = sorted((FIX / "invalid").glob("*.json"))
-        self.assertGreaterEqual(len(files), 20)
+        self.assertGreaterEqual(len(files), 45)
         for p in files:
             d = read(p)
             self.assertEqual({c for c, _ in check.check_calls(d["calls"])}, {d["expect"]}, p.name)
 
-    def test_model_never_sees_the_snapshot(self):
+    def test_tool_arguments_have_no_snapshot_field(self):
         snapshot = set(check.SCHEMA["$defs"]["snapshot"]["properties"])
         for t in check.TOOLS.values():
             self.assertFalse(snapshot & set(t["arguments"]["properties"]), t["name"])

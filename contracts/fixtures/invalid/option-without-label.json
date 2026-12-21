@@ -38,6 +38,70 @@
        "type": "flight",
        "id": "SND 214"
       },
+      "field": "departure_visibility",
+      "value": 10.0,
+      "unit": "km",
+      "valid_time": "2026-04-15T11:30:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2026-04-15T09:00:00+03:00"
+      },
+      "airport": "JED"
+     },
+     {
+      "evidence_id": "e28",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "departure_below_sample_minimum",
+      "value": false,
+      "unit": "flag",
+      "valid_time": "2026-04-15T11:30:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2026-04-15T09:00:00+03:00"
+      },
+      "airport": "JED"
+     },
+     {
+      "evidence_id": "e29",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "arrival_visibility",
+      "value": 1.3,
+      "unit": "km",
+      "valid_time": "2026-04-15T13:15:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2026-04-15T09:00:00+03:00"
+      },
+      "airport": "RUH"
+     },
+     {
+      "evidence_id": "e30",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "arrival_below_sample_minimum",
+      "value": true,
+      "unit": "flag",
+      "valid_time": "2026-04-15T13:15:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2026-04-15T09:00:00+03:00"
+      },
+      "airport": "RUH"
+     },
+     {
+      "evidence_id": "e31",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
       "field": "delay",
       "value": 75,
       "unit": "min",
@@ -48,7 +112,7 @@
       }
      },
      {
-      "evidence_id": "e28",
+      "evidence_id": "e32",
       "subject": {
        "type": "flight",
        "id": "SND 214"
@@ -63,7 +127,7 @@
       }
      },
      {
-      "evidence_id": "e29",
+      "evidence_id": "e33",
       "subject": {
        "type": "flight",
        "id": "SND 214"
@@ -78,7 +142,23 @@
       }
      },
      {
-      "evidence_id": "e30",
+      "evidence_id": "e34",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "new_departure_visibility",
+      "value": 10.0,
+      "unit": "km",
+      "valid_time": "2026-04-15T12:45:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2026-04-15T09:00:00+03:00"
+      },
+      "airport": "JED"
+     },
+     {
+      "evidence_id": "e35",
       "subject": {
        "type": "flight",
        "id": "SND 214"
@@ -90,10 +170,11 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
-      "evidence_id": "e31",
+      "evidence_id": "e36",
       "subject": {
        "type": "flight",
        "id": "SND 214"
@@ -104,10 +185,11 @@
       "valid_time": null,
       "source": {
        "type": "schedule"
-      }
+      },
+      "airport": "ELQ"
      },
      {
-      "evidence_id": "e32",
+      "evidence_id": "e37",
       "subject": {
        "type": "flight",
        "id": "SND 214"
@@ -119,37 +201,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
-     },
-     {
-      "evidence_id": "e33",
-      "subject": {
-       "type": "flight",
-       "id": "SND 214"
       },
-      "field": "arrival_visibility",
-      "value": 1.3,
-      "unit": "km",
-      "valid_time": "2026-04-15T13:15:00+03:00",
-      "source": {
-       "type": "forecast",
-       "issue": "2026-04-15T09:00:00+03:00"
-      }
-     },
-     {
-      "evidence_id": "e34",
-      "subject": {
-       "type": "flight",
-       "id": "SND 214"
-      },
-      "field": "arrival_below_sample_minimum",
-      "value": true,
-      "unit": "flag",
-      "valid_time": "2026-04-15T13:15:00+03:00",
-      "source": {
-       "type": "forecast",
-       "issue": "2026-04-15T09:00:00+03:00"
-      }
+      "airport": "ELQ"
      }
     ],
     "options": [
@@ -157,10 +210,11 @@
       "option": "delay",
       "available": true,
       "evidence_ids": [
-       "e27",
-       "e28",
-       "e29",
-       "e30"
+       "e31",
+       "e32",
+       "e33",
+       "e34",
+       "e35"
       ]
      },
      {
@@ -168,8 +222,10 @@
       "available": true,
       "label": "Illustrative option, not a dispatch clearance",
       "evidence_ids": [
-       "e31",
-       "e32"
+       "e36",
+       "e37",
+       "e29",
+       "e30"
       ]
      },
      {
@@ -177,8 +233,8 @@
       "available": true,
       "label": "Illustrative option, not a dispatch clearance",
       "evidence_ids": [
-       "e33",
-       "e34"
+       "e29",
+       "e30"
       ]
      }
     ]

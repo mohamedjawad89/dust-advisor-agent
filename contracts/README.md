@@ -15,38 +15,52 @@
 
 ## The snapshot
 
-One answer uses one frozen snapshot: scenario, replay time, forecast issue, rule version, session epoch and request id. The backend makes it when the question starts and sends it with every tool call. The model writes only `arguments`; it never sees or sets the snapshot.
+One answer uses one frozen snapshot: scenario, replay time, forecast issue, rule version, session epoch and request id. The backend makes it when the question starts and sends it with every tool call. The model writes only `arguments`; it never sees or sets the snapshot. The backend therefore removes the snapshot from a result before the model gets it.
 
-`check.py` enforces what a schema cannot say:
+Tool calls of one answer run one after another. Evidence ids count up through them. A new answer, or a change of provider, starts again at `e1`.
+
+`check.py` enforces what a schema cannot say. It compares calls with the sample day, so it covers the sample scenario only:
 
 * a result repeats the snapshot of its request, and all calls of one answer share it;
-* no forecast issued, and no report made, after the replay time;
-* every value has a field of that tool, in its unit, about the flight or airport asked for;
-* forecast and rule values come from the pinned issue and version;
+* the pinned forecast is the newest one at the replay time;
+* every value has a field of that tool, in its unit, about the flight or airport asked for, and no field is left out;
+* every value has the airport, the time and the number that the sample day gives for that field;
 * evidence ids count up from `first_evidence_id` and are never used twice in one answer;
-* an option names only evidence in its own result.
+* each option cites its own evidence, and is offered or refused as the rules below say.
 
-A stale `session_epoch` can only be seen by a running service. Its error code is `stale_session`.
+A running service must also check what one file cannot show: the first result against the backend's own snapshot, and the `session_epoch` once more before the answer is shown. Its error code is `stale_session`.
 
 ## Evidence
 
-Each value has an id, a subject, a field, a unit, a valid time and a source. A missing value is `null` with a `missing_reason`, never zero. In its text the model writes `{{e12}}` where a value belongs. `decimals` in `tools.json` says how the backend prints it; times print as HH:MM.
+Each value has an id, a subject, a field, a unit, a valid time and a source. A value about a flight that was read at an airport also names that `airport`. A missing value is `null` with a `missing_reason`, never zero. In its text the model writes `{{e12}}` where a value belongs.
+
+`tools.json` says for each field which time it has (`time`), where it is read (`airport`), when it must be there (`given`) and how the backend prints it (`decimals`). Times print as HH:MM. The time is `null` only for values without one, such as a schedule entry.
 
 Comparisons such as "below the sample minimum" are fields of their own, so the model does not have to compare. When a printed score sits on a threshold, `level` decides, because it comes from the unrounded score.
 
-## Points the rule text leaves open, and what is used here
+## Options
+
+All three options are always listed, in the order delay, alternate, hold. One that is not available gives the first reason that applies:
+
+1. `landed` or `not_scored`, for all three.
+2. `already_departed`, for delay and alternate. A flight in the air can still hold.
+3. Delay: `none_in_forecast_window` or `delay_not_needed`.
+4. Alternate and hold: `arrival_not_affected`, when the planned arrival has 3 km or more.
+5. Alternate: `no_sample_alternate`.
+
+## Points the rule text leaves open, and what is decided
 
 1. **Route dust.** The planned track is a straight line at even speed. Each minute of it takes the dust at that place from the next forecast step. The forecast file keeps the highest value per quarter hour.
 2. **Track ahead.** For a flight in the air, only the quarter hours after the replay time count.
 3. **Take-off and landing.** A flight is in the air from its departure minute and landed from its arrival minute. A landed flight has no score.
 4. **Dust index** has two decimals.
 5. **A wrong unit** gives "Not scored" with the reason `unit_mismatch`. Nothing is converted.
-6. **Dates.** The sample day is 15 April 2026. All times are Riyadh time, Dubai included.
+6. **Dates.** The sample day is 15 April 2026. All times are Riyadh time, Dubai included. A screen shows "Sample day" and the time, never the date.
 7. **"From now"** in the forecast tools means from the replay time to the end of the pinned forecast.
-8. **Delay option.** It looks at visibility at the arrival airport only: the first step at or above 3 km, from the arrival step on.
+8. **Delay option.** The shortest delay, in quarter hours, after which forecast visibility is 3 km or more at both the new departure and the new arrival. The new arrival must lie inside the forecast.
 9. **Alternate and connections** exist for SND 214 only. Other flights answer `no_sample_data` or `no_sample_alternate`.
-10. **Visibility at the alternate** is a value about the flight, because a sentence about a flight may only use evidence about that flight or its own two airports.
+10. **Visibility at the alternate** is a value about the flight. A sentence may name the alternate airport only with that flight's `alternate` or `alternate_visibility`.
 
 ## Limits
 
-The calculator shares no code with a service, but the example tool results are built with it. So the examples show the form of a result, and `expected-scores.json` is the check on the numbers. `worked-example.md` checks the calculator itself.
+The calculator shares no code with a service, but the example tool results are built with it. `check.py` compares scores with the calculator too. So the examples show the form of a result, and `expected-scores.json` is the check on the numbers. `worked-example.md` checks the calculator itself.

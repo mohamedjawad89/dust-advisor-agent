@@ -1,5 +1,5 @@
 {
- "why": "The replay moved on between two calls of one answer.",
+ "why": "A reset happened between two calls of one answer.",
  "expect": "mixed_snapshots",
  "calls": [
   {
@@ -96,10 +96,10 @@
     "snapshot": {
      "scenario_id": "sample-dust-storm",
      "scenario_version": "1",
-     "replay_time": "2026-04-15T11:15:00+03:00",
+     "replay_time": "2026-04-15T11:00:00+03:00",
      "forecast_issue": "2026-04-15T09:00:00+03:00",
      "rule_version": "1.0",
-     "session_epoch": 1,
+     "session_epoch": 2,
      "request_id": "req-example-1"
     },
     "tool": "flight_risk_score",
@@ -112,10 +112,10 @@
     "snapshot": {
      "scenario_id": "sample-dust-storm",
      "scenario_version": "1",
-     "replay_time": "2026-04-15T11:15:00+03:00",
+     "replay_time": "2026-04-15T11:00:00+03:00",
      "forecast_issue": "2026-04-15T09:00:00+03:00",
      "rule_version": "1.0",
-     "session_epoch": 1,
+     "session_epoch": 2,
      "request_id": "req-example-1"
     },
     "tool": "flight_risk_score",
@@ -258,7 +258,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
       "evidence_id": "e22",
@@ -273,7 +274,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
       "evidence_id": "e23",
@@ -288,7 +290,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
       "evidence_id": "e24",

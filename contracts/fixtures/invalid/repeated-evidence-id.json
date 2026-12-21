@@ -258,7 +258,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
       "evidence_id": "e10",
@@ -273,7 +274,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
       "evidence_id": "e11",
@@ -288,7 +290,8 @@
       "source": {
        "type": "forecast",
        "issue": "2026-04-15T09:00:00+03:00"
-      }
+      },
+      "airport": "RUH"
      },
      {
       "evidence_id": "e12",

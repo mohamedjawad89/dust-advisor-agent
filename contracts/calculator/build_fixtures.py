@@ -119,11 +119,13 @@ class Example:
         self.src = {"forecast": {"type": "forecast", "issue": self.fc["issued"]}, "observed": {"type": "observed"}, "schedule": {"type": "schedule"},
                     "bookings": {"type": "sample_bookings"}, "rule": {"type": "rule", "issue": self.fc["issued"], "rule_version": rule}}
 
-    def add(self, subject, field, value, unit, valid, source, reason=None):
+    def add(self, subject, field, value, unit, valid, source, reason=None, airport=None):
         e = {"evidence_id": "e%d" % (self.first + len(self.evidence)),
              "subject": {"type": "flight" if subject.startswith("SND") else "airport", "id": subject}, "field": field,
              "value": value, "unit": unit, "valid_time": valid.isoformat() if valid else None,
              "source": self.src[source] if isinstance(source, str) else source}
+        if airport:
+            e["airport"] = airport
         if value is None:
             e["missing_reason"] = reason
         self.evidence.append(e)
@@ -169,9 +171,9 @@ def ex_visibility(day, airports, time=None, **k):
     low = float(x.rule["sample_minimum_km"])
     for a in airports:
         if time:
-            r = x.row(a, at(time)); t = risk.when(r["valid_time"])
-            x.add(a, "visibility", r["visibility"], "km", t, "forecast")
-            x.add(a, "below_sample_minimum", r["visibility"] < low, "flag", t, "forecast")
+            r = x.row(a, at(time)); t = r and risk.when(r["valid_time"])
+            x.add(a, "visibility", r and r["visibility"], "km", t, "forecast", "not_in_window")
+            x.add(a, "below_sample_minimum", r and r["visibility"] < low, "flag", t, "forecast", "not_in_window")
         rows = x.window(a); least = min(rows, key=lambda r: r["visibility"]); below = [risk.when(r["valid_time"]) for r in rows if r["visibility"] < low]
         x.add(a, "lowest_visibility", least["visibility"], "km", risk.when(least["valid_time"]), "forecast")
         x.add(a, "goes_below_sample_minimum", bool(below), "flag", risk.when(x.fc["valid_to"]), "forecast")
@@ -197,9 +199,9 @@ def ex_risk(day, name, **k):
     x.add(name, "contribution_gust", risk.half_up(r["parts"]["gust"], 4), "score", t, "rule")
     x.add(name, "contribution_route_dust", risk.half_up(r["parts"]["route"], 4), "score", r["route_step"], "rule")
     x.add(name, "worst_end", w["name"], "text", t, "rule")
-    x.add(name, "worst_end_visibility", float(w["visibility"]), "km", t, "forecast")
-    x.add(name, "worst_end_below_sample_minimum", w["visibility"] < x.rule["sample_minimum_km"], "flag", t, "forecast")
-    x.add(name, "worst_end_gust", int(w["gust"]), "kt", t, "forecast")
+    x.add(name, "worst_end_visibility", float(w["visibility"]), "km", t, "forecast", airport=w["airport"])
+    x.add(name, "worst_end_below_sample_minimum", w["visibility"] < x.rule["sample_minimum_km"], "flag", t, "forecast", airport=w["airport"])
+    x.add(name, "worst_end_gust", int(w["gust"]), "kt", t, "forecast", airport=w["airport"])
     x.add(name, "highest_route_dust_index", float(r["route_dust"]), "index", r["route_step"], "forecast")
     return x.done()
 
@@ -220,26 +222,61 @@ def ex_manual(day, **k):
 
 def ex_options(day, name, **k):
     x = Example(day, "flight_options", {"flight": name}, **k)
-    f = x.flight(name); arr = risk.when(f["arrival"]); own = risk.next_step(arr)
-    label = "Illustrative option, not a dispatch clearance"
-    clear = next((risk.when(r["valid_time"]) for r in x.fc["airports"][f["to"]] if risk.when(r["valid_time"]) >= own and r["visibility"] >= day["delay_visibility_km"]), None)
-    if clear:
-        late = timedelta(0) if clear == own else clear - arr
-        ids = [x.add(name, "delay", int(late.total_seconds() // 60), "min", None, "forecast"),
-               x.add(name, "new_departure", (risk.when(f["departure"]) + late).isoformat(), "time", None, "forecast"),
-               x.add(name, "new_arrival", (arr + late).isoformat(), "time", None, "forecast"),
-               x.add(name, "new_arrival_visibility", x.row(f["to"], clear)["visibility"], "km", clear, "forecast")]
-        delay = {"option": "delay", "available": True, "label": label, "evidence_ids": ids}
+    f = x.flight(name); dep, arr = risk.when(f["departure"]), risk.when(f["arrival"])
+    status, minimum, enough = risk.score(x.rule, f, x.fc, x.now), float(x.rule["sample_minimum_km"]), day["delay_visibility_km"]
+    vis = lambda airport, t: (x.row(airport, t) or {}).get("visibility")
+    ids = {}
+
+    def put(field, value, unit, valid, airport=None, source="forecast", reason=None):
+        ids[field] = x.add(name, field, value, unit, valid, source, reason, airport)
+
+    if status["status"] != "scored":                                  # nothing to offer, and the reason
+        why = status["status"]
+        put("arrival_visibility", None, "km", None, f["to"], reason=status.get("reason", why))
+        reasons = dict.fromkeys(("delay", "depart_with_alternate", "hold"), why)
     else:
-        delay = {"option": "delay", "available": False, "reason": "none_in_forecast_window", "label": label, "evidence_ids": []}
-    alt = f["alternate"]
-    ids = [x.add(name, "alternate", "%s (%s)" % (AIRPORTS[alt][0], alt), "text", None, "schedule"),
-           x.add(name, "alternate_visibility", x.row(alt, arr)["visibility"], "km", own, "forecast")]
-    vis = x.row(f["to"], arr)["visibility"]
-    hold = [x.add(name, "arrival_visibility", vis, "km", own, "forecast"),
-            x.add(name, "arrival_below_sample_minimum", vis < float(x.rule["sample_minimum_km"]), "flag", own, "forecast")]
-    x.options = [delay, {"option": "depart_with_alternate", "available": True, "label": label, "evidence_ids": ids},
-                 {"option": "hold", "available": True, "label": label, "evidence_ids": hold}]
+        flying, reasons = x.now >= dep, {}
+        if not flying:
+            v = vis(f["from"], dep)
+            put("departure_visibility", v, "km", risk.next_step(dep), f["from"])
+            put("departure_below_sample_minimum", v < minimum, "flag", risk.next_step(dep), f["from"])
+        v = vis(f["to"], arr)
+        put("arrival_visibility", v, "km", risk.next_step(arr), f["to"])
+        put("arrival_below_sample_minimum", v < minimum, "flag", risk.next_step(arr), f["to"])
+        ahead = [timedelta(minutes=15 * n) for n in range(25)]
+        late = next((d for d in ahead if min(vis(f["from"], dep + d) or 0, vis(f["to"], arr + d) or 0) >= enough), None)
+        if flying:
+            reasons["delay"] = reasons["depart_with_alternate"] = "already_departed"
+        elif late is None:
+            reasons["delay"] = "none_in_forecast_window"
+        elif not late:
+            reasons["delay"] = "delay_not_needed"
+        else:
+            put("delay", int(late.total_seconds() // 60), "min", None)
+            put("new_departure", (dep + late).isoformat(), "time", None)
+            put("new_arrival", (arr + late).isoformat(), "time", None)
+            put("new_departure_visibility", vis(f["from"], dep + late), "km", risk.next_step(dep + late), f["from"])
+            put("new_arrival_visibility", vis(f["to"], arr + late), "km", risk.next_step(arr + late), f["to"])
+        if v >= enough:
+            reasons["hold"] = "arrival_not_affected"
+            reasons.setdefault("depart_with_alternate", "arrival_not_affected")
+        elif "depart_with_alternate" not in reasons:
+            alt = f["alternate"]
+            if alt:
+                put("alternate", "%s (%s)" % (AIRPORTS[alt][0], alt), "text", None, alt, "schedule")
+                put("alternate_visibility", vis(alt, arr), "km", risk.next_step(arr), alt)
+            else:
+                reasons["depart_with_alternate"] = "no_sample_alternate"
+    departure, arrival = (["%s_visibility" % e, "%s_below_sample_minimum" % e] for e in ("departure", "arrival"))
+    cite = {"delay": (["delay", "new_departure", "new_arrival", "new_departure_visibility", "new_arrival_visibility"], departure + arrival),
+            "depart_with_alternate": (["alternate", "alternate_visibility"] + arrival, arrival), "hold": (arrival, arrival)}
+    x.options = []
+    for option, (offered, refused) in cite.items():
+        o = {"option": option, "available": option not in reasons, "label": "Illustrative option, not a dispatch clearance",
+             "evidence_ids": [ids[i] for i in (refused if option in reasons else offered) if i in ids]}
+        if option in reasons:
+            o["reason"] = reasons[option]
+        x.options.append(o)
     return x.done()
 
 
@@ -263,6 +300,13 @@ def examples(day):
     seven["other-risk-snd118-rule-1.1"] = ex_risk(day, "SND 118", rule="1.1")
     seven["other-risk-not-scored"] = ex_risk(day, "SND 233")
     seven["other-connections-no-data"] = ex_connections(day, "SND 305")
+    seven["other-options-snd305-11.00"] = ex_options(day, "SND 305")
+    seven["other-options-snd305-12.00"] = ex_options(day, "SND 305", now="12:00")
+    seven["other-options-no-delay-needed"] = ex_options(day, "SND 118")
+    seven["other-options-in-the-air"] = ex_options(day, "SND 214", now="12:00")
+    seven["other-options-landed"] = ex_options(day, "SND 412")
+    seven["other-options-not-scored"] = ex_options(day, "SND 233")
+    seven["other-visibility-beyond-forecast"] = ex_visibility(day, ["RUH"], "17:00")
     seven["other-error-unknown-flight"] = ex_error(day, "SND 999")
     return seven
 
@@ -290,18 +334,53 @@ def broken(calls):
     case("wrong-subject", "subject", "A value of another flight.", lambda c: ev(c, "score").update(subject={"type": "flight", "id": "SND 118"}))
     case("older-forecast", "old_source", "A value from an older forecast.", lambda c: ev(c, "worst_end_visibility")["source"].update(issue="2026-04-15T06:00:00+03:00"))
     case("other-rule-version", "old_source", "A score from another rule version.", lambda c: ev(c, "score")["source"].update(rule_version="1.1"))
-    case("report-from-the-future", "future_report", "An observed value from after the replay time.", lambda c: ev(c, "visibility").update(valid_time="2026-04-15T13:15:00+03:00"), ("airport-report",))
-    case("forecast-from-the-future", "future_forecast", "The snapshot pins a forecast that is not issued yet.",
+    case("report-from-the-future", "time", "An observed value from after the replay time.", lambda c: ev(c, "visibility").update(valid_time="2026-04-15T13:15:00+03:00"), ("airport-report",))
+    case("forecast-from-the-future", "forecast_issue", "The snapshot pins a forecast that is not issued yet.",
          lambda c: ([c[k]["snapshot"].update(forecast_issue="2026-04-15T12:00:00+03:00") for k in ("request", "result")],
                     [e["source"].update(issue="2026-04-15T12:00:00+03:00") for e in c["result"]["evidence"] if "issue" in e["source"]]))
+    case("older-forecast-in-the-whole-call", "forecast_issue", "Every issue field agrees on 06:00, but at 11:00 the newest forecast is from 09:00.",
+         lambda c: ([c[k]["snapshot"].update(forecast_issue="2026-04-15T06:00:00+03:00") for k in ("request", "result")],
+                    [e["source"].update(issue="2026-04-15T06:00:00+03:00") for e in c["result"]["evidence"] if "issue" in e["source"]]))
+    vis, opt = ("visibility-forecast",), ("options-snd214",)
+    case("reading-beyond-the-forecast", "time", "Asked for 13:15, answered for 17:00, after the forecast ends.", lambda c: ev(c, "visibility").update(valid_time="2026-04-15T17:00:00+03:00"), vis)
+    case("reading-at-another-time", "time", "Asked for 13:15, answered for 13:30, inside the forecast.", lambda c: ev(c, "visibility").update(valid_time="2026-04-15T13:30:00+03:00"), vis)
+    case("reading-without-time", "time", "A forecast reading without its time.", lambda c: ev(c, "visibility").update(valid_time=None), vis)
+    case("report-without-time", "time", "A report without its time.", lambda c: ev(c, "visibility").update(valid_time=None), ("airport-report",))
+    case("report-that-is-old", "time", "A report from 10:45 when there is one from 11:00.", lambda c: ev(c, "visibility").update(valid_time="2026-04-15T10:45:00+03:00"), ("airport-report",))
+    case("summary-outside-its-window", "time", "The lowest visibility is dated before the replay time.", lambda c: ev(c, "lowest_visibility").update(valid_time="2026-04-15T10:00:00+03:00"), vis)
+    case("schedule-with-a-forecast-time", "time", "A value without a time of its own must say so.", lambda c: ev(c, "arrival").update(valid_time="2026-04-15T13:15:00+03:00"))
+    case("other-value", "value", "The right field, airport and time with another number.", lambda c: ev(c, "visibility").update(value=2.3), vis)
+    case("missing-although-known", "value", "A known value is reported as missing.", lambda c: ev(c, "visibility").update(value=None, missing_reason="missing_input"), vis)
+    case("wrong-missing-reason", "value", "Not scored because the arrival is beyond the forecast, but the reason says landed.", lambda c: ev(c, "score").update(missing_reason="landed"), ("other-risk-not-scored",))
+    case("planned-departure-left-out", "field", "The options do not show visibility at the planned departure.",
+         lambda c: (c["result"]["evidence"].pop(0), c["request"].update(first_evidence_id=c["request"]["first_evidence_id"] + 1)), opt)
+    case("field-left-out", "field", "The result leaves out whether visibility goes below the minimum.",
+         lambda c: (c["result"]["evidence"].pop(3), [e.update(evidence_id="e%d" % i) for i, e in enumerate(c["result"]["evidence"], c["request"]["first_evidence_id"])]), vis)
+    ids = lambda c, *names: [ev(c, n)["evidence_id"] for n in names]
+    case("delay-with-hold-evidence", "options", "The delay cites only what the hold cites.", lambda c: c["result"]["options"][0].update(evidence_ids=list(c["result"]["options"][2]["evidence_ids"])), opt)
+    case("delay-without-new-departure", "options", "The delay does not cite visibility at the new departure.",
+         lambda c: c["result"]["options"][0]["evidence_ids"].remove(ids(c, "new_departure_visibility")[0]), opt)
+    case("hold-with-delay-evidence", "options", "The hold also cites the delay.", lambda c: c["result"]["options"][2]["evidence_ids"].extend(ids(c, "delay")), opt)
+    case("alternate-at-another-airport", "airport", "Visibility at the alternate was read at Dammam, not Qassim.", lambda c: ev(c, "alternate_visibility").update(airport="DMM"), opt)
+    case("arrival-read-at-departure", "airport", "Visibility at arrival was read at the departure airport.", lambda c: ev(c, "arrival_visibility").update(airport="JED"), opt)
+    case("reading-without-airport", "airport", "Visibility at the new departure does not say where.", lambda c: ev(c, "new_departure_visibility").pop("airport"), opt)
+    case("departure-visibility-of-arrival", "value", "The departure field carries the number of the arrival.", lambda c: ev(c, "departure_visibility").update(value=1.3), opt)
+    case("departure-flag-wrong", "value", "The departure is reported below the sample minimum, and is not.", lambda c: ev(c, "departure_below_sample_minimum").update(value=True), opt)
+    case("new-departure-at-old-time", "time", "Visibility at the new departure is dated to the planned one.", lambda c: ev(c, "new_departure_visibility").update(valid_time="2026-04-15T11:30:00+03:00"), opt)
+    case("delay-too-short", "value", "A delay after which visibility is still below 3 km.", lambda c: ev(c, "delay").update(value=60), opt)
+    case("delay-of-zero", "options", "Departure in dust: the arrival is clear, but a delay is not simply unneeded.",
+         lambda c: c["result"]["options"][0].update(reason="delay_not_needed"), ("other-options-snd305-11.00",))
+    case("hold-although-arrival-clear", "options", "A hold is offered although the arrival has 3 km or more.",
+         lambda c: (c["result"]["options"][2].pop("reason"), c["result"]["options"][2].update(available=True)), ("other-options-snd305-11.00",))
+    case("option-left-out", "options", "Only two of the three options.", lambda c: c["result"]["options"].pop(), opt)
     case("snapshot-set-by-model", "arguments", "The model tries to set the replay time.", lambda c: c["request"]["arguments"].update(replay_time="2026-04-15T15:00:00+03:00"))
     case("unknown-tool", "tool", "A tool that does not exist.", lambda c: [c[k].update(tool="cancel_flight") for k in ("request", "result")])
     case("unknown-field", "field", "A field the tool does not have.", lambda c: ev(c, "score").update(field="accuracy"))
     case("result-of-other-snapshot", "result_snapshot", "The result was made after a reset.", lambda c: c["result"]["snapshot"].update(session_epoch=2))
     case("repeated-evidence-id", "evidence_id", "Two calls of one answer both start at e1.",
          lambda a, b: [c["request"].update(first_evidence_id=1) or [e.update(evidence_id="e%d" % i) for i, e in enumerate(c["result"]["evidence"], 1)] for c in (a, b)], ("airport-report", "risk-snd214"))
-    case("mixed-snapshots", "mixed_snapshots", "The replay moved on between two calls of one answer.",
-         lambda a, b: [b[k]["snapshot"].update(replay_time="2026-04-15T11:15:00+03:00") for k in ("request", "result")], ("airport-report", "risk-snd214"))
+    case("mixed-snapshots", "mixed_snapshots", "A reset happened between two calls of one answer.",
+         lambda a, b: [b[k]["snapshot"].update(session_epoch=2) for k in ("request", "result")], ("airport-report", "risk-snd214"))
     return out
 
 

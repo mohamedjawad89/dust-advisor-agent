@@ -183,6 +183,11 @@
     "subject": {
      "$ref": "#/$defs/subject"
     },
+    "airport": {
+     "type": "string",
+     "pattern": "^[A-Z]{3}$",
+     "description": "The airport a value about a flight was read at. Required for the fields that tools.json marks with airport, not allowed for others."
+    },
     "field": {
      "type": "string",
      "pattern": "^[a-z][a-z0-9_]*$"
@@ -217,7 +222,7 @@
        "type": "null"
       }
      ],
-     "description": "null when the value has no single time, such as a schedule or manual entry."
+     "description": "When the value holds. null only for a value without a time of its own (time \"none\" in tools.json) or a missing value."
     },
     "source": {
      "$ref": "#/$defs/source"
@@ -486,10 +491,12 @@
     "reason": {
      "enum": [
       "none_in_forecast_window",
-      "no_sample_alternate",
+      "delay_not_needed",
+      "arrival_not_affected",
       "already_departed",
       "landed",
-      "not_scored"
+      "not_scored",
+      "no_sample_alternate"
      ]
     },
     "label": {
@@ -548,7 +555,7 @@
     "first_evidence_id": {
      "type": "integer",
      "minimum": 1,
-     "description": "Number of the first evidence item in the result, so that ids stay unique within one answer."
+     "description": "Number of the first evidence item in the result. Calls of one answer run one after another, so ids stay unique within it. A new answer, or a change of provider, starts at 1."
     },
     "arguments": {
      "type": "object",

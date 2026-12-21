@@ -1,0 +1,128 @@
+{
+ "request": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "1.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "visibility_forecast",
+  "first_evidence_id": 1,
+  "arguments": {
+   "airports": [
+    "RUH"
+   ],
+   "time": "17:00"
+  }
+ },
+ "result": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "1.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "visibility_forecast",
+  "status": "ok",
+  "evidence": [
+   {
+    "evidence_id": "e1",
+    "subject": {
+     "type": "airport",
+     "id": "RUH"
+    },
+    "field": "visibility",
+    "value": null,
+    "unit": "km",
+    "valid_time": null,
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    },
+    "missing_reason": "not_in_window"
+   },
+   {
+    "evidence_id": "e2",
+    "subject": {
+     "type": "airport",
+     "id": "RUH"
+    },
+    "field": "below_sample_minimum",
+    "value": null,
+    "unit": "flag",
+    "valid_time": null,
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    },
+    "missing_reason": "not_in_window"
+   },
+   {
+    "evidence_id": "e3",
+    "subject": {
+     "type": "airport",
+     "id": "RUH"
+    },
+    "field": "lowest_visibility",
+    "value": 1.1,
+    "unit": "km",
+    "valid_time": "2026-04-15T12:30:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e4",
+    "subject": {
+     "type": "airport",
+     "id": "RUH"
+    },
+    "field": "goes_below_sample_minimum",
+    "value": true,
+    "unit": "flag",
+    "valid_time": "2026-04-15T15:00:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e5",
+    "subject": {
+     "type": "airport",
+     "id": "RUH"
+    },
+    "field": "first_below_sample_minimum",
+    "value": "2026-04-15T12:00:00+03:00",
+    "unit": "time",
+    "valid_time": "2026-04-15T12:00:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e6",
+    "subject": {
+     "type": "airport",
+     "id": "RUH"
+    },
+    "field": "last_below_sample_minimum",
+    "value": "2026-04-15T13:15:00+03:00",
+    "unit": "time",
+    "valid_time": "2026-04-15T13:15:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   }
+  ]
+ }
+}

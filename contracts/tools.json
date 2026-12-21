@@ -1,6 +1,6 @@
 {
  "contract": "1",
- "note": "name, description and arguments are what the model is given. fields lists every value a result may carry; decimals is how the backend prints it. Times print as HH:MM.",
+ "note": "name, description and arguments are what the model is given. fields lists every value a result may carry; decimals is how the backend prints it, and times print as HH:MM. time says which valid_time a value has, airport where it was read, given when it must be there. options lists the evidence an available option needs.",
  "tools": [
   {
    "name": "get_airport_report",
@@ -33,27 +33,35 @@
      "unit": "km",
      "subject": "airport",
      "source": "observed",
-     "decimals": 1
+     "decimals": 1,
+     "time": "report",
+     "given": "always"
     },
     {
      "field": "gust",
      "unit": "kt",
      "subject": "airport",
      "source": "observed",
-     "decimals": 0
+     "decimals": 0,
+     "time": "report",
+     "given": "always"
     },
     {
      "field": "dust_index",
      "unit": "index",
      "subject": "airport",
      "source": "observed",
-     "decimals": 2
+     "decimals": 2,
+     "time": "report",
+     "given": "always"
     },
     {
      "field": "below_sample_minimum",
      "unit": "flag",
      "subject": "airport",
-     "source": "observed"
+     "source": "observed",
+     "time": "report",
+     "given": "always"
     }
    ]
   },
@@ -100,14 +108,18 @@
      "unit": "index",
      "subject": "airport",
      "source": "forecast",
-     "decimals": 2
+     "decimals": 2,
+     "time": "asked",
+     "given": "always"
     },
     {
      "field": "highest_dust_index",
      "unit": "index",
      "subject": "airport",
      "source": "forecast",
-     "decimals": 2
+     "decimals": 2,
+     "time": "window",
+     "given": "always"
     }
    ]
   },
@@ -153,38 +165,50 @@
      "unit": "km",
      "subject": "airport",
      "source": "forecast",
-     "decimals": 1
+     "decimals": 1,
+     "time": "asked",
+     "given": "with_time"
     },
     {
      "field": "below_sample_minimum",
      "unit": "flag",
      "subject": "airport",
-     "source": "forecast"
+     "source": "forecast",
+     "time": "asked",
+     "given": "with_time"
     },
     {
      "field": "lowest_visibility",
      "unit": "km",
      "subject": "airport",
      "source": "forecast",
-     "decimals": 1
+     "decimals": 1,
+     "time": "window",
+     "given": "always"
     },
     {
      "field": "goes_below_sample_minimum",
      "unit": "flag",
      "subject": "airport",
-     "source": "forecast"
+     "source": "forecast",
+     "time": "window_end",
+     "given": "always"
     },
     {
      "field": "first_below_sample_minimum",
      "unit": "time",
      "subject": "airport",
-     "source": "forecast"
+     "source": "forecast",
+     "time": "own_value",
+     "given": "always"
     },
     {
      "field": "last_below_sample_minimum",
      "unit": "time",
      "subject": "airport",
-     "source": "forecast"
+     "source": "forecast",
+     "time": "own_value",
+     "given": "always"
     }
    ]
   },
@@ -211,80 +235,107 @@
      "field": "departure",
      "unit": "time",
      "subject": "flight",
-     "source": "schedule"
+     "source": "schedule",
+     "time": "none",
+     "given": "always"
     },
     {
      "field": "arrival",
      "unit": "time",
      "subject": "flight",
-     "source": "schedule"
+     "source": "schedule",
+     "time": "none",
+     "given": "always"
     },
     {
      "field": "score",
      "unit": "score",
      "subject": "flight",
      "source": "rule",
-     "decimals": 2
+     "decimals": 2,
+     "time": "worst_end",
+     "given": "always"
     },
     {
      "field": "level",
      "unit": "text",
      "subject": "flight",
-     "source": "rule"
+     "source": "rule",
+     "time": "worst_end",
+     "given": "always"
     },
     {
      "field": "contribution_visibility",
      "unit": "score",
      "subject": "flight",
      "source": "rule",
-     "decimals": 2
+     "decimals": 2,
+     "time": "worst_end",
+     "given": "when_scored"
     },
     {
      "field": "contribution_gust",
      "unit": "score",
      "subject": "flight",
      "source": "rule",
-     "decimals": 2
+     "decimals": 2,
+     "time": "worst_end",
+     "given": "when_scored"
     },
     {
      "field": "contribution_route_dust",
      "unit": "score",
      "subject": "flight",
      "source": "rule",
-     "decimals": 2
+     "decimals": 2,
+     "time": "route",
+     "given": "when_scored"
     },
     {
      "field": "worst_end",
      "unit": "text",
      "subject": "flight",
-     "source": "rule"
+     "source": "rule",
+     "time": "worst_end",
+     "given": "when_scored"
     },
     {
      "field": "worst_end_visibility",
      "unit": "km",
      "subject": "flight",
      "source": "forecast",
-     "decimals": 1
+     "decimals": 1,
+     "time": "worst_end",
+     "airport": "worst_end",
+     "given": "when_scored"
     },
     {
      "field": "worst_end_below_sample_minimum",
      "unit": "flag",
      "subject": "flight",
-     "source": "forecast"
+     "source": "forecast",
+     "time": "worst_end",
+     "airport": "worst_end",
+     "given": "when_scored"
     },
     {
      "field": "worst_end_gust",
      "unit": "kt",
      "subject": "flight",
      "source": "forecast",
-     "decimals": 0
+     "decimals": 0,
+     "time": "worst_end",
+     "airport": "worst_end",
+     "given": "when_scored"
     },
     {
      "field": "highest_route_dust_index",
      "unit": "index",
      "subject": "flight",
      "source": "forecast",
-     "decimals": 2
+     "decimals": 2,
+     "time": "route",
+     "given": "when_scored"
     }
    ]
   },
@@ -312,7 +363,9 @@
      "unit": "count",
      "subject": "flight",
      "source": "sample_bookings",
-     "decimals": 0
+     "decimals": 0,
+     "time": "none",
+     "given": "always"
     }
    ]
   },
@@ -339,13 +392,15 @@
      "field": "section_text",
      "unit": "text",
      "subject": "manual",
-     "source": "manual"
+     "source": "manual",
+     "time": "none",
+     "given": "always"
     }
    ]
   },
   {
    "name": "flight_options",
-   "description": "At most three illustrative options for one flight: delay, depart with the sample alternate, hold. Not a dispatch clearance.",
+   "description": "Three illustrative options for one flight: delay, depart with the sample alternate, hold. An option that does not apply says why. Not a dispatch clearance.",
    "read_only": true,
    "arguments": {
     "type": "object",
@@ -363,56 +418,151 @@
    },
    "fields": [
     {
-     "field": "delay",
-     "unit": "min",
-     "subject": "flight",
-     "source": "forecast",
-     "decimals": 0
-    },
-    {
-     "field": "new_departure",
-     "unit": "time",
-     "subject": "flight",
-     "source": "forecast"
-    },
-    {
-     "field": "new_arrival",
-     "unit": "time",
-     "subject": "flight",
-     "source": "forecast"
-    },
-    {
-     "field": "new_arrival_visibility",
+     "field": "departure_visibility",
      "unit": "km",
      "subject": "flight",
      "source": "forecast",
-     "decimals": 1
+     "decimals": 1,
+     "time": "departure",
+     "airport": "from",
+     "given": "before_departure"
     },
     {
-     "field": "alternate",
-     "unit": "text",
-     "subject": "flight",
-     "source": "schedule"
-    },
-    {
-     "field": "alternate_visibility",
-     "unit": "km",
+     "field": "departure_below_sample_minimum",
+     "unit": "flag",
      "subject": "flight",
      "source": "forecast",
-     "decimals": 1
+     "time": "departure",
+     "airport": "from",
+     "given": "before_departure"
     },
     {
      "field": "arrival_visibility",
      "unit": "km",
      "subject": "flight",
      "source": "forecast",
-     "decimals": 1
+     "decimals": 1,
+     "time": "arrival",
+     "airport": "to",
+     "given": "when_scored"
     },
     {
      "field": "arrival_below_sample_minimum",
      "unit": "flag",
      "subject": "flight",
-     "source": "forecast"
+     "source": "forecast",
+     "time": "arrival",
+     "airport": "to",
+     "given": "when_scored"
+    },
+    {
+     "field": "delay",
+     "unit": "min",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 0,
+     "time": "none",
+     "given": "as_needed"
+    },
+    {
+     "field": "new_departure",
+     "unit": "time",
+     "subject": "flight",
+     "source": "forecast",
+     "time": "none",
+     "given": "as_needed"
+    },
+    {
+     "field": "new_arrival",
+     "unit": "time",
+     "subject": "flight",
+     "source": "forecast",
+     "time": "none",
+     "given": "as_needed"
+    },
+    {
+     "field": "new_departure_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1,
+     "time": "new_departure",
+     "airport": "from",
+     "given": "as_needed"
+    },
+    {
+     "field": "new_arrival_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1,
+     "time": "new_arrival",
+     "airport": "to",
+     "given": "as_needed"
+    },
+    {
+     "field": "alternate",
+     "unit": "text",
+     "subject": "flight",
+     "source": "schedule",
+     "time": "none",
+     "airport": "alternate",
+     "given": "as_needed"
+    },
+    {
+     "field": "alternate_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1,
+     "time": "arrival",
+     "airport": "alternate",
+     "given": "as_needed"
+    }
+   ],
+   "options": [
+    {
+     "option": "delay",
+     "needs": [
+      "delay",
+      "new_departure",
+      "new_arrival",
+      "new_departure_visibility",
+      "new_arrival_visibility"
+     ],
+     "may_cite": [
+      "departure_visibility",
+      "departure_below_sample_minimum",
+      "arrival_visibility",
+      "arrival_below_sample_minimum"
+     ]
+    },
+    {
+     "option": "depart_with_alternate",
+     "needs": [
+      "alternate",
+      "alternate_visibility",
+      "arrival_visibility"
+     ],
+     "may_cite": [
+      "departure_visibility",
+      "departure_below_sample_minimum",
+      "arrival_visibility",
+      "arrival_below_sample_minimum"
+     ]
+    },
+    {
+     "option": "hold",
+     "needs": [
+      "arrival_visibility",
+      "arrival_below_sample_minimum"
+     ],
+     "may_cite": [
+      "departure_visibility",
+      "departure_below_sample_minimum",
+      "arrival_visibility",
+      "arrival_below_sample_minimum"
+     ]
     }
    ]
   }
