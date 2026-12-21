@@ -926,7 +926,7 @@ class Public(unittest.TestCase):
     """scripts/test/public-test.py on a repository made here. The findings are put together here, so that this file has none."""
     FOUND = {"private key": "-----BEGIN RSA " + "PRIVATE KEY-----", "key of a model service": "sk-" + "or-v1-0a1b2c3d4e5f", "token of a Git host": "ghp_" + "a1" * 18, "key of a cloud": "AKIA" + "ABCDEFGH12345678",
              "token of a chat service": "xoxb-" + "1234567890-ab", "token of OpenShift": "sha256~" + "Ab1" * 14, "signed token": "eyJ" + "hbGciOiJSUzI1NiJ9." + "eyJ" + "zdWIiOiIxMjM0In0", "sign-in in an address": "https://me:" + "pw1@host.invalid/x",
-             "password": "password: " + "hunter2hunter2", "local path": "/Users/" + "somebody/work", "private address": "10." + "20.30.40", "e-mail address": "me@" + "company.com", "address of a cluster": "https://console.apps." + "real-cluster.net"}
+             "password or key in a setting": "PROVIDER_KEY=" + "qwertyuiop", "address of a model service": "PROVIDER_ENDPOINT=" + "https://models.real-service.net/v1", "local path": "/Users/" + "somebody/work", "private address": "10." + "20.30.40", "e-mail address": "me@" + "company.com", "address of a cluster": "https://console.apps." + "real-cluster.net"}
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -947,14 +947,66 @@ class Public(unittest.TestCase):
         self.git("commit", "-qm", message)
 
     def test_every_kind_is_found_and_never_shown(self):
-        self.assertEqual(([], []), self.m.scan(self.dir)[:2])
-        self.assertEqual(set(self.m.KINDS), set(self.FOUND))
+        self.assertEqual(([], []), tuple(self.m.scan(self.dir)[:2]))
+        self.assertEqual({*self.m.KINDS, *self.m.SETTINGS}, set(self.FOUND))
         for kind, text in self.FOUND.items():
             with open(self.dir + "/new.txt", "w") as f:   # not committed yet
                 f.write("one\nx = " + text + "\n")
-            findings, _, _ = self.m.scan(self.dir)
+            findings = self.m.scan(self.dir)[0]
             self.assertIn("new.txt: %s, line 2" % kind, findings)
             self.assertNotIn(text, "".join(findings))
+
+    def test_a_key_that_looks_like_nothing(self):
+        """The name of the setting is enough. Put together here as well."""
+        for name in ("PROVIDER_KEY", "PROVIDER_FALLBACK_KEY", "client_secret", "clientSecret", "DB_PASSWORD", "api_key", "apiKey", "ACCESS_TOKEN", "quarkus.x.api-key"):
+            for form in ("%s=%s", "export %s='%s'", "%s: %s", '{"%s": "%s"}', '"{\\"%s\\": \\"%s\\"}"', "- {name: %s, value: %s}", '- name: %s\n  value: "%s"'):
+                for value in ("qwertyuiop", "correct horse" if "'" in form or '"' in form else "horse", "my-secret-one", "latest", "0", "Ab/+9=="):
+                    self.assertEqual(["password or key in a setting"], list(self.m.look({}, form % (name, value))), form % (name, value))
+            for value in ("", "$KEY", "${KEY:-}", "$(cat file)", "%s", "<key>", "KEY", "true"):
+                self.assertEqual({}, self.m.look({}, "%s=%s\n" % (name, value)), value)
+        for name in ("PROVIDER_ENDPOINT", "PROVIDER_FALLBACK_ENDPOINT", "MAIN_HOST"):
+            for value in ("https://granite.company.net/v1", "10." + "1.2.3:8443", "https://example.com.company.net", "https://company.net/example.com", "myexample.com"):
+                self.assertEqual(["address of a model service"], list(self.m.look({}, "%s=%s" % (name, value))), value)
+            for value in ("", "https://model.example.com/v1", "second.example.com", "https://a.example:8443/v1", "$HOST"):
+                self.assertEqual({}, self.m.look({}, "%s=%s\n" % (name, value)), value)
+
+    def test_a_name_that_is_a_finding_is_not_printed(self):
+        """In the whole output, also of a file that is not committed, a deleted one, an archive, a branch and a tag."""
+        key = "sk-" + "or-v1-0a1b2c3d4e5f"
+        out = lambda *env: subprocess.run([sys.executable, self.dir + "/scripts/test/public-test.py"], env={"PATH": os.environ["PATH"], **dict(env)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        os.makedirs(self.dir + "/scripts/test")
+        shutil.copy(os.path.join(ROOT, "scripts/test/public-test.py"), self.dir + "/scripts/test")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "the test")
+        r = out()
+        self.assertEqual((0, True), (r.returncode, "0 findings" in r.stdout), r.stdout)
+        for make, places in ((lambda: open(self.dir + "/" + key + ".log", "w").close(), ["file number "]), (lambda: self.put("b.txt", "b"), ["file number ", "a path in commit ", "a path of object "]),
+                             (lambda: (os.remove(self.dir + "/" + key + ".log"), self.git("add", "-A"), self.git("commit", "-qm", "gone")), ["a path in commit ", "a path of object "]),
+                             (lambda: self.git("branch", "x/" + key), ["name number "]), (lambda: self.git("tag", "-am", "a tag", "v-" + key), ["name number ", "name in tag "])):
+            make()
+            r = out()
+            self.assertEqual(1, r.returncode, r.stdout)
+            self.assertNotIn(key, r.stdout)
+            for place in places:
+                self.assertRegex(r.stdout, "FOUND " + place + ".*key of a model service, in the name itself")
+        self.assertRegex(r.stdout, "logs: a path of object")
+        with open(self.dir + "/words", "w") as f:
+            f.write("Somebody(\n")
+        r = out(("PRIVATE_WORDS", self.dir + "/words"))
+        self.assertEqual((1, "private word 1 is not a regular expression\n"), (r.returncode, r.stdout))
+
+    def test_links_are_not_followed(self):
+        with tempfile.TemporaryDirectory() as other:
+            with open(other + "/x.txt", "w") as f:
+                f.write(self.FOUND["key of a model service"])
+            os.symlink(other + "/x.txt", self.dir + "/link")
+            os.mkdir(self.dir + "/d")
+            self.put("d/x.txt", "fine")
+            shutil.rmtree(self.dir + "/d")
+            os.symlink(other, self.dir + "/d")
+            self.assertEqual([], self.m.scan(self.dir)[0])
+            os.symlink(self.FOUND["local path"], self.dir + "/link2")
+            self.assertEqual(["link2: local path, line 1"], self.m.scan(self.dir)[0])
 
     def test_what_was_deleted_or_is_on_another_branch_is_found(self):
         key = self.FOUND["key of a model service"]
@@ -974,9 +1026,9 @@ class Public(unittest.TestCase):
     def test_private_words_and_files_to_look_at(self):
         self.put("Secretproject.log", "about SecretProject")
         self.put("copy.log", "about SecretProject")
-        findings, big, _ = self.m.scan(self.dir, ["secretproject"])
-        self.assertEqual(4, len(findings), findings)   # two files, one content in history, one path
-        self.assertTrue(all("private word 1" in f and "about" not in f for f in findings))
+        findings, big, _, _ = self.m.scan(self.dir, ["secretproject"])
+        self.assertEqual(6, len(findings), findings)   # the content of two files and of one object, and the name now, in the commit and of the object
+        self.assertTrue(all("private word 1" in f and "about" not in f and "project" not in f.lower() for f in findings + big if "private" in f))
         self.assertEqual(1, len(big))
 
 

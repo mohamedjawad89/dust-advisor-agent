@@ -6,7 +6,9 @@
 #    sourced or executed, is resolved against the calling script. Broken copies then prove that each style is caught.
 #    A name that is built at run time is listed, not checked.
 #  3 steps of the installer: runs each step of install-step.sh in a copy in which every other script only writes down its
-#    call. Each step must call the scripts listed here, in that order, and a script that fails must show in the output.
+#    call. The steps are those of the chart, exactly the ones listed here and in that order. Each must call its scripts, in
+#    that order, and a script that fails must show in the output. A script that cannot be executed stays so in the copy.
+#  4 execution: every script with a first line #! can be executed, here and in Git, except the one that Jobs give to python3.
 # Usage: scripts/test/script-references-test.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -180,7 +182,8 @@ if [ "$lib" = caught ]; then ok; else bad "a call of scripts/install-test.sh was
 T="$W/tree"; mkdir -p "$T/bin"; LOG="$W/calls"
 files scripts | grep -E '\.(sh|py)$' | while IFS= read -r f; do
   mkdir -p "$T/$(dirname "$f")"
-  printf '#!/bin/sh\necho "%s${*:+ $*}" >> "%s"\n[ "%s" != "$BREAK" ]\n' "$f" "$LOG" "$f" > "$T/$f"; chmod +x "$T/$f"
+  printf '#!/bin/sh\necho "%s${*:+ $*}" >> "%s"\n[ "%s" != "$BREAK" ]\n' "$f" "$LOG" "$f" > "$T/$f"
+  if [ -x "$f" ]; then chmod +x "$T/$f"; fi
 done
 cp scripts/install-step.sh "$T/scripts/install-step.sh"; cp -R gitops "$T/gitops"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/oc"; chmod +x "$T/bin/oc"
@@ -197,11 +200,15 @@ expected() {   # the scripts of each step, in their order
     status) echo "scripts/status.sh --installing";;
   esac
 }
-steps="$(sed -n 's/^# Steps, in order: \([a-z| -]*\).*/\1/p' scripts/install-step.sh | tr -d '|')"
-[ -n "$steps" ] && ok || bad "install-step.sh does not list its steps"
+steps="$(sed -nE 's/^ +- \{part: [a-z]+, name: ([a-z-]+),.*/\1/p' gitops/bootstrap/values.yaml | tr '\n' ' ')"
+want="operators rhoai images showroom gateway secrets model-key status "
+[ "$steps" = "$want" ] && ok || bad "the chart has the steps $steps, this test knows $want"
+[ "$(grep -cE '^ +- ' gitops/bootstrap/values.yaml)" = "$(wc -w <<<"$steps" | tr -d ' ')" ] && ok || bad "a step of the chart is written in a way that this test does not read"
+[ "$(sed -n 's/^# Steps, in order: \([a-z| -]*\) (.*/\1 /p' scripts/install-step.sh | sed 's/| //')" = "$want" ] && ok || bad "the first lines of install-step.sh name other steps"
+[ "$(sed -nE 's/^([a-z-]+)\)$/\1/p' scripts/install-step.sh | tr '\n' ' ')" = "$want" ] && ok || bad "install-step.sh has other steps"
 for s in $steps; do
   want="$(expected "$s")"
-  [ -n "$want" ] && ok || bad "step $s is not known to this test"
+  [ -n "$want" ] && ok || { bad "step $s is not known to this test"; continue; }
   step "$s" ""
   if [ "$rc" = 0 ] && [ "$(cat "$LOG")" = "$want" ] && ! grep -qE 'WARN|No such file|not found' <<<"$out"; then ok; else bad "step $s ended with $rc and called: $(tr '\n' ',' < "$LOG") $out"; fi
   while IFS= read -r c; do   # each of its scripts fails once
@@ -210,5 +217,12 @@ for s in $steps; do
   done <<<"$want"
 done
 step no-such-step ""; [ "$rc" = 2 ] && ok || bad "an unknown step ended with $rc"
+
+# ---- 4 execution ------------------------------------------------------------------------------------------------
+while IFS= read -r f; do
+  [ "$(head -c 2 "$f")" = '#!' ] && [ "$f" != gitops/platform/model/model-key.py ] || continue
+  mode="$(git ls-files -s -- "$f" | cut -d ' ' -f 1)"
+  if [ -x "$f" ] && [ "${mode:-100755}" = 100755 ]; then ok; else bad "$f cannot be executed. To repair: chmod +x and git add"; fi
+done < <(grep -E '\.(sh|py)$' "$W/tracked")
 
 if [ "$fail" = 0 ]; then echo "OK: $pass checks"; else echo "$fail of $((pass + fail)) checks failed" >&2; exit 1; fi
