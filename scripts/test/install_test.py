@@ -1263,6 +1263,11 @@ class Public(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=me@example.com", "-C", self.dir, "tag", "-am", "x", "v2"], check=True, env=self.ENV)
         found, = self.m.scan(self.dir)[0]
         self.assertRegex(found, r"^tag \w{10}: the tagger is not the expected one$")
+        self.git("tag", "-d", "v2")
+        head = subprocess.check_output(["git", "-C", self.dir, "rev-parse", "HEAD"], universal_newlines=True).strip()
+        tag = subprocess.run(["git", "-C", self.dir, "hash-object", "-t", "tag", "-w", "--literally", "--stdin"], input="object %s\ntype commit\ntag v3\n\nx\n" % head, check=True, stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+        self.git("update-ref", "refs/tags/v3", tag)
+        self.assertEqual(["tag %s: the tagger is not the expected one" % tag[:10]], self.m.scan(self.dir)[0], "no tagger at all")
 
     def test_links_are_not_followed(self):
         with tempfile.TemporaryDirectory() as other:
