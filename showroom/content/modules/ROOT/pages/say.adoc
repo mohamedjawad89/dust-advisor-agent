@@ -3,7 +3,7 @@
 == Safe to say
 
 * "The storm and forecast are a made-up sample. The risk score is a written rule you can read in Git."
-* "The Granite model is real. It chooses the tools and writes the explanation live." Only when the answer does not carry the label "Recorded answer".
+* "The Granite model is real. It chooses the tools and writes the explanation live." Only after a live answer from the configured Granite model: the answer shows "Numbers matched to tool results" and no label "Recorded answer". Not after an answer that is withheld, unavailable or recorded.
 * "The application never sees the provider's key. The gateway holds it and limits the tokens." Cluster admins can still read it.
 
 == Do not claim

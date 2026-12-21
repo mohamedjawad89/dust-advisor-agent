@@ -2,7 +2,7 @@
 
 *Show:*
 
-. *The trace of the answer.* One line of JSON for each question, in the log of the advisor:
+. *The trace of the answer.* One line of JSON for each question that the limits let in (a question refused as too fast or too many leaves none), in the log of the advisor:
 +
 [source,bash]
 ----
@@ -11,7 +11,7 @@ oc logs deployment/advisor -n dust-app -c advisor | grep dust.trace | tail -1
 +
 It names the model, each tool call, the evidence used, the result of the check and the times. It holds no key, no name of a person and no text of the question.
 . *The tool calls*: the evidence panel of the answer.
-. *The check*: a number the model writes itself, a comparison no tool states, or "safe" or "cleared" about a flight is refused. After one retry the screen shows the tool results with "Explanation withheld".
+. *The check*: it refuses a number the model writes itself, a comparison in words it knows (such as "below the minimum" or "earlier") that no tool states, and "safe" or "cleared" about a flight. The model gets one retry with the reason. If the corrected answer fails too, the screen shows the tool results with "Explanation withheld". The check knows a fixed list of words: a comparison in other words, or a wrong explanation with the right numbers, can pass.
 . *GitOps*: Argo CD, applications `dust` and `dust-gateway`, all synced.
 
 *Say:* "The check matches numbers. It does not prove the reasoning right. That is why the evidence is on screen."
