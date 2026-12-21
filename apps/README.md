@@ -5,7 +5,7 @@
 | `tools/` | 8081 | Answers the seven tools of `contracts/tools.json`. It has no clock, no session and no model. |
 | `advisor/` | 8080 | Holds the one replay clock and calls the tools. The assistant and the sign-in are not built yet. |
 
-Both listen on this machine only. The advisor has no sign-in yet, so do not open it to others.
+Both listen on this machine only. The advisor has no sign-in yet, so do not open it to others. In the cluster (`gitops/apps/demo.yaml`) the tool server listens to the advisor alone, by network policy, and the advisor to its own pod alone.
 
 ## Run
 

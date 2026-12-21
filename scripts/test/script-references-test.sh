@@ -193,6 +193,7 @@ expected() {   # the scripts of each step, in their order
     operators) echo "scripts/ensure-operators.py";;
     rhoai) echo "scripts/rhoai-enable.sh gitops/platform/rhoai/dsc-base.yaml"; echo "scripts/registry-enable.sh";;
     images) echo "scripts/images.sh";;
+    demo) echo "scripts/groups.sh"; echo "scripts/demo.sh";;
     showroom) echo "scripts/showroom.sh";;
     gateway) echo "scripts/ensure-operators.py"; echo "scripts/gateway-enable.sh";;
     secrets) echo "scripts/model-setup.sh";;
@@ -201,7 +202,7 @@ expected() {   # the scripts of each step, in their order
   esac
 }
 steps="$(sed -nE 's/^ +- \{part: [a-z]+, name: ([a-z-]+),.*/\1/p' gitops/bootstrap/values.yaml | tr '\n' ' ')"
-want="operators rhoai images showroom gateway secrets model-key status "
+want="operators rhoai images demo showroom gateway secrets model-key status "
 [ "$steps" = "$want" ] && ok || bad "the chart has the steps $steps, this test knows $want"
 [ "$(grep -cE '^ +- ' gitops/bootstrap/values.yaml)" = "$(wc -w <<<"$steps" | tr -d ' ')" ] && ok || bad "a step of the chart is written in a way that this test does not read"
 [ "$(sed -n 's/^# Steps, in order: \([a-z| -]*\) (.*/\1 /p' scripts/install-step.sh | sed 's/| //')" = "$want" ] && ok || bad "the first lines of install-step.sh name other steps"

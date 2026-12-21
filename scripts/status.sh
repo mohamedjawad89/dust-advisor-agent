@@ -9,6 +9,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 . scripts/outside.sh
 . scripts/ready.sh
+. scripts/answers.sh
 CALL="" INSTALLING=""
 for a in "$@"; do case "$a" in --call) CALL=call;; --installing) INSTALLING=yes;; *) echo "usage: $0 [--call]" >&2; exit 2;; esac; done
 GW=maas-default-gateway GWNS=openshift-ingress SVC=maas-default-gateway-openshift-default KNS=kuadrant-system INFRA=redhat-ai-gateway-infra KEYNS=models-as-a-service
@@ -46,9 +47,16 @@ echo "Dashboard"
 is "OpenShift AI" True "Run ./install.sh --step rhoai" "$READY" datasciencecluster
 is "model registry" True "Run ./install.sh --step rhoai" "$AVAILABLE" modelregistries.modelregistry.opendatahub.io dust-model-registry -n rhoai-model-registries
 is "guide" True "Run ./install.sh --step showroom" "$AVAILABLE" deployment showroom -n dust-showroom
-if ! there="$(oc get deployment advisor -n dust-app --ignore-not-found -o name 2>/dev/null)"; then say unknown "dashboard: cannot be read"
-elif [ -z "$there" ]; then say "not yet" "dashboard: it is not installed"
-else is "dashboard" True "See: oc get pods -n dust-app" "$AVAILABLE" deployment advisor -n dust-app; fi
+is "tool server" True "Run ./install.sh --step demo" "$AVAILABLE" deployment tools -n dust-app
+is "advisor service" True "Run ./install.sh --step demo" "$AVAILABLE" deployment advisor -n dust-app
+answers; case $? in
+  0) say ok "the advisor service answers with data of the tool server";;
+  1) say PROBLEM "the advisor service gets no data from the tool server. See: oc logs deployment/advisor -n dust-app";;
+  *) say unknown "whether the advisor service gets data from the tool server: it cannot be asked";;
+esac
+if ! there="$(oc get route advisor -n dust-app --ignore-not-found -o name 2>/dev/null)"; then say unknown "address of the dashboard: cannot be read"
+elif [ -z "$there" ]; then say "not yet" "dashboard: it has no address. The page and its sign-in are not built yet"
+else say ok "the dashboard has an address"; fi
 
 echo "Gateway"
 again="Run ./install.sh --step gateway"

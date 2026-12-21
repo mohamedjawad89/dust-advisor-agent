@@ -1,0 +1,115 @@
+# The two services of the demo. scripts/demo.sh puts in the digests of the images. Nothing outside the cluster and no
+# other pod reaches them: the advisor service has no sign-in yet, so it has no Service and no Route.
+apiVersion: v1
+kind: Namespace
+metadata: {name: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # also in platform/model/accounts.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: tools, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # no rights, no token in the pod
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: advisor, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # no rights, no token in the pod
+automountServiceAccountToken: false
+---
+# The images are in the namespace where they are built.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dust-app-images, namespace: dust-build, labels: {app.kubernetes.io/managed-by: dust-install}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:image-puller"}
+subjects:
+  - {kind: ServiceAccount, name: tools, namespace: dust-app}
+  - {kind: ServiceAccount, name: advisor, namespace: dust-app}
+---
+# The tool server: only the advisor service gets in, and nothing gets out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: tools, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
+spec:
+  podSelector: {matchLabels: {app: tools}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: advisor}}}]
+      ports: [{port: 8081}]
+  egress: []
+---
+# The advisor service: nobody gets in, and it reaches only the tool server and DNS. The way in comes with the sign-in, the
+# way to the model gateway with the assistant.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: advisor, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
+spec:
+  podSelector: {matchLabels: {app: advisor}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{podSelector: {matchLabels: {app: tools}}}]
+      ports: [{port: 8081}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}}]
+      ports: [{port: 5353, protocol: UDP}, {port: 5353, protocol: TCP}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: tools, namespace: dust-app, labels: {app: tools, app.kubernetes.io/managed-by: dust-install}}
+spec:
+  selector: {app: tools}
+  ports: [{name: http, port: 8081, targetPort: 8081}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tools, namespace: dust-app, labels: {app: tools, app.kubernetes.io/managed-by: dust-install}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: tools}}
+  template:
+    metadata: {labels: {app: tools}}
+    spec:
+      serviceAccountName: tools
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: tools
+          image: image-registry.openshift-image-registry.svc:5000/dust-build/tools@@tools_DIGEST@
+          env:
+            - {name: QUARKUS_HTTP_HOST, value: 0.0.0.0}   # its network policy lets in the advisor service only
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=60"}
+          ports: [{containerPort: 8081, name: http}]
+          readinessProbe: {httpGet: {path: /scenario, port: 8081}, periodSeconds: 5, timeoutSeconds: 3}
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: advisor, namespace: dust-app, labels: {app: advisor, app.kubernetes.io/managed-by: dust-install}}
+spec:
+  replicas: 1   # the replay clock is in its memory, so there is never a second one, also not during a change
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: advisor}}
+  template:
+    metadata: {labels: {app: advisor}}
+    spec:
+      serviceAccountName: advisor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: advisor
+          image: image-registry.openshift-image-registry.svc:5000/dust-build/advisor@@advisor_DIGEST@
+          env:
+            - {name: DUST_TOOLS_URL, value: "http://tools.dust-app.svc.cluster.local:8081"}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=60"}
+          # It listens to its own pod only, so the probe runs inside. Any answer counts, also "not found": whether the tool
+          # server works is asked apart, so that a fault there never looks like one of this service.
+          readinessProbe:
+            exec: {command: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /ready HTTP/1.0\r\n\r\n" >&3 && read -r line <&3 && [[ "$line" == HTTP/1.* ]]']}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

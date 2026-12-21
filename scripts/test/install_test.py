@@ -1,5 +1,5 @@
 """Offline tests of install.sh, the bootstrap chart and the step scripts."""
-import base64, datetime, hashlib, http.server, importlib.util, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, unittest
+import base64, datetime, hashlib, http.server, importlib.util, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 import yaml
@@ -804,6 +804,134 @@ class Images(unittest.TestCase):
         self.assertEqual(needed, copied)
 
 
+class Demo(unittest.TestCase):
+    """scripts/groups.sh and scripts/demo.sh with a fake oc, and the files they apply."""
+    IMAGE = "image-registry.openshift-image-registry.svc:5000/dust-build/%s@sha256:%s"
+
+    def run_it(self, *state, script="demo.sh", code=0, **env):
+        images = Images()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in (("oc", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
+            with open(d + "/" + name, "w") as f:
+                f.write(text)
+            os.chmod(d + "/" + name, 0o755)
+        with open(d + "/state.json", "w") as f:
+            json.dump(list(state) + images.image("advisor", 2) + images.image("tools", 1) + [["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"]], f)
+        r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "REPO_URL": Images.URL, "REPO_COMMIT": COMMIT, **env},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        self.calls = []
+        if os.path.exists(d + "/calls"):
+            with open(d + "/calls") as f:
+                self.calls = [json.loads(line) for line in f]
+        self.writes = [c for c in self.calls if c["args"].startswith(Images.WRITES)]
+        self.made = {(o["kind"], o["metadata"]["name"]): o for c in self.writes for o in yaml.safe_load_all(c["stdin"])}
+        self.assertEqual(code, r.returncode, r.stdout)
+        return r.stdout
+
+    def test_the_two_services(self):
+        self.assertIn("the advisor gets data from the tool server", self.run_it())
+        self.assertEqual(["apply -f -"], [c["args"] for c in self.writes])
+        self.assertNotRegex(json.dumps(list(self.made.values())), "@[a-z]*_?DIGEST")
+        self.assertEqual({"Namespace", "ServiceAccount", "RoleBinding", "NetworkPolicy", "Service", "Deployment"}, {k for k, _ in self.made}, "no Route: there is no sign-in yet")
+        self.assertEqual({"tools"}, {n for k, n in self.made if k == "Service"})
+        for o in self.made.values():
+            self.assertEqual("dust-install", o["metadata"]["labels"]["app.kubernetes.io/managed-by"])
+        for app, number in (("tools", 1), ("advisor", 2)):
+            pod = self.made["Deployment", app]["spec"]["template"]["spec"]
+            c, = pod["containers"]
+            self.assertEqual(self.IMAGE % (app, str(number) * 64), c["image"])
+            self.assertEqual((app, False), (pod["serviceAccountName"], pod["automountServiceAccountToken"]))
+            self.assertEqual({"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}, c["securityContext"])
+            self.assertNotIn("secret", json.dumps(pod).lower())
+        self.assertEqual((1, {"type": "Recreate"}), tuple(self.made["Deployment", "advisor"]["spec"][k] for k in ("replicas", "strategy")), "one clock")
+        binding, = [o for (k, _), o in self.made.items() if k == "RoleBinding"]
+        self.assertEqual(("dust-build", "system:image-puller"), (binding["metadata"]["namespace"], binding["roleRef"]["name"]))
+
+    def test_the_network(self):
+        self.run_it()
+        tools, advisor = (self.made["NetworkPolicy", n]["spec"] for n in ("tools", "advisor"))
+        for app, policy in (("tools", tools), ("advisor", advisor)):
+            self.assertEqual(({"matchLabels": {"app": app}}, ["Ingress", "Egress"]), (policy["podSelector"], policy["policyTypes"]))
+            self.assertEqual({"app": app}, self.made["Deployment", app]["spec"]["template"]["metadata"]["labels"])
+        self.assertEqual(([], []), (tools["egress"], advisor["ingress"]))
+        port = self.made["Service", "tools"]["spec"]["ports"][0]["port"]
+        self.assertEqual([{"from": [{"podSelector": {"matchLabels": {"app": "advisor"}}}], "ports": [{"port": port}]}], tools["ingress"])
+        self.assertEqual({"to": [{"podSelector": {"matchLabels": {"app": "tools"}}}], "ports": [{"port": port}]}, advisor["egress"][0])
+        self.assertEqual(["openshift-dns"], [p["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] for e in advisor["egress"][1:] for p in e["to"]])
+        env = {e["name"]: e["value"] for e in self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual("http://tools.dust-app.svc.cluster.local:%d" % port, env["DUST_TOOLS_URL"])
+        with open(os.path.join(ROOT, "apps/tools/src/main/resources/application.properties")) as f:
+            self.assertIn("quarkus.http.port=%d\n" % port, f.read())
+
+    def test_the_probe_of_the_advisor(self):
+        """The commands that run in the pod, here against a small server on the port of the service."""
+        self.run_it()
+        probe = self.made["Deployment", "advisor"]["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]["exec"]["command"]
+        ask = next(c["args"] for c in self.calls if c["args"].startswith("exec ")).split("bash -c ")[1]
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        port = str(server.getsockname()[1])
+        for text in (probe[2], ask):
+            self.assertIn("/dev/tcp/127.0.0.1/8080", text)
+
+        def both(reply):
+            out = []
+            for text in (probe[2], ask):
+                def serve():
+                    c, _ = server.accept()
+                    with c:
+                        c.recv(1000)
+                        c.sendall(reply)
+                t = threading.Thread(target=serve)
+                t.start()
+                out.append(subprocess.run(["bash", "-c", text.replace("8080", port)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20))
+                t.join()
+            return out[0].returncode == 0, out[1].stdout.strip()
+        self.assertEqual((True, "HTTP/1.0 200 OK"), both(b"HTTP/1.0 200 OK\r\n\r\n"))
+        self.assertEqual((True, "HTTP/1.0 503 X"), both(b"HTTP/1.0 503 X\r\n\r\n"))
+        self.assertEqual((False, "nothing"), both(b""))
+        server.close()
+        self.assertNotEqual(0, subprocess.run(["bash", "-c", probe[2].replace("8080", port)], stderr=subprocess.DEVNULL).returncode)
+        self.assertEqual("closed\n", subprocess.run(["bash", "-c", ask.replace("8080", port)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout)
+
+    def test_no_image_no_change(self):
+        for state in (["get istag advisor:", 0, ""], ["get istag tools:", 1, "forbidden"], ["get builds .*=advisor ", 0, ""], ["get istag advisor:", 0, "sha256:" + "9" * 64]):
+            self.assertIn("Nothing is changed", self.run_it(state, code=1))
+            self.assertEqual([], self.writes)
+        for digest in ("latest", "sha256:12", "sha256:" + "9" * 64 + "x"):   # not a digest, although a build says the same
+            self.assertIn("Nothing is changed", self.run_it(*Images().image("advisor", 2, digest=digest), code=1))
+            self.assertEqual([], self.writes)
+        for name in ("deployment.apps/advisor", "networkpolicy.networking.k8s.io/tools", "rolebinding.rbac.authorization.k8s.io/dust-app-images -n dust-build"):
+            self.assertIn("Nothing is changed", self.run_it(["get " + name, 0, "there somebody"], code=1))
+            self.assertEqual([], self.writes)
+        for env in ({"REPO_COMMIT": "main"}, {"REPO_URL": "http://git.example.com/x"}):
+            self.run_it(code=1, **env)
+            self.assertEqual([], self.calls)
+
+    def test_what_does_not_work(self):
+        self.assertIn("not up: tools", self.run_it(["rollout status deployment/tools", 1, "timed out"], code=1))
+        self.assertIn("not up: tools advisor", self.run_it(["rollout status", 1, "timed out"], code=1))
+        for code, said in ((0, "HTTP/1.0 503 X"), (0, "closed"), (1, "")):
+            self.assertIn("gets no data from the tool server, or cannot be asked", self.run_it(["exec deployment/advisor ", code, said], code=1))
+
+    def test_the_groups(self):
+        out = self.run_it(script="groups.sh", DUST_VIEWERS="jane@example.com, omar ,omar", DUST_PRESENTERS="")
+        self.assertEqual({("Group", "dust-viewers"): ["jane@example.com", "omar"], ("Group", "dust-presenters"): []}, {k: o["users"] for k, o in self.made.items()})
+        self.assertIn("dust-viewers: 2 people", out)
+        self.assertIn("dust-presenters: nobody. Fill in DUST_PRESENTERS", out)
+        self.assertNotRegex(out, "jane|omar")
+        self.run_it(script="groups.sh")
+        self.assertEqual([[], []], [o["users"] for o in self.made.values()])
+        for bad in ("a,,b", "a,", ",", "system:anonymous", "kube:admin", "a/b", "a%b", "a b", "..", "~"):
+            for setting in ("DUST_VIEWERS", "DUST_PRESENTERS"):
+                self.assertIn(setting + ": name ", self.run_it(script="groups.sh", code=1, **{setting: bad}))
+                self.assertEqual([], self.calls)
+        for answer in ([0, "there "], [1, "forbidden"]):
+            self.assertIn("Nothing is changed", self.run_it(["get group.user.openshift.io/dust-presenters", *answer], script="groups.sh", code=1))
+            self.assertEqual([], self.writes)
+
+
 class Status(unittest.TestCase):
     """scripts/status.sh with a fake oc. The part of the key: ModelKeyRun."""
     POD = "maas-default-gateway-1"
@@ -817,7 +945,7 @@ class Status(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         os.mkdir(d + "/scripts")
-        for name in ("status.sh", "outside.sh", "ready.sh"):
+        for name in ("status.sh", "outside.sh", "ready.sh", "answers.sh"):
             shutil.copy(os.path.join(ROOT, "scripts", name), d + "/scripts")
         with open(d + "/scripts/model-key.sh", "w") as f:
             f.write("#!/bin/sh\necho \"$@\" >> '%s/key'\ncat <<'X'\n%s\nX\n%s\n" % (d, key, "exit 1" if key.startswith("FAILED") else ""))
@@ -828,14 +956,14 @@ class Status(unittest.TestCase):
         os.chmod(d + "/scripts/model-key.sh", 0o755)
         gateway = Gateway()
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + [["get application ", 0, "there Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get deployment advisor .*-o name", 0, ""],
+            json.dump(list(state) + [["get application ", 0, "there Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get route advisor ", 0, ""], ["exec deployment/advisor ", 0, "HTTP/1.0 200 OK\r"],
                                      ["get services", 0, gateway.services()], ["get routes", 0, gateway.routes("other")], ["get pods .*gateway-name", 0, self.POD + "\n"],
-                                     ["exec ", 0, "wasmcustom.kuadrant.configs: 1"], ["get configmap dust-models", 0, "there dust-main dust-second"],
+                                     ["exec -n", 0, "wasmcustom.kuadrant.configs: 1"], ["get configmap dust-models", 0, "there dust-main dust-second"],
                                      ["get maas(authpolicies|subscriptions)", 0, "there %s||%s" % (self.CLIENT, self.REFS)], ["status.phase}/", 0, "there Ready/"], ["^oc get ", 0, "there True"]], f)
         r = subprocess.run(["bash", d + "/scripts/status.sh", *args], env={"PATH": d + ":/usr/bin:/bin"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         with open(d + "/calls") as f:
             calls = [json.loads(line)["args"] for line in f]
-        self.assertEqual([], [c for c in calls if not c.startswith(("get ", "exec "))], "it only reads")
+        self.assertEqual([], [c for c in calls if not c.startswith(("get ", "exec -n", "exec deployment/advisor "))], "it only reads")
         self.calls = calls
         self.key = ""
         if os.path.exists(d + "/key"):
@@ -849,6 +977,8 @@ class Status(unittest.TestCase):
         self.assertNotIn("PROBLEM", out)
         self.assertNotIn("not a line of its own", out)
         self.assertIn("not yet  dashboard", out)
+        self.assertIn("ok       the advisor service answers with data of the tool server", out)
+        self.assertIn("ok       the dashboard has an address", self.run_it(["get route advisor ", 0, "route/advisor"]))
         self.assertIn("No model was called", out)
         self.assertIn("not at a question asked in the dashboard", out)
         self.assertEqual("status", self.key)
@@ -863,7 +993,7 @@ class Status(unittest.TestCase):
                                (["get gateway", 0, "there False"], "gateway: False"), (["get kuadrant", 0, "there False"], "Kuadrant (the policies): False"), (["get deployment authorino", 0, ""], "Authorino (the key check): not there"),
                                (["get deployment maas-postgres", 0, "there False"], "database of the keys: False"), (["ModelsAsAServiceReady", 0, "there False"], "Models-as-a-Service: False"),
                                (["get routes", 0, gateway.routes(gateway.NAME)], "can be reached from outside"), (["get pods", 0, ""], "the gateway has no pod"),
-                               (["exec ", 0, "wasmcustom.kuadrant.configs: 0\n"], "oc delete pod %s -n openshift-ingress" % self.POD),
+                               (["exec -n", 0, "wasmcustom.kuadrant.configs: 0\n"], "oc delete pod %s -n openshift-ingress" % self.POD),
                                (["get configmap dust-models", 0, ""], "the models are not set up"), (["get externalmodels.* dust-second", 0, "there Pending/False"], "externalmodels dust-second: Pending/False"), (["get maasmodelrefs.* dust-main", 0, ""], "maasmodelrefs dust-main: not there"),
                                (["get externalmodels.* dust-main", 0, "there Ready/False"], "externalmodels dust-main: Ready/False"), (["get externalmodels.* dust-main", 0, "there Failed/True"], "externalmodels dust-main: Failed/True"),
                                (["get maasauthpolicies", 0, ""], "policy: not there"), (["get maassubscriptions", 0, ""], "subscription: not there"),
@@ -878,10 +1008,17 @@ class Status(unittest.TestCase):
             self.assertIn(message, out)
             self.assertEqual(1, out.count("PROBLEM"), out)
         self.assertIn("PROBLEM  there is no gateway key", self.run_it(key="PROBLEM: there is no gateway key", code=1))
-        self.assertIn("PROBLEM  dashboard: False", self.run_it(["get deployment advisor .*-o name", 0, "deployment/advisor"], ["get deployment advisor", 0, "there False"], code=1))
+        self.assertIn("PROBLEM  advisor service: False", self.run_it(["get deployment advisor", 0, "there False"], code=1))
+
+    def test_the_two_services(self):
+        self.assertIn("PROBLEM  tool server: not there. Run ./install.sh --step demo", self.run_it(["get deployment tools ", 0, ""], code=1))
+        for said, code, word in (("HTTP/1.0 503 Service Unavailable", 1, "PROBLEM "), ("closed", 1, "PROBLEM "), ("nothing", 1, "PROBLEM "), ("", 2, "unknown ")):
+            self.assertRegex(self.run_it(["exec deployment/advisor ", 0, said], code=code), word + r" .*from the tool server")
+        self.assertRegex(self.run_it(["exec deployment/advisor ", 1, "forbidden"], code=2), "unknown .*it cannot be asked")
+        self.assertIn("unknown  address of the dashboard", self.run_it(["get route advisor ", 1, "forbidden"], code=2))
 
     def test_what_cannot_be_read_is_unknown(self):
-        for what in ("get application dust ", "get clusterrolebindings", "get datasciencecluster .*\"Ready\"", "get deployment advisor", "get kuadrant", "get services", "get routes", "get pods", "exec ", "get configmap dust-models", "get externalmodels.* dust-main", "get maasauthpolicies"):
+        for what in ("get application dust ", "get clusterrolebindings", "get datasciencecluster .*\"Ready\"", "get deployment advisor", "get kuadrant", "get services", "get routes", "get pods", "exec -n", "get configmap dust-models", "get externalmodels.* dust-main", "get maasauthpolicies"):
             out = self.run_it([what, 1, "forbidden"], code=2)
             self.assertIn("unknown ", out)
             self.assertNotIn("PROBLEM", out)
@@ -889,7 +1026,7 @@ class Status(unittest.TestCase):
 
     def test_no_clear_answer_is_unknown(self):
         for state in (["get kuadrant", 0, "there "], ["get kuadrant", 0, "there Unknown"], ["get application dust ", 0, "there "], ["get externalmodels.* dust-main", 0, "there /"], ["get maasmodelrefs.* dust-main", 0, "there /Unknown"],
-                      *(["exec ", 0, text] for text in ("", "other.configs: 1", "x.wasmcustom.kuadrant.configs: 1", "wasmcustom.kuadrant.configs_old: 1", "wasmcustom.kuadrant.configs: many", "wasmcustom.kuadrant.configs: 1\nwasmcustom.kuadrant.configs: 0"))):
+                      *(["exec -n", 0, text] for text in ("", "other.configs: 1", "x.wasmcustom.kuadrant.configs: 1", "wasmcustom.kuadrant.configs_old: 1", "wasmcustom.kuadrant.configs: many", "wasmcustom.kuadrant.configs: 1\nwasmcustom.kuadrant.configs: 0"))):
             out = self.run_it(state, code=2)
             self.assertEqual((1, 0), (out.count("unknown "), out.count("PROBLEM")), out)
             self.assertNotIn("delete pod", out)

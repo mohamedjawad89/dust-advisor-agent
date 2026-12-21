@@ -3,7 +3,7 @@
 # commit (gitops/bootstrap/templates/jobs.yaml). Its settings are written in the Job, and it never gets a key.
 # A WARN names what to run again and the next steps still run, but install.sh ends with "not complete". Only a step that
 # the next ones need stops them.
-# Steps, in order: operators rhoai images showroom | gateway secrets model-key status (their own application, so that a fault in it never holds up the dashboard)
+# Steps, in order: operators rhoai images demo showroom | gateway secrets model-key status (their own application, so that a fault in it never holds up the dashboard)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 STEP="${1:?usage: $0 <step>}"
@@ -39,6 +39,12 @@ rhoai)
 images)
   log "Images of the two services"
   scripts/images.sh || warn "the images are not complete, see above"
+  ;;
+demo)
+  log "Who may use the demo"
+  scripts/groups.sh || warn "the two groups are not complete, see above"
+  log "The two services"
+  scripts/demo.sh || warn "the services are not complete, see above"
   ;;
 showroom)
   log "Guide"
