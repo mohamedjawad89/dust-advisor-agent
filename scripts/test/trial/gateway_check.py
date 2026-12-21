@@ -290,8 +290,8 @@ def judge_delay(say, calls, found, played, good, lines, since, port):
     first, times = calls[0]["ms"], sorted(c["ms"] for c in calls[1:])
     say("ok", "delay: all %d calls worked" % len(calls))
     # The made-up service answers at once and each call opens a new connection, so this is close to what the gateway adds
-    say("seen", "delay: a call takes %d ms (the middle one), 9 of 10 at most %d ms, the slowest %d ms. The first took %d ms. That is with a new connection each time, and with the few ms of the made-up service" % (
-        times[len(times) // 2], times[int(len(times) * 0.9)], times[-1], first))
+    say("seen", "delay: the first call took %d ms. Of the other %d the middle one took %d ms, 9 of 10 at most %d ms, the slowest %d ms. That is with a new connection each time, and with the few ms of the made-up service" % (
+        first, len(times), times[len(times) // 2], times[int(len(times) * 0.9)], times[-1]))
 
 
 def judge_old_key(say, calls, found, played, good, lines, since, port):

@@ -5,8 +5,10 @@
   measure.py report <idle> <in use>     compares two such lists, and adds what was asked for, the volumes and the workers
 
 "In use" is the light load of the trial, one call after another, and not that of an audience. The numbers come from the
-cluster's own metrics, which are an average and lag behind by up to a minute. So they help to choose the workers and prove
-nothing. A number that is missing is unknown and never a zero. The end is that of gateway_check.py: 0 only when all are there.
+cluster's own metrics, which are averages from a little earlier. How much earlier is not known: only that the last ones were
+taken after those of the idle gateway. So they help to choose the workers and prove no limit. A number that is missing in any
+reading is unknown and never a zero, and so is the use of a namespace whose pods changed in between. Workers are counted in
+the order of their names, which are not printed. The end is that of gateway_check.py: 0 only when all are there.
 Python 3.9 and oc. No other library.
 """
 import json, os, re, subprocess, sys, time
@@ -36,29 +38,47 @@ def items(run, *what):
     return json.loads(text)["items"]
 
 
+def active(pod):
+    """The containers of a pod that run now, also those that only prepare it."""
+    status = pod.get("status") or {}
+    return {c["name"] for kind in ("initContainerStatuses", "containerStatuses", "ephemeralContainerStatuses") for c in status.get(kind) or [] if "running" in (c.get("state") or {})}
+
+
 def used(run):
-    """Namespace -> processors, bytes, pods. Without one whose numbers are not all there."""
+    """Namespace -> processors, bytes, time and pod names. None when a number is missing."""
     out = {}
     for ns in NAMESPACES:
+        out[ns] = None
         try:
-            running = {p["metadata"]["name"] for p in items(run, "pods", "-n", ns) if (p.get("status") or {}).get("phase") == "Running"}
-            code, text = run("adm", "top", "pods", "-n", ns, "--no-headers")
-            rows = [line.split() for line in text.splitlines() if line.strip()] if running else []
-            if running <= {r[0] for r in rows}:
-                out[ns] = [sum(number(r[1]) for r in rows), sum(number(r[2]) for r in rows), len(running)]
-        except (ValueError, KeyError, TypeError, IndexError):
+            pods = [p for p in items(run, "pods", "-n", ns) if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")]
+            if [p for p in pods if p["status"]["phase"] == "Running" and not active(p)]:
+                continue   # it runs, and does not say what
+            code, text = run("get", "--raw", "/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods" % ns)
+            if code:
+                continue
+            rows = {d["metadata"]["name"]: d for d in json.loads(text)["items"]}
+            if all(active(p) <= {c["name"] for c in (rows.get(p["metadata"]["name"]) or {}).get("containers", [])} for p in pods):
+                every = [c["usage"] for d in rows.values() for c in d["containers"]]
+                out[ns] = {"cpu": sum(number(u["cpu"]) for u in every), "memory": sum(number(u["memory"]) for u in every), "pods": sorted(p["metadata"]["name"] for p in pods),
+                           "first": min((d["timestamp"] for d in rows.values()), default=""), "last": max((d["timestamp"] for d in rows.values()), default="")}
+        except (ValueError, KeyError, TypeError, AttributeError):
             pass
     return out
 
 
 def asked(pod):
-    """Processors and bytes that a pod reserves on its worker."""
+    """Processors and bytes that a pod reserves on its worker, as Kubernetes counts them."""
     spec, out = pod["spec"], []
     for what in ("cpu", "memory"):
-        want = lambda c: number(((c.get("resources") or {}).get("requests") or {}).get(what, 0))
-        first = spec.get("initContainers") or []
-        beside = sum(want(c) for c in first if c.get("restartPolicy") == "Always")
-        out.append(max([sum(map(want, spec["containers"])) + beside] + [want(c) + beside for c in first if c.get("restartPolicy") != "Always"]) + number((spec.get("overhead") or {}).get(what, 0)))
+        want = lambda of: number(((of.get("resources") or {}).get("requests") or {}).get(what, 0))
+        beside = most = 0   # one after another: those that stay (Always) add to all that start later, and not to earlier ones
+        for c in spec.get("initContainers") or []:
+            most = max(most, beside + want(c))
+            beside += want(c) if c.get("restartPolicy") == "Always" else 0
+        most = max(most, beside + sum(map(want, spec["containers"])))
+        if what in ((spec.get("resources") or {}).get("requests") or {}):   # asked for the pod as a whole: that counts instead
+            most = want(spec)
+        out.append(most + number((spec.get("overhead") or {}).get(what, 0)))
     return out
 
 
@@ -79,18 +99,24 @@ def report(idle, busy, run=oc):
         if not here:
             say("unknown" if ns in MUST else "seen", "%s: no pods" % ns)
             continue
-        want = [sum(x) for x in zip(*map(asked, here))]
-        if any(ns not in x for x in (idle[-1], busy[-1])) or len([x for x in busy if ns in x]) < 2:
-            say("unknown", "%s: what it uses. It reserves %s" % (ns, size(*want)))
+        want, names = [sum(x) for x in zip(*map(asked, here))], sorted(p["metadata"]["name"] for p in here)
+        readings = [x.get(ns) for x in idle + busy]
+        whole = [x for x in readings[len(idle):] if x]
+        top = [max((x[w] for x in whole), default=0) for w in ("cpu", "memory")]
+        problem = "%d of %d readings are not complete" % (readings.count(None), len(readings)) if None in readings \
+            else "its pods changed meanwhile" if any(x["pods"] != names for x in readings) \
+            else "the numbers are not newer than those of the idle gateway" if not whole[-1]["first"] > readings[len(idle) - 1]["last"] else ""
+        if problem:
+            say("unknown", "%s: what it uses, because %s. %sIt reserves %s" % (ns, problem, "Seen in use: %s. " % size(*top) if whole else "", size(*want)))
             continue
-        top = [max(x[ns][i] for x in busy if ns in x) for i in (0, 1)]
-        say("seen", "%s, %d pods: idle %s; in use at most %s; reserved %s" % (ns, len(here), size(*idle[-1][ns][:2]), size(*top), size(*want)))
+        before = readings[len(idle) - 1]
+        say("seen", "%s, %d pods: idle %s; in use at most %s in %d readings; reserved %s" % (ns, len(here), size(before["cpu"], before["memory"]), size(*top), len(whole), size(*want)))
     stats, workers = {}, items(run, "nodes", "-l", "node-role.kubernetes.io/worker")
-    for node in workers:
+    for n, node in enumerate(sorted(workers, key=lambda d: d["metadata"]["name"]), 1):
         name = node["metadata"]["name"]
         have = [number(node["status"]["allocatable"][w]) for w in ("cpu", "memory")]
         want = [sum(x) for x in zip([0, 0], *(asked(p) for p in alive if p["spec"].get("nodeName") == name))]
-        say("seen", "worker: %s of %s are reserved" % (size(*want), size(*have)))   # its name is not needed here
+        say("seen", "worker %d: %s of %s are reserved, by all pods on it" % (n, size(*want), size(*have)))
         code, text = run("get", "--raw", "/api/v1/nodes/%s/proxy/stats/summary" % name)
         try:
             for p in json.loads(text)["pods"] if code == 0 else []:

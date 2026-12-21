@@ -179,20 +179,20 @@ class Runner(unittest.TestCase):
 
     def test_what_is_used(self):
         self.quick()
-        pod = lambda name: {"metadata": {"name": name}, "spec": {"nodeName": "one", "containers": [{"name": "c", "resources": {"requests": {"cpu": "500m", "memory": "1Gi"}}}]}, "status": {"phase": "Running"}}
+        pod = lambda name: {"metadata": {"name": name}, "spec": {"nodeName": "one", "containers": [{"name": "c", "resources": {"requests": {"cpu": "500m", "memory": "1Gi"}}}]}, "status": {"phase": "Running", "containerStatuses": [{"name": "c", "restartCount": 0, "state": {"running": {}}}]}}
         self.world["objects"].update({"pod openshift-ingress gateway-1": pod("gateway-1"), "pod kuadrant-system limits": pod("limits"), "pod redhat-ai-gateway-infra keys": pod("keys"),
                                       "node  one": {"metadata": {"name": "one"}, "status": {"allocatable": {"cpu": "7500m", "memory": "30Gi"}}},
                                       "persistentvolumeclaim redhat-ai-gateway-infra data": {"metadata": {"name": "data"}, "spec": {"storageClassName": "fast"}, "status": {"capacity": {"storage": "1Gi"}}}})
         self.up()
         code, out = self.run_it("measure")
         self.assertEqual(0, code, out)
-        for text in ("ok: delay: all 40 calls worked", "seen: openshift-ingress, 1 pods: idle 0.25 processors, 0.5 GiB; in use at most 0.25 processors, 0.5 GiB; reserved 0.50 processors, 1.0 GiB",
-                     "seen: worker: 1.50 processors, 3.0 GiB of 7.50 processors, 30.0 GiB are reserved", "seen: volume redhat-ai-gateway-infra/data: 0.25 of 1.0 GiB, storage class fast"):
+        for text in ("ok: delay: all 40 calls worked", "seen: openshift-ingress, 1 pods: idle 0.25 processors, 0.5 GiB; in use at most 0.25 processors, 0.5 GiB in ", " readings; reserved 0.50 processors, 1.0 GiB",
+                     "seen: worker 1: 1.50 processors, 3.0 GiB of 7.50 processors, 30.0 GiB are reserved, by all pods on it", "seen: volume redhat-ai-gateway-infra/data: 0.25 of 1.0 GiB, storage class fast"):
             self.assertIn(text, out)
         self.world["fault"] = "no numbers"
         code, out = self.run_it("measure")
         self.assertEqual(1, code)
-        self.assertIn("unknown: openshift-ingress: what it uses", out)
+        self.assertIn("unknown: openshift-ingress: what it uses, because", out)
         self.assertIn("NOT ALL MEASURED", out)
         self.assertNotIn("No real key", out)
 

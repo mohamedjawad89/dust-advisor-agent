@@ -222,18 +222,43 @@ class Measure(unittest.TestCase):
 
     def test_what_a_pod_reserves(self):
         c = lambda cpu, **more: {"resources": {"requests": {"cpu": cpu}}, **more}
-        for want, spec in ((3, {"containers": [c("1"), c("2")]}), (5, {"containers": [c("1")], "initContainers": [c("5")]}), (3, {"containers": [c("1")], "initContainers": [c("2", restartPolicy="Always")]}), (0, {"containers": [{}]})):
-            self.assertEqual([want, 0], measure.asked({"spec": spec}))
+        stays = lambda cpu: c(cpu, restartPolicy="Always")
+        for want, spec in ((3, {"containers": [c("1"), c("2")]}), (5, {"containers": [c("1")], "initContainers": [c("5")]}), (3, {"containers": [c("1")], "initContainers": [stays("2")]}), (0, {"containers": [{}]}),
+                           (5, {"containers": [c("1")], "initContainers": [c("5"), stays("2")]}), (7, {"containers": [c("1")], "initContainers": [stays("2"), c("5")]}),
+                           (6, {"containers": [c("1")], "initContainers": [stays("2"), c("1"), stays("3"), c("1")]}), (5.5, {"containers": [c("1")], "initContainers": [c("5")], "overhead": {"cpu": "500m"}}),
+                           (6, {"containers": [c("1")], **c("6")}), (2.5, {"containers": [c("4")], "overhead": {"cpu": "500m"}, **c("2")})):
+            self.assertEqual([want, 0], measure.asked({"spec": spec}), spec)
+        whole = {"containers": [{"resources": {"requests": {"cpu": "1", "memory": "1Ki"}}}], **c("6")}
+        self.assertEqual([6, 1024], measure.asked({"spec": whole}), "only what is asked for the pod as a whole")
+
+    def pod(self, name, phase="Running", kind="containerStatuses", state="running"):
+        return {"metadata": {"name": name, "namespace": "kuadrant-system"}, "spec": {"containers": [{}]}, "status": {"phase": phase, kind: [{"name": "c", "state": {state: {}}}]}}
+
+    def row(self, name, container="c", cpu="1m"):
+        return {"metadata": {"name": name}, "timestamp": "2030-01-01T00:00:00Z", "containers": [{"name": container, "usage": {"cpu": cpu, "memory": "1Mi"}}]}
 
     def test_a_number_that_is_missing(self):
         """It is never a zero."""
-        pod = lambda name: {"metadata": {"name": name}, "status": {"phase": "Running"}}
-        for rows, there in (("a 1m 1Mi\nb 2m 1Mi", True), ("a 1m 1Mi", False), ("", False), ("a 1m 1Mi\nb ? 1Mi", False)):
-            seen = measure.used(lambda *a: (0, rows) if a[0] == "adm" else (0, json.dumps({"items": [pod("a"), pod("b")]})))
-            self.assertEqual(there, "kuadrant-system" in seen, rows)
-        self.assertEqual({}, measure.used(lambda *a: (1, "")))
+        a, b, prepares, waits, silent = self.pod("a"), self.pod("b"), self.pod("b", "Pending", "initContainerStatuses"), self.pod("b", "Pending", state="waiting"), {**self.pod("b"), "status": {"phase": "Running"}}
+        for pods, rows, code, there in (([a, b], [self.row("a"), self.row("b")], 0, True), ([a, b], [self.row("a")], 0, False), ([a], [], 0, False), ([a], [self.row("a")], 1, False), ([a], [self.row("a", "other")], 0, False),
+                                        ([a], [self.row("a", cpu="?")], 0, False), ([a, prepares], [self.row("a")], 0, False), ([a, prepares], [self.row("a"), self.row("b")], 0, True), ([a, waits], [self.row("a")], 0, True),
+                                        ([a, silent], [self.row("a")], 0, False), ([prepares], [], 1, False), ([waits], [], 1, False)):
+            seen = measure.used(lambda *x: (code if x[1] == "--raw" else 0, json.dumps({"items": rows if x[1] == "--raw" else pods})))
+            self.assertEqual(there, seen["kuadrant-system"] is not None, (pods, rows))
+        self.assertEqual({None}, set(measure.used(lambda *a: (1, "")).values()))
         for idle, busy in (([], [{}, {}]), ([{}], [{}])):
             self.assertIn("too few", measure.report(idle, busy, None)[0])
+
+    def test_readings_that_are_not_whole(self):
+        def one(n, cpu=1, pods=("a",)):
+            return {"kuadrant-system": {"cpu": cpu, "memory": 0, "pods": list(pods), "first": "2030-01-01T00:0%d:00Z" % n, "last": "2030-01-01T00:0%d:30Z" % n}}
+        lost, idle = {"kuadrant-system": None}, [one(0)]
+        run = lambda *a: (0, json.dumps({"items": [self.pod("a")] if "pods" in a else []}))
+        said = lambda idle, busy: next(x for x in measure.report(idle, busy, run) if "kuadrant-system" in x)
+        self.assertIn("seen: kuadrant-system, 1 pods: idle 1.00 processors, 0.0 GiB; in use at most 5.00 processors, 0.0 GiB in 3 readings", said(idle, [one(1), one(2, 5), one(3)]))
+        for before, busy, why in ((idle, [one(1), lost, one(3)], "1 of 4 readings are not complete"), (idle, [one(1), {}, one(3)], "1 of 4"), ([lost], [one(1), one(2)], "1 of 3"), (idle, [lost, lost], "2 of 3"),
+                                  (idle, [one(1), one(2, pods=("a", "b")), one(3)], "its pods changed"), (idle, [one(1, pods=("b",))] * 2, "its pods changed"), (idle, [one(0), one(0)], "not newer")):
+            self.assertRegex(said(before, busy), "^unknown: .*" + why)
 
     def test_a_line_that_was_cut_off(self):
         with tempfile.TemporaryDirectory() as d:
@@ -854,7 +879,7 @@ class Trial(WithService):
             out = self.trial("delay", lambda body: (time.sleep(next(slow)), gateway(body))[1])
             self.assertEqual([], self.bad(out))
             seen, = [x for x in out if x.startswith("seen: delay")]
-            middle, _, slowest, first = map(int, re.findall(r"(\d+) ms", seen)[:4])
+            first, middle, _, slowest = map(int, re.findall(r"(\d+) ms", seen)[:4])
             self.assertTrue(first >= 300 > slowest >= 200 > middle, seen)
             answers = iter([True] * 5 + [False])
             self.assertIn("? delay: 1 of 6 calls did not work, so the times say little", self.bad(self.trial("delay", lambda body: gateway(body) if next(answers) else (0, "", b""))))

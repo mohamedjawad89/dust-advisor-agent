@@ -244,9 +244,11 @@ def oc(w, args, stdin):
         return (1 if w.get("fault") == "no notes" else 0), ""
     if words[0] == "make-key":
         return make_key(w, objects, words[1:])
-    if a.startswith("adm top pods"):
-        rows = ["%s 250m 512Mi" % k.split(" ")[2] for k in objects if k.split(" ")[:2] == ["pod", ns]]
-        return 0, "" if w.get("fault") == "no numbers" else "\n".join(rows)
+    if a.startswith("get --raw /apis/metrics"):
+        w["clock"] = w.get("clock", 0) + 1
+        rows = [{"metadata": {"name": k.split(" ")[2]}, "timestamp": "2030-01-01T00:%02d:%02dZ" % divmod(w["clock"], 60), "containers": [{"name": c["name"], "usage": {"cpu": "250000000n", "memory": "524288Ki"}} for c in d["spec"]["containers"]]}
+                for k, d in objects.items() if k.split(" ")[0] == "pod" and k.split(" ")[1] == a.split("/")[-2]]
+        return (1, "") if w.get("fault") == "no numbers" else (0, json.dumps({"items": rows}))
     if a.startswith("get --raw"):
         return 0, json.dumps({"pods": [{"volume": [{"name": "x", "usedBytes": 2**28, "pvcRef": {"namespace": "redhat-ai-gateway-infra", "name": "data"}}]}]})
     if a in ("get pods --all-namespaces -o json", "get nodes -l node-role.kubernetes.io/worker -o json"):
