@@ -631,7 +631,7 @@ class OpenShiftAI(unittest.TestCase):
         with open(d + "/state.json", "w") as f:
             json.dump(state + [["get crd", 0, "v2"], ["get dscinitialization", 0, "dsci/x"]], f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts/rhoai-enable.sh"), "gitops/platform/rhoai/dsc-base.yaml"], env={"PATH": d + ":" + os.environ["PATH"]},
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=240)   # 120 rounds of waiting, slow on a busy computer
         with open(d + "/calls") as f:
             return r, [json.loads(line) for line in f]
 
