@@ -1493,6 +1493,16 @@ class Showroom(unittest.TestCase):
         self.assertEqual(port, made["Service", "showroom"]["spec"]["ports"][0]["targetPort"])
         policy = made["NetworkPolicy", "showroom"]["spec"]
         self.assertEqual(({}, [port]), (policy["podSelector"], [p["port"] for p in policy["ingress"][0]["ports"]]), "the other ports have no sign-in")
+        # TLS from the router to the proxy, with the certificate of the cluster for its Service, as for the advisor
+        args = " ".join(sign_in["args"])
+        self.assertIn(" --http-address= --https-address=:%d --tls-cert /tls/tls.crt --tls-key /tls/tls.key " % port, args + " ")
+        self.assertEqual({"path": "/oauth/healthz", "port": port, "scheme": "HTTPS"}, sign_in["readinessProbe"]["httpGet"])
+        self.assertEqual("showroom-tls", made["Service", "showroom"]["metadata"]["annotations"]["service.beta.openshift.io/serving-cert-secret-name"])
+        self.assertIn({"name": "tls", "secret": {"secretName": "showroom-tls"}}, pod["volumes"])
+        self.assertIn({"name": "tls", "mountPath": "/tls", "readOnly": True}, sign_in["volumeMounts"])
+        route = made["Route", "showroom"]["spec"]
+        self.assertEqual(("reencrypt", "Redirect", made["Service", "showroom"]["spec"]["ports"][0]["name"]), (route["tls"]["termination"], route["tls"]["insecureEdgeTerminationPolicy"], route["port"]["targetPort"]))
+        self.assertNotIn("destinationCACertificate", route["tls"])
         for c in pod["initContainers"] + pod["containers"]:
             self.assertEqual({"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}, c["securityContext"])
 
