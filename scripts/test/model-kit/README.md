@@ -19,6 +19,12 @@ A fake model provider, for building and testing the assistant without an account
 | `invalid-tool-call-twice` | Broken JSON, then an unknown tool | Second provider, starting again |
 | `rejected-answer` | The first answer types a number instead of a reference, the second is right | First provider, after one retry with the reason |
 | `both-down` | 503, and a closed port | Assistant unavailable |
+| `shared-key-refused` | One address and one key; the key is refused for both models | Unavailable; both marked not ready |
+| `model-key-refused` | One address and one key; only the first model is refused, with the key of the service behind the gateway in the error text. The second model replies under another name | Second; first marked not ready; that key not passed on; the other name is not an error |
+| `no-second-model` | 503, and no second model is set | Unavailable, the same as when both fail |
+| `fails-in-last-round` | Three rounds of tool calls, then 503 in the fourth | Unavailable: no round is left, so the second model is not asked |
+
+"First" and "second" are the two models. In the last four cases they share one address and one key, as behind a gateway, and are told apart only by the model name in the request. `--shared` plays any other case that way, except `both-down`, which needs two addresses.
 
 ## Use it
 
@@ -26,12 +32,13 @@ A fake model provider, for building and testing the assistant without an account
 scripts/test/model-kit/run_case.py                       # every case, limits shortened ten times
 scripts/test/model-kit/run_case.py --in-memory           # no port, simulated clock, the real limits
 scripts/test/model-kit/run_case.py timeout --full-time   # the real limits in real time
-scripts/test/model-kit/fake_endpoint.py normal           # serve a case for the application
+scripts/test/model-kit/run_case.py --shared              # one address and one key for both models
+scripts/test/model-kit/fake_endpoint.py normal           # serve a case for the application, also with --shared
 scripts/test/model-kit-test.sh                           # the tests
 scripts/test/model-kit-test.sh InMemory Deadline         # only tests that need no port and no openssl
 ```
 
-`fake_endpoint.py` prints the path of a private file with the settings under their `install.env` names, and the path of the certificate the application must trust. A case plays once; start it again for the next run. On Ctrl-C it prints the requests it saw: which provider, which key by name, the status, and why a request was refused.
+`fake_endpoint.py` prints the path of a private file with the application's settings, not the install.env names (`ADVISOR_*` and `ADVISOR_FALLBACK_*`; there are none for a second model when the case has none), and the path of the certificate the application must trust. A case plays once; start it again for the next run. On Ctrl-C it prints the requests it saw: which provider, which key by name, the status, and why a request was refused.
 
 ## What it refuses
 
@@ -52,6 +59,6 @@ A refused request does not use up the reply, so a correct one can follow.
 
 The question has one deadline of 30 seconds, and the check of the answer is inside it. The first provider gets up to 18 of them and the second up to 10, for all their requests together and to the last byte. Four model rounds and eight tool calls are shared by both providers. The retry after a rejected answer is one of the four. Calls that would go over eight are not run.
 
-Nothing here prints a key, an address of a redirect or text from a provider. If a key still appears in the output of the tests, `model-kit-test.sh` withholds that output and fails. Only the 401 reply of `bad-key` repeats the key, inside the connection.
+Nothing here prints a key, an address of a redirect or text from a provider. If a key still appears in the output of the tests, `model-kit-test.sh` withholds that output and fails. Only the 401 replies of `bad-key`, `shared-key-refused` and `model-key-refused` repeat a key, inside the connection.
 
 `run_case.py` holds a small test client that follows the failure rules. It is not the application, and its check of an answer is a small part of the real one. There is one retry per question, whichever provider answers. An answer rejected again, or with no round or time left, is withheld: the tool results stay, and the second provider is not asked. When the retry request itself fails, the usual provider rules apply. With `--in-memory` it hands the same requests to the same provider code without a port. The tool results come from `contracts/fixtures/tools`.

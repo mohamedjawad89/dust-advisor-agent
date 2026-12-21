@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A fake model provider for offline work: OpenAI-style chat completions over HTTPS, without streaming.
 
-It plays the exchanges of one case in order, for up to two providers, and refuses any request the case does not expect.
+It plays the exchanges of one case in order, for up to two models, and refuses any request the case does not expect. Each
+model has its own provider, or both share one address and one key, as behind a gateway, and the name in the request picks one.
 Its log holds labels, never a key, an address or text from a request. Everything listens on 127.0.0.1. The keys and the
 certificate are made for one run. With memory=True there is no port and no certificate, and the same code answers.
 
   fake_endpoint.py --list
   fake_endpoint.py normal              serve a case until Ctrl-C, for the application or curl to call
+  fake_endpoint.py normal --shared     the same case with one address and one key for both models
 
 Python 3.9 or later and the openssl command. No other library.
 """
@@ -20,8 +22,10 @@ KEY_START = "kit-synthetic-key-"                                     # every key
 MODELS = {"primary": "fake-granite-primary", "fallback": "fake-granite-fallback"}
 
 
-def cases():
-    return sorted(p.stem for p in (HERE / "exchanges").glob("*.json"))
+def cases(shared=False):
+    """The names of all cases, or of those that can be played at one shared address: a closed port cannot."""
+    names = sorted(p.stem for p in (HERE / "exchanges").glob("*.json"))
+    return [n for n in names if not any((load(n).get(m) or {}).get("closed") for m in MODELS)] if shared else names
 
 
 def load(name):
@@ -226,20 +230,18 @@ def fault(body, question, model, played):
     return None
 
 
-class Provider:
-    """One provider. name is primary, fallback or other-origin (where a redirect points)."""
+class Endpoint:
+    """One address. receive() says what it answers."""
 
-    def __init__(self, name, case, keys, cert=None, other_url=""):
-        self.name, self.spec, self.question, self.keys, self.other_url = name, case.get(name, {}), case["question"], keys, other_url
-        self.played, self.log, self.lock, self.closing = [], [], threading.Lock(), threading.Event()
-        self.server = None
+    def __init__(self, name, cert=None, other_url="", closed=False):
+        self.other_url, self.closed, self.closing, self.server = other_url, closed, threading.Event(), None
         self.url = "https://%s.memory/v1" % name
         if not cert:
             return
-        if self.spec.get("closed"):                                  # port 1: nobody listens, and the system never hands it to another program
+        if closed:                                                   # port 1: nobody listens, and the system never hands it to another program
             self.url = "https://127.0.0.1:1/v1"
             return
-        provider = self
+        endpoint = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version, timeout = "HTTP/1.1", 150
@@ -248,10 +250,10 @@ class Provider:
                 pass
 
             def do_GET(self):
-                provider.send(self, None)
+                endpoint.send(self, None)
 
             def do_POST(self):
-                provider.send(self, self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                endpoint.send(self, self.rfile.read(int(self.headers.get("Content-Length") or 0)))
 
         class Server(http.server.ThreadingHTTPServer):
             daemon_threads = True
@@ -265,40 +267,6 @@ class Provider:
         context.load_cert_chain(*map(str, cert))
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True, do_handshake_on_connect=False)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-
-    def key_seen(self, header):
-        """Which key came with the request. The log gets this word, never the key."""
-        for name, key in self.keys.items():
-            if header == "Bearer " + key:
-                return name
-        return "unknown" if header else "none"
-
-    def receive(self, path, header, raw):
-        """The reply to one request, over a socket or in memory. raw is None for anything but a POST."""
-        chat, key, why = raw is not None and path == "/v1/chat/completions", self.key_seen(header), None
-        reply = {"status": 404, "body": {"error": {"message": "not found"}}}
-        with self.lock:
-            script = self.spec.get("exchanges", [])
-            if chat and self.name != "other-origin":
-                if key != self.name or self.spec.get("refuses_key"):
-                    # some providers repeat the key in this text; the application must not pass it on
-                    reply = {"status": 401, "body": {"error": {"message": "Incorrect API key provided: %s" % (header or "")[7:], "code": "invalid_api_key"}}}
-                else:
-                    try:
-                        text = raw.decode()
-                        why = "a key is in the request body" if any(k in text for k in self.keys.values()) else \
-                            "the case has no further exchange" if len(self.played) >= len(script) else \
-                            fault(parse(text), self.question, MODELS[self.name], self.played)
-                    except (ValueError, KeyError, TypeError, AttributeError):
-                        why = "the request is not valid"
-                    if why:
-                        reply = {"status": 400, "body": {"error": {"message": why, "code": "kit_unexpected_request"}}}
-                    else:
-                        reply = script[len(self.played)]
-                        self.played.append(reply)
-            entry = {"provider": self.name, "route": "chat" if chat else "other", "key": key, "status": "held" if reply.get("hold") else reply["status"]}
-            self.log.append(dict(entry, refused=why) if why else entry)
-        return reply
 
     def send(self, h, raw):
         reply = self.receive(h.path, h.headers.get("Authorization"), raw)
@@ -328,26 +296,96 @@ class Provider:
             self.server.server_close()
 
 
-class Kit:
-    """All providers of one case. Use it in a with block. The case is a name, or a dict of the same form."""
+class Provider(Endpoint):
+    """One model. name is primary, fallback or other-origin (where a redirect points). own names the key that belongs to it."""
 
-    def __init__(self, case, memory=False):
+    def __init__(self, name, case, keys, own, cert=None, other_url=""):
+        self.name, self.spec, self.question, self.keys, self.own = name, case.get(name) or {}, case["question"], keys, own
+        self.played, self.log, self.lock = [], [], threading.Lock()
+        super().__init__(name, cert, other_url, bool(self.spec.get("closed")))
+
+    def key_seen(self, header):
+        """Which key came with the request. The log gets this word, never the key."""
+        for name, key in self.keys.items():
+            if header == "Bearer " + key:
+                return name
+        return "unknown" if header else "none"
+
+    def receive(self, path, header, raw):
+        """The reply to one request, over a socket or in memory. raw is None for anything but a POST."""
+        chat, key, why = raw is not None and path == "/v1/chat/completions", self.key_seen(header), None
+        reply = {"status": 404, "body": {"error": {"message": "not found"}}}
+        with self.lock:
+            script = self.spec.get("exchanges", [])
+            if chat and self.name != "other-origin":
+                if key != self.own or self.spec.get("refuses_key"):
+                    # some providers repeat the key in this text; the application must not pass it on
+                    reply = {"status": 401, "body": {"error": {"message": "Incorrect API key provided: %s" % (header or "")[7:], "code": "invalid_api_key"}}}
+                else:
+                    try:
+                        text = raw.decode()
+                        why = "a key is in the request body" if any(k in text for k in self.keys.values()) else \
+                            "the case has no further exchange" if len(self.played) >= len(script) else \
+                            fault(parse(text), self.question, MODELS[self.name], self.played)
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        why = "the request is not valid"
+                    if why:
+                        reply = {"status": 400, "body": {"error": {"message": why, "code": "kit_unexpected_request"}}}
+                    else:
+                        reply = script[len(self.played)]
+                        self.played.append(reply)
+                        if reply.get("repeats_upstream_key"):         # the gateway took our key, and the service behind it refused the gateway's
+                            reply = {"status": reply["status"], "body": {"error": {"message": "Incorrect API key provided: " + self.keys["upstream"], "code": "invalid_api_key"}}}
+            entry = {"provider": self.name, "route": "chat" if chat else "other", "key": key, "status": "held" if reply.get("hold") else reply["status"]}
+            self.log.append(dict(entry, refused=why) if why else entry)
+        return reply
+
+
+class Gateway(Endpoint):
+    """One address for both models. The name in the request picks the model, and nothing else does."""
+
+    def __init__(self, models, cert=None, other_url=""):
+        self.models = models
+        super().__init__("gateway", cert, other_url)
+
+    def receive(self, path, header, raw):
+        try:
+            name = parse((raw or b"").decode())["model"]
+        except (ValueError, KeyError, TypeError):
+            name = None
+        # a name that nobody has goes to the first model, which refuses it and logs why
+        return next((p for p in self.models if MODELS[p.name] == name), self.models[0]).receive(path, header, raw)
+
+
+class Kit:
+    """All providers of one case. Use it in a with block. The case is a name, or a dict of the same form.
+    shared gives both models one address and one key. A case can ask for that itself."""
+
+    def __init__(self, case, memory=False, shared=False):
         self.case, self.memory = load(case) if isinstance(case, str) else case, memory
-        self.keys = {n: KEY_START + n + "-" + secrets.token_hex(12) for n in MODELS}
+        self.shared = shared or bool(self.case.get("shared"))
+        # upstream is the key a gateway would use at the service behind it: the application never gets it, and must not show it
+        self.keys = {n: KEY_START + n + "-" + secrets.token_hex(12) for n in (["shared"] if self.shared else list(MODELS)) + ["upstream"]}
+
+    def own(self, name):
+        """The name of the key that belongs to a model."""
+        return "shared" if self.shared else name
 
     def __enter__(self):
         self.folder = tempfile.TemporaryDirectory(prefix="model-kit-")
         cert = None if self.memory else make_certificate(self.folder.name)
         self.cert = str(cert[0]) if cert else None
-        self.other = Provider("other-origin", self.case, self.keys, cert)
-        self.providers = {n: Provider(n, self.case, self.keys, cert, self.other.url[:-3]) for n in MODELS}
+        self.other = Provider("other-origin", self.case, self.keys, None, cert)
+        self.providers = {n: Provider(n, self.case, self.keys, self.own(n), None if self.shared else cert, self.other.url[:-3]) for n in MODELS}
+        self.endpoints = [Gateway(list(self.providers.values()), cert, self.other.url[:-3])] if self.shared else list(self.providers.values())
         return self
 
     def settings(self):
-        """The settings an application needs, under the names used in install.env."""
+        """The settings the application gets. A case with "fallback": null has no second model, so there are none for it."""
         out = {}
         for n, prefix in (("primary", "ADVISOR_"), ("fallback", "ADVISOR_FALLBACK_")):
-            out.update({prefix + "ENDPOINT": self.providers[n].url, prefix + "KEY": self.keys[n], prefix + "MODEL": MODELS[n]})
+            if self.case.get(n) is not None:
+                out.update({prefix + "ENDPOINT": (self.endpoints[0] if self.shared else self.providers[n]).url, prefix + "KEY": self.keys[self.own(n)], prefix + "MODEL": MODELS[n]})
         return out
 
     def write_settings(self):
@@ -361,7 +399,7 @@ class Kit:
         return [e for p in list(self.providers.values()) + [self.other] for e in p.log]
 
     def __exit__(self, *a):
-        for p in list(self.providers.values()) + [self.other]:
+        for p in self.endpoints + [self.other]:
             p.close()
         self.folder.cleanup()
 
@@ -370,15 +408,18 @@ def main():
     p = argparse.ArgumentParser(description="Serve one case of the fake model provider.")
     p.add_argument("case", nargs="?", choices=cases())
     p.add_argument("--list", action="store_true")
+    p.add_argument("--shared", action="store_true", help="one address and one key for both models, as behind a gateway")
     a = p.parse_args()
     if a.list or not a.case:
         for n in cases():
             print("%-24s %s" % (n, load(n)["title"]))
         return
+    if a.shared and a.case not in cases(True):
+        p.error("this case needs two addresses")
     stop = threading.Event()                                         # Ctrl-C or a plain kill ends it cleanly
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
-    with Kit(a.case) as kit:
+    with Kit(a.case, shared=a.shared) as kit:
         print("Case %s: %s\nSettings, with synthetic keys for this run only: %s" % (a.case, kit.case["title"], kit.write_settings()))
         print("Certificate to trust: %s\nThe case plays once. Ctrl-C stops it and removes both files." % kit.cert, flush=True)
         while not stop.wait(0.2):

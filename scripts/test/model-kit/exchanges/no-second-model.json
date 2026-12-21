@@ -1,0 +1,29 @@
+{
+ "title": "The first model fails, and no second model is set",
+ "origin": "Written by hand. No provider was called, and this is not a recording of one.",
+ "question": "Why is SND 214 red?",
+ "shared": true,
+ "primary": {
+  "exchanges": [
+   {
+    "status": 503,
+    "body": {
+     "error": {
+      "message": "upstream unavailable"
+     }
+    }
+   }
+  ]
+ },
+ "fallback": null,
+ "expected": {
+  "outcome": "unavailable",
+  "requests": {
+   "primary": 1,
+   "fallback": 0
+  },
+  "primary_failed": "server_error",
+  "fallback_failed": "not_configured",
+  "primary_status": 503
+ }
+}

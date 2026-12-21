@@ -1,0 +1,26 @@
+{
+ "title": "One address and one key for both models, and the key is refused for both",
+ "origin": "Written by hand. No provider was called, and this is not a recording of one.",
+ "question": "Why is SND 214 red?",
+ "shared": true,
+ "primary": {
+  "refuses_key": true,
+  "exchanges": []
+ },
+ "fallback": {
+  "refuses_key": true,
+  "exchanges": []
+ },
+ "expected": {
+  "outcome": "unavailable",
+  "requests": {
+   "primary": 1,
+   "fallback": 1
+  },
+  "primary_failed": "key_refused",
+  "fallback_failed": "key_refused",
+  "primary_ready": false,
+  "fallback_ready": false,
+  "primary_status": 401
+ }
+}

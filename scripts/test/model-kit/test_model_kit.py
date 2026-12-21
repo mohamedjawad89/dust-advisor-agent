@@ -9,7 +9,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fake_endpoint, run_case
 
-CASES = {"normal", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down", "rejected-answer", "unknown-model"}
+CASES = {"normal", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down", "rejected-answer", "unknown-model",
+         "shared-key-refused", "model-key-refused", "no-second-model", "fails-in-last-round"}
 FILES = {n: fake_endpoint.load(n) for n in CASES}
 
 
@@ -57,6 +58,9 @@ class InMemory(Safe):
         self.assertEqual(set(fake_endpoint.cases()), CASES)
         for name in sorted(CASES):
             self.assertEqual(run_case.run(name, memory=True)[0], [], name)
+        self.assertEqual(CASES - set(fake_endpoint.cases(True)), {"both-down"})
+        for name in fake_endpoint.cases(True):
+            self.assertEqual(run_case.run(name, memory=True, shared=True)[0], [], name + " at one address")
 
     def test_files_say_they_are_not_recordings(self):
         for n in CASES:
@@ -70,7 +74,7 @@ class InMemory(Safe):
 
     def test_every_case_refuses_another_question_model_or_tool_list(self):
         for name in sorted(CASES):
-            if name == "bad-key":                                    # refused before the body is read; its second provider is tested below
+            if name in ("bad-key", "shared-key-refused"):                                    # refused before the body is read; its second provider is tested below
                 continue
             for reason, change in (
                     ("the first message is not the question", lambda b, p, n: b["messages"][0].update(content="What is the weather?")),
@@ -300,6 +304,49 @@ class InMemory(Safe):
             p.receive("/v1/chat/completions", header, json.dumps(body).encode())
             self.assertEqual(kit.log()[-1]["refused"], "a key is in the request body")
 
+    def test_one_address_and_one_key_for_both_models(self):
+        with fake_endpoint.Kit("normal", memory=True, shared=True) as kit:
+            s = kit.settings()
+            self.assertTrue(s["ADVISOR_ENDPOINT"] == s["ADVISOR_FALLBACK_ENDPOINT"] and s["ADVISOR_KEY"] == s["ADVISOR_FALLBACK_KEY"], "two addresses or two keys")
+            self.assertNotEqual(s["ADVISOR_MODEL"], s["ADVISOR_FALLBACK_MODEL"])
+            gateway = kit.endpoints[0]
+            for key, model, status, provider in ((kit.keys["shared"], "fake-granite-fallback", 400, "fallback"), (kit.keys["shared"], "fake-granite-primary", 400, "primary"),
+                                                 (kit.keys["shared"], "another-model", 400, "primary"), (kit.keys["upstream"], "fake-granite-primary", 401, "primary")):
+                self.assertEqual(gateway.receive("/v1/chat/completions", "Bearer " + key, json.dumps({"model": model}).encode())["status"], status, model)
+                self.assertEqual([len(p.log) for p in kit.providers.values()], [len([1 for e in kit.log() if e["provider"] == n]) for n in kit.providers])
+                self.assertEqual(kit.providers[provider].log[-1]["status"], status)
+            self.assertEqual([gateway.receive("/v1/chat/completions", None, raw)["status"] for raw in (b"no json", b"[]", b"\xff")], [401] * 3)
+            self.assertEqual(gateway.receive("/v1/models", "Bearer " + kit.keys["shared"], None)["status"], 404)
+
+    def test_the_second_model_must_be_named_and_starts_again(self):
+        for name in ("model-key-refused", "timeout"):
+            with mock.patch.object(run_case, "ask", (lambda real: lambda link, s, prefix, *a: real(link, dict(s, ADVISOR_FALLBACK_MODEL=s["ADVISOR_MODEL"]), prefix, *a))(run_case.ask)):
+                self.assertTrue(any("requests were" in p for p in run_case.run(name, memory=True, shared=True)[0]), name)
+
+    def test_the_name_in_a_reply_may_differ(self):
+        problems, got, _ = run_case.run("model-key-refused", memory=True)
+        self.assertEqual((problems, got["model"], got["reply_model"]), ([], "fake-granite-fallback", "fake-service-model-name"))
+
+    def test_without_a_second_model(self):
+        with fake_endpoint.Kit("no-second-model", memory=True) as kit:
+            self.assertEqual(sorted(kit.settings()), ["ADVISOR_ENDPOINT", "ADVISOR_KEY", "ADVISOR_MODEL"])
+        c = case("normal", fallback=None)                            # the first model still answers
+        c["expected"]["requests"]["fallback"] = 0
+        self.assertEqual(run_case.run(c, memory=True)[0], [])
+
+    def test_the_key_of_the_service_behind_the_gateway_is_not_passed_on(self):
+        texts, real = [], run_case.Memory.send
+
+        def send(self, *a):
+            out = real(self, *a)
+            texts.append(out[1].decode())
+            return out
+        with mock.patch.object(run_case.Memory, "send", send):
+            problems, got, log = run_case.run("model-key-refused", memory=True)
+        self.assertEqual(problems, [])
+        self.assertTrue(fake_endpoint.KEY_START + "upstream" in texts[0], "the reply does not repeat the key, so this shows nothing")
+        self.absent([], json.dumps([got, log]))
+
     def test_keys_are_new_for_every_run(self):
         self.assertFalse(set(fake_endpoint.Kit("normal", True).keys.values()) & set(fake_endpoint.Kit("normal", True).keys.values()), "a key was used twice")
 
@@ -459,6 +506,9 @@ class Socket(Safe):
             for name, (problems, got, _) in zip(sorted(CASES), pool.map(run_case.run, sorted(CASES))):
                 self.assertEqual(problems, [], name)
                 self.assertLess(got["seconds"], 3, name)             # 30 seconds, ten times shorter
+            names = fake_endpoint.cases(True)
+            for name, (problems, _, _) in zip(names, pool.map(lambda n: run_case.run(n, shared=True), names)):
+                self.assertEqual(problems, [], name + " at one address")
 
     def test_a_slow_body_is_cut_off(self):
         c = case("normal")

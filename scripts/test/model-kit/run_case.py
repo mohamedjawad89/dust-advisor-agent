@@ -7,6 +7,7 @@ contracts/fixtures/tools. It prints labels only, never a key, an address or text
   run_case.py                       every case, with the time limits shortened ten times
   run_case.py --in-memory           the same providers and client without a port, on a simulated clock at the real limits
   run_case.py timeout --full-time   the real limits
+  run_case.py --shared              both models at one address with one key, told apart by the model name
 """
 import argparse, http.client, json, queue, re, ssl, sys, threading, time
 from urllib.parse import urlsplit
@@ -17,7 +18,7 @@ from fake_endpoint import check, example, tool_problem
 TOTAL, FIRST, SECOND = 30, 18, 10                                    # seconds: the whole answer, then each provider within it
 ROUNDS, CALLS = 4, 8                                                 # for one question, both providers together
 WORDS = {"timeout", "unreachable", "certificate", "not_https", "redirect", "key_refused", "rate_limited", "server_error", "rejected", "unknown_model",
-         "malformed_reply", "invalid_tool_call", "too_many_rounds", "too_many_tool_calls", "tool_failed"}
+         "malformed_reply", "invalid_tool_call", "too_many_rounds", "too_many_tool_calls", "tool_failed", "not_configured"}
 SETTING_WRONG = {"redirect", "key_refused", "unknown_model"}         # a retry cannot fix these: the provider is not ready
 
 
@@ -85,8 +86,8 @@ class Memory:
         return self.time
 
     def send(self, url, headers, data, until):
-        p = next((p for p in list(self.kit.providers.values()) + [self.kit.other] if url.startswith(p.url + "/")), None)
-        if p is None or p.spec.get("closed"):
+        p = next((p for p in self.kit.endpoints + [self.kit.other] if url.startswith(p.url + "/")), None)
+        if p is None or p.closed:
             raise Failed("unreachable")
         reply = p.receive(target(url), headers.get("Authorization"), data)
         ready = float("inf") if reply.get("hold") else self.time + reply.get("wait_seconds", 0) + reply.get("body_seconds", 0)
@@ -143,7 +144,7 @@ def read(reply):
 
 
 def ask(link, settings, prefix, question, until, used):
-    """One provider, from a fresh conversation. Returns the model, the text, the evidence and the tool calls.
+    """One provider, from a fresh conversation. Returns the model name in the reply, the text, the evidence and the tool calls.
     The text is None when the check rejected the answer and there was no second try, or it was rejected too.
     used counts the rounds and tool calls of the whole question, and notes the retry after a rejected answer."""
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["arguments"]}} for t in check.TOOLS.values()]
@@ -199,8 +200,11 @@ def answer(link, settings, question, scale=1):
     end, used = link.now() + TOTAL * scale, {"rounds": 0, "calls": 0}
     out = {"primary_ready": True, "used": used, "log": []}
     for name, prefix, seconds in (("primary", "ADVISOR_", FIRST), ("fallback", "ADVISOR_FALLBACK_", SECOND)):
+        if prefix + "ENDPOINT" not in settings:                      # no second model: the same as when both fail
+            out[name + "_failed"] = "not_configured"
+            continue
         try:
-            model, text, evidence, made = ask(link, settings, prefix, question, min(end, link.now() + seconds * scale), used)
+            reply_model, text, evidence, made = ask(link, settings, prefix, question, min(end, link.now() + seconds * scale), used)
         except Failed as e:
             out[name + "_failed"] = str(e)
             if e.status:
@@ -213,7 +217,7 @@ def answer(link, settings, question, scale=1):
         if text is not None and link.now() > end:                    # the check is inside the deadline too
             out["log"].append("the answer was too late")
             break
-        return dict(out, outcome="withheld" if text is None else "answer", model=model, text=text, evidence=evidence, calls=made, problems=problems)
+        return dict(out, outcome="withheld" if text is None else "answer", model=settings[prefix + "MODEL"], reply_model=reply_model, text=text, evidence=evidence, calls=made, problems=problems)
     return dict(out, outcome="unavailable")
 
 
@@ -223,17 +227,16 @@ def shown(value):
     return str(value) if value is None or isinstance(value, (bool, int)) or value in known else "something unexpected"
 
 
-def run(case, scale=0.1, memory=False):
+def run(case, scale=0.1, memory=False, shared=False):
     """Problems found in one case, the client's result and the log. The problems are safe to print, the result is not."""
-    with fake_endpoint.Kit(case, memory) as kit:
+    with fake_endpoint.Kit(case, memory, shared) as kit:
         want, link = kit.case["expected"], Memory(kit) if memory else Https(kit.cert)
         start = link.now()
         got = answer(link, kit.settings(), kit.case["question"], 1 if memory else scale)
         got["seconds"], log = link.now() - start, kit.log()
         private = list(kit.keys.values()) + [kit.other.url[:-3]]
     problems = ["%s is %s, not %s" % (k, shown(got.get(k)), want.get(k)) for k in ("outcome", "model", "primary_failed", "fallback_failed") if got.get(k) != want.get(k)]
-    if got["primary_ready"] != want.get("primary_ready", True):
-        problems.append("the first provider's readiness is wrong")
+    problems += ["the %s provider's readiness is wrong" % p for p in ("primary", "fallback") if got.get(p + "_ready", True) != want.get(p + "_ready", True)]
     if "primary_status" in want and not any("status %d" % want["primary_status"] in x for x in got["log"]):
         problems.append("the client's log does not name the status")
     seen = {p: sum(e["provider"] == p for e in log) for p in ("primary", "fallback")}
@@ -242,7 +245,7 @@ def run(case, scale=0.1, memory=False):
     problems += ["the %s provider refused a request: %s" % (e["provider"], e["refused"]) for e in log if "refused" in e]
     if any(e["route"] != "chat" for e in log):
         problems.append("a request went to a wrong path")
-    if any(e["key"] != e["provider"] for e in log):
+    if any(e["key"] != kit.own(e["provider"]) for e in log):
         problems.append("a key went to a host it does not belong to")
     if any(k in json.dumps([got, log]) for k in private):
         problems.append("a key or the redirect address is in the result or the log")
@@ -255,13 +258,14 @@ def main(argv=None):
     how = p.add_mutually_exclusive_group()
     how.add_argument("--full-time", action="store_true", help="use the real limits of 30, 18 and 10 seconds")
     how.add_argument("--in-memory", action="store_true", help="no port, a simulated clock and the real limits")
+    p.add_argument("--shared", action="store_true", help="one address and one key for both models, as behind a gateway")
     a = p.parse_args(argv)
-    names = a.case or fake_endpoint.cases()
-    if set(names) - set(fake_endpoint.cases()):
-        p.error("no such case; see fake_endpoint.py --list")
+    names = a.case or fake_endpoint.cases(a.shared)
+    if set(names) - set(fake_endpoint.cases(a.shared)):
+        p.error("no such case, or it needs two addresses; see fake_endpoint.py --list")
     failed = 0
     for name in names:
-        problems, got, _ = run(name, 1 if a.full_time else 0.1, a.in_memory)
+        problems, got, _ = run(name, 1 if a.full_time else 0.1, a.in_memory, a.shared)
         failed += bool(problems)
         path = ", ".join("%s: %s" % (n, shown(got[n + "_failed"])) for n in ("primary", "fallback") if n + "_failed" in got)
         print("%s %-24s %s%s  (%.1f s%s)" % ("FAIL" if problems else "ok  ", name, shown(got.get("model") or got["outcome"]), " after " + path if path else "", got["seconds"], " simulated" if a.in_memory else ""))
