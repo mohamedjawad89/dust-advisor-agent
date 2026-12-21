@@ -77,8 +77,8 @@
       if (g) onPick(g.dataset.f ? {flight: g.dataset.f} : {airport: g.dataset.ap});
     });
 
-    /* state: clock, layers {dust, routes, peak}, dust {code: index}, peak {code: index}, below [codes],
-       flights [{flight, level, airborne, share 0..1, selected, done}] */
+    /* state: clock, layers {dust, routes, peak}, dust {code: index}, peak {code: index}, below [codes], unknown [codes
+       without a dust forecast: a dashed ring, never an empty sky], flights [{flight, level, airborne, share 0..1, selected, done}] */
     return function update(s) {
       clock.textContent = s.clock;
       layers.dust.style.display = s.layers.dust ? '' : 'none';
@@ -97,6 +97,11 @@
       layers.warn.textContent = '';
       for (const code of s.below) {
         if (at[code]) el('circle', {class: 'ring', cx: at[code][0], cy: at[code][1], r: 16, fill: 'none', stroke: '#d63f26', 'stroke-width': 3}, layers.warn);
+      }
+      for (const code of s.layers.dust ? s.unknown || [] : []) {
+        if (!at[code]) continue;
+        el('circle', {cx: at[code][0], cy: at[code][1], r: 24, fill: 'none', stroke: '#b9a585', 'stroke-width': 1.5, 'stroke-dasharray': '3 4'}, layers.warn);
+        el('text', {x: at[code][0] + 9, y: at[code][1] + 34, fill: '#b9a585', 'font-size': 11}, layers.warn, 'no dust forecast');
       }
       for (const f of s.flights) {
         const o = plane[f.flight];

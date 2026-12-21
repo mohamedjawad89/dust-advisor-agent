@@ -268,7 +268,7 @@ class Session(unittest.TestCase):
 
 
 PAGE = ("index.html", "style.css", "map.js", "app.js")
-OLD_LABELS = ("CAMS", "ttm-vis", "risk v1.4", "Granite Guardian", "Replaying a past", "t more fuel", "umpy", "Red Hat", "fonts.g")   # parts: the whole words are in no file
+OLD_LABELS = ("CAMS", "ttm-vis", "risk v1.4", "Granite Guardian", "Replaying a past", "t more fuel", "umpy", "Red Hat", "fonts.g", "urbulence")   # parts: the whole words are in no file
 
 
 def raw(path):

@@ -30,15 +30,19 @@
     }
     const v = (type, id, field) => values[type + '/' + id + '/' + field];
     const val = (type, id, field) => (v(type, id, field) || {}).value;
+    // a yes or no that the tools did not give stays unknown (null), never "no"
+    const flag = (type, id, field) => typeof val(type, id, field) === 'boolean' ? val(type, id, field) : null;
+    const why = (type, id, field) => (v(type, id, field) || {}).missing_reason || (v(type, id, field) ? null : 'no_sample_data');
     const now = view.snapshot.replay_time;
     const airports = scenario.airports.map(a => ({
       code: a.code, name: a.name,
       visibility: val('airport', a.code, 'visibility'), gust: val('airport', a.code, 'gust'),
-      dust: null, below: val('airport', a.code, 'below_sample_minimum') === true,
+      dust: null, below: flag('airport', a.code, 'below_sample_minimum'),
       dustAhead: val('airport', a.code, 'highest_dust_index'), dustAheadAt: hhmm((v('airport', a.code, 'highest_dust_index') || {}).valid_time),
       forecastDust: null,
       lowest: val('airport', a.code, 'lowest_visibility'), lowestAt: hhmm((v('airport', a.code, 'lowest_visibility') || {}).valid_time),
-      goesBelow: val('airport', a.code, 'goes_below_sample_minimum') === true,
+      goesBelow: flag('airport', a.code, 'goes_below_sample_minimum'),
+      forecastMissing: typeof val('airport', a.code, 'goes_below_sample_minimum') === 'boolean' ? null : why('airport', a.code, 'goes_below_sample_minimum'),
       firstBelow: hhmm(val('airport', a.code, 'first_below_sample_minimum')), lastBelow: hhmm(val('airport', a.code, 'last_below_sample_minimum'))
     }));
     // observed and forecast dust index share a field name: the forecast is the one with source type "forecast"
@@ -73,13 +77,17 @@
     const rank = f => f.status === 'Landed' ? -2 : f.score === null ? -1 : f.score;
     flights.sort((a, b) => rank(b) - rank(a));
     const ahead = airports.filter(a => typeof a.lowest === 'number').sort((a, b) => a.lowest - b.lowest)[0];
+    // a count over airports without a forecast is incomplete, and says so
+    const unknown = airports.filter(a => a.goesBelow === null).length, noLowest = airports.filter(a => typeof a.lowest !== 'number').length;
+    const short = n => n ? ' (' + n + ' of ' + airports.length + ' without a forecast)' : '';
+    const unscored = flights.filter(f => f.status !== 'Landed' && f.score === null && !['landed', 'not_scored', 'arrival_beyond_forecast'].includes(f.missing)).length;
     return {
       clock: hhmm(now), asOf: view.as_of, rule: view.snapshot.rule_version, fixed: !!view.fixed, airports, flights,
       kpis: [
-        [flights.filter(f => f.level === 'red').length, 'flights at high risk'],
-        [airports.filter(a => a.goesBelow).length, 'airports forecast under minimum'],
-        [ahead ? ahead.lowest.toFixed(1) + ' km' : 'None', ahead ? 'lowest visibility ahead, ' + ahead.name : 'lowest visibility ahead'],
-        [ahead ? ahead.lowestAt : 'None', 'when it is lowest']
+        [flights.filter(f => f.level === 'red').length, 'flights at high risk' + (unscored ? ' (' + unscored + ' without a score)' : '')],
+        [airports.filter(a => a.goesBelow === true).length, 'airports forecast under minimum' + short(unknown)],
+        [ahead ? ahead.lowest.toFixed(1) + ' km' : 'No forecast', (ahead ? 'lowest visibility ahead, ' + ahead.name : 'lowest visibility ahead') + short(noLowest)],
+        [ahead ? ahead.lowestAt : 'No forecast', 'when it is lowest']
       ]
     };
   }
@@ -92,31 +100,98 @@
     for (const f of after.flights) {
       const b = was[f.flight];
       const rise = b && LEVEL[f.level] && (!LEVEL[b.level] || LEVEL[f.level][1] > LEVEL[b.level][1]);
-      if (rise && LEVEL[f.level][1] >= 2) out.push([f.level === 'red' ? 'hi' : '', after.clock, f.flight + ' now ' + LEVEL[f.level][0].toLowerCase() + ' risk, score ' + f.score.toFixed(2)]);
+      if (rise && LEVEL[f.level][1] >= 2 && typeof f.score === 'number') out.push([f.level === 'red' ? 'hi' : '', after.clock, f.flight + ' now ' + LEVEL[f.level][0].toLowerCase() + ' risk, score ' + f.score.toFixed(2)]);
     }
     const had = Object.fromEntries(before.airports.map(a => [a.code, a]));
     for (const a of after.airports) {
       const b = had[a.code];
       if (!b || typeof a.visibility !== 'number' || typeof b.visibility !== 'number') continue;
-      if (a.below && !b.below) out.push(['hi', after.clock, a.name + ' visibility down to ' + a.visibility.toFixed(1) + ' km, under the sample minimum']);
-      else if (!a.below && b.below) out.push(['ok', after.clock, a.name + ' back above the sample minimum, ' + a.visibility.toFixed(1) + ' km']);
-      else if (a.goesBelow && !b.goesBelow) out.push(['', after.clock, a.name + ' forecast under the sample minimum from ' + a.firstBelow]);
+      if (a.below === true && b.below === false) out.push(['hi', after.clock, a.name + ' visibility down to ' + a.visibility.toFixed(1) + ' km, under the sample minimum']);
+      else if (a.below === false && b.below === true) out.push(['ok', after.clock, a.name + ' back above the sample minimum, ' + a.visibility.toFixed(1) + ' km']);
+      else if (a.goesBelow === true && b.goesBelow === false) out.push(['', after.clock, a.name + ' forecast under the sample minimum from ' + a.firstBelow]);
     }
     return out;
   }
 
-  window.Dust = {read, changes, SET, REFUSED};
+  /* Which view the page wants and which one it shows. The page wants the live replay, or one moment of it (a step of 15 minutes
+     from 06:00); "want" names that view with the replay it belongs to. A view is shown only if it is still the one wanted when it
+     arrives: an answer to an older choice, or from before a reset, is dropped. A view that failed is asked again at the next
+     look at the session, and its problem stays on the page until a view arrives. io: call(path, body), session(first, data),
+     view(model, alerts, fixed), epoch() when the replay was reset, trouble(kind, text). */
+  const atStep = step => {
+    const m = 6 * 60 + step * 15;
+    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  };
+  function viewer(io) {
+    const st = {session: null, preview: null, shown: null, asking: null, ticket: 0, previous: null};
+    const want = () => st.session && (st.preview === null ? 'live ' + st.session.snapshot.session_epoch + ' ' + st.session.snapshot.replay_time
+      : 'at ' + st.session.snapshot.session_epoch + ' ' + st.preview);
+    const forget = () => { st.ticket++; st.asking = null; };
+
+    async function session() {
+      const r = await io.call('/api/session');
+      if (r.status !== 200) {
+        if (r.status !== 401) io.trouble('session', r.status === 403 ? REFUSED.not_in_group : 'The advisor service does not answer. Trying again.');
+        return false;
+      }
+      io.trouble('session', '');
+      const first = !st.session;
+      if (!first && st.session.snapshot.session_epoch !== r.data.snapshot.session_epoch) { forget(); st.previous = null; io.epoch(); }
+      st.session = r.data;
+      io.session(first, r.data);
+      await view();
+      return true;
+    }
+
+    async function view() {
+      const key = want();
+      if (!key || key === st.shown || key === st.asking) return;
+      const ticket = ++st.ticket, at = st.preview === null ? null : atStep(st.preview), epoch = st.session.snapshot.session_epoch;
+      st.asking = key;
+      const r = await io.call('/api/view' + (at ? '?at=' + encodeURIComponent(at) : ''));
+      if (ticket !== st.ticket) return;            // another choice, or a reset, came after this question
+      st.asking = null;
+      if (r.status !== 200) {
+        if (r.status !== 401) io.trouble('view', r.status === 503 ? REFUSED.tools : 'The view could not be loaded. Trying again.');
+        return;
+      }
+      if (!r.data.snapshot || r.data.snapshot.session_epoch !== epoch) return;   // a view of a replay that is gone
+      io.trouble('view', '');
+      const next = read(r.data, st.session.scenario);
+      let alerts = [];
+      if (at === null) { alerts = changes(st.previous, next); st.previous = next; }
+      st.shown = key;
+      io.view(next, alerts, at !== null);
+    }
+
+    return {
+      session, view,
+      look(step) { st.preview = step; return view(); },       // a step, or null for the live replay
+      async reset() {
+        forget();
+        const r = await io.call('/api/reset', {session_epoch: st.session.snapshot.session_epoch});
+        if (r.status === 200) { st.preview = null; await session(); }
+        return r;
+      },
+      state: () => ({session: st.session, preview: st.preview, shown: st.shown})
+    };
+  }
+
+  window.Dust = {read, changes, viewer, atStep, SET, REFUSED};
   if (typeof document === 'undefined' || !document.getElementById('map')) return;
 
   /* ---------- the page ---------- */
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  let session = null, scenario = null, model = null, previous = null, preview = null, playing = null, update = null;
+  let scenario = null, model = null, playing = null, update = null;
   let selF = 'SND 214', selA = 'RUH', events = [], asking = false, pickedFlight = null;
+  const problems = {session: '', view: '', replay: ''};
 
-  function trouble(text) {
-    $('problem').textContent = text || '';
-    $('problem').classList.toggle('hide', !text);
+  function trouble(kind, text) {
+    problems[kind] = text || '';
+    const all = Object.values(problems).filter(Boolean).join(' ');
+    $('problem').textContent = all;
+    $('problem').classList.toggle('hide', !all);
   }
 
   /* Same origin only. A sign-in that has ended shows as a redirect to the sign-in page, or as 401. */
@@ -138,44 +213,20 @@
   }
 
   const minutes = iso => (Date.parse(iso) - Date.parse(scenario.replay_from)) / 60000;
-  const atStep = step => {
-    const m = 6 * 60 + step * 15;
-    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
-  };
-
-  async function loadSession() {
-    const r = await call('/api/session');
-    if (r.status !== 200) {
-      if (r.status !== 401) trouble(r.status === 403 ? REFUSED.not_in_group : 'The advisor service does not answer. Trying again.');
-      return false;
+  const views = viewer({
+    call, trouble,
+    session(first, data) {
+      scenario = data.scenario;
+      if (first) setUp();
+      for (const id of ['play', 'reset']) $(id).classList.toggle('hide', !data.presenter);
+    },
+    epoch() { events = []; },
+    view(next, alerts, fixed) {
+      if (!fixed) { for (const e of alerts) events.unshift(e); events = events.slice(0, 4); }
+      model = next;
+      draw();
     }
-    trouble('');
-    const first = !session;
-    const moved = !session || session.snapshot.replay_time !== r.data.snapshot.replay_time || session.snapshot.session_epoch !== r.data.snapshot.session_epoch;
-    if (session && session.snapshot.session_epoch !== r.data.snapshot.session_epoch) { previous = null; events = []; }
-    session = r.data;
-    scenario = r.data.scenario;
-    if (first) setUp();
-    for (const id of ['play', 'reset']) $(id).classList.toggle('hide', !session.presenter);
-    if (moved && !preview) await loadView();
-    return true;
-  }
-
-  async function loadView(at) {
-    const r = await call('/api/view' + (at ? '?at=' + encodeURIComponent(at) : ''));
-    if (r.status !== 200) {
-      if (r.status === 503) trouble(REFUSED.tools);
-      return;
-    }
-    const next = read(r.data, scenario);
-    if (!at) {
-      for (const e of changes(previous, next)) events.unshift(e);
-      events = events.slice(0, 4);
-      previous = next;
-    }
-    model = next;
-    draw();
-  }
+  });
 
   function setUp() {
     $('notice').textContent = scenario.notice + ' Schematic map: there is no coastline.';
@@ -190,8 +241,11 @@
     draw();
   }
 
+  const km = x => typeof x === 'number' ? x.toFixed(1) + ' km' : 'not known';
+  const reason = r => r ? ' (' + String(r).replace(/_/g, ' ') + ')' : '';
+
   function riskLabel(f) {
-    if (LEVEL[f.level]) return '<span class="risk r' + LEVEL[f.level][1] + '">' + LEVEL[f.level][0] + ' ' + f.score.toFixed(2) + '</span>';
+    if (LEVEL[f.level]) return '<span class="risk r' + LEVEL[f.level][1] + '">' + LEVEL[f.level][0] + (typeof f.score === 'number' ? ' ' + f.score.toFixed(2) : '') + '</span>';
     return '<span class="risk r0">' + esc(MISSING[f.missing] || 'No score') + '</span>';
   }
 
@@ -205,7 +259,8 @@
     $('prule').textContent = 'Sample scenario · Risk rule v' + m.rule;
     $('plive').classList.toggle('hide', m.fixed);
     $('live').classList.toggle('hide', !m.fixed);
-    $('t').value = preview ? preview.step : minutes(session.snapshot.replay_time) / 15;
+    const now = views.state();
+    $('t').value = now.preview !== null ? now.preview : minutes(now.session.snapshot.replay_time) / 15;
     $('kpis').innerHTML = m.kpis.map(k => '<div><b>' + esc(k[0]) + '</b><span>' + esc(k[1]) + '</span></div>').join('');
     $('tick').textContent = 'SAMPLE  ' + m.airports.map(a => a.code + ' ' + m.clock + ' visibility ' + (typeof a.visibility === 'number' ? a.visibility.toFixed(1) + ' km' : 'no report') +
       (typeof a.gust === 'number' ? ', gusts to ' + a.gust + ' knots' : '') + (typeof a.dust === 'number' ? ', dust index ' + a.dust.toFixed(2) : '')).join('      ');
@@ -216,14 +271,15 @@
     const f = m.flights.find(x => x.flight === selF) || m.flights[0];
     const name = code => (m.airports.find(a => a.code === code) || {name: code}).name;
     let why = '';
-    if (f.worstEnd) why = (f.worstEnd === 'arrival' ? 'At ' + name(f.to) + ' on arrival' : 'At ' + name(f.from) + ' on departure') + ': visibility ' + f.worstVisibility.toFixed(1) + ' km, gusts to ' + f.worstGust + ' knots';
+    if (f.worstEnd) why = (f.worstEnd === 'arrival' ? 'At ' + name(f.to) + ' on arrival' : 'At ' + name(f.from) + ' on departure') + ': visibility ' + km(f.worstVisibility) +
+      ', gusts ' + (typeof f.worstGust === 'number' ? 'to ' + f.worstGust + ' knots' : 'not known');
     $('fdet').innerHTML = '<b>' + esc(f.flight) + '</b> ' + esc(name(f.from)) + ' to ' + esc(name(f.to)) + ', departs ' + esc(f.departure) + ', lands ' + esc(f.arrival) + '<br>' + riskLabel(f) + ' ' + esc(why) +
       (f.status !== 'Landed' && LEVEL[f.level] && LEVEL[f.level][1] >= 2 ? '<br><a href="#assistant" id="askabout">Ask the advisor about this flight</a>' : '');
     document.querySelectorAll('#aps button').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === selA));
     const a = m.airports.find(x => x.code === selA);
     const rows = [['Now', a.visibility, m.clock], ['Lowest', a.lowest, a.lowestAt]];
     $('vbars').innerHTML = rows.map(r => '<div class="vrow"><span>' + esc(r[0]) + '</span><div class="vtrack"><div class="vfill"></div><span class="vmin"></span></div><span>' +
-      (typeof r[1] === 'number' ? r[1].toFixed(1) + ' km' : '') + '</span></div>').join('');
+      (typeof r[1] === 'number' ? r[1].toFixed(1) + ' km' : r[0] === 'Now' ? 'no report' : 'no forecast') + '</span></div>').join('');
     $('vbars').querySelectorAll('.vrow').forEach((row, i) => {
       const value = rows[i][1], fill = row.querySelector('.vfill');
       fill.style.width = (typeof value === 'number' ? Math.min(100, value * 10) : 0) + '%';
@@ -231,45 +287,49 @@
       row.querySelector('.vmin').style.left = MINIMUM_KM * 10 + '%';
     });
     $('vnote').textContent = 'White line: ' + MINIMUM_KM + ' km planning minimum (sample value). ' + a.name + ': ' +
-      (a.goesBelow ? 'forecast under it from ' + a.firstBelow + ' to ' + a.lastBelow : 'not forecast under it') + (a.lowestAt ? ', lowest at ' + a.lowestAt : '') + '.';
+      (a.goesBelow === true ? 'forecast under it from ' + a.firstBelow + ' to ' + a.lastBelow : a.goesBelow === false ? 'not forecast under it' : 'no forecast' + reason(a.forecastMissing)) +
+      (a.lowestAt && typeof a.lowest === 'number' ? ', lowest at ' + a.lowestAt : '') + '.';
     update({
       clock: m.clock, layers: {dust: $('ldust').checked, routes: $('lroute').checked, peak: $('lpeak').checked},
-      dust: Object.fromEntries(m.airports.map(x => [x.code, typeof x.forecastDust === 'number' ? x.forecastDust : 0])),
-      peak: Object.fromEntries(m.airports.map(x => [x.code, typeof x.dustAhead === 'number' ? x.dustAhead : 0])),
-      below: m.airports.filter(x => x.below).map(x => x.code),
+      dust: Object.fromEntries(m.airports.filter(x => typeof x.forecastDust === 'number').map(x => [x.code, x.forecastDust])),
+      peak: Object.fromEntries(m.airports.filter(x => typeof x.dustAhead === 'number').map(x => [x.code, x.dustAhead])),
+      unknown: m.airports.filter(x => typeof x.forecastDust !== 'number').map(x => x.code),
+      below: m.airports.filter(x => x.below === true).map(x => x.code),
       flights: m.flights.map(x => ({flight: x.flight, level: x.level || 'none', airborne: x.status === 'Airborne', done: x.status === 'Landed', share: Math.max(0, Math.min(1, x.share)), selected: x.flight === selF}))
     });
   }
 
   /* ---------- the replay ---------- */
   async function step() {
+    const session = views.state().session;
     if (!session || !playing) return;
     const now = minutes(session.snapshot.replay_time) / 15;
     if (now >= 48) { stop(); return; }
     const r = await call('/api/clock', {session_epoch: session.snapshot.session_epoch, time: atStep(now + 1)});
-    if (r.status !== 200) { stop(); if (r.status && r.status !== 401) trouble(r.data.message || 'The replay cannot move on.'); return; }
-    await loadSession();
+    if (r.status !== 200) { stop(); if (r.status && r.status !== 401) trouble('replay', r.data.message || 'The replay cannot move on.'); return; }
+    await views.session();
   }
   function stop() { clearInterval(playing); playing = null; $('play').textContent = 'Play'; }
 
   $('play').addEventListener('click', () => {
     if (playing) { stop(); return; }
-    preview = null;
+    trouble('replay', '');
+    views.look(null);
     $('play').textContent = 'Pause';
     playing = setInterval(step, 1250);
   });
   $('reset').addEventListener('click', async () => {
-    if (!session || !confirm('Start the replay again at 06:00 for everybody?')) return;
+    if (!views.state().session || !confirm('Start the replay again at 06:00 for everybody?')) return;
     stop();
-    const r = await call('/api/reset', {session_epoch: session.snapshot.session_epoch});
-    if (r.status === 200) { previous = null; events = []; preview = null; await loadSession(); await loadView(); }
+    trouble('replay', '');
+    const r = await views.reset();
+    if (r.status !== 200 && r.status !== 401) trouble('replay', r.data.message || 'The replay could not be reset.');
   });
   $('t').addEventListener('change', e => {
     const s = +e.target.value;
-    preview = {step: s};
-    loadView(atStep(s));
+    views.look(s);
   });
-  $('live').addEventListener('click', () => { preview = null; loadView(); });
+  $('live').addEventListener('click', () => { views.look(null); });
   for (const id of ['ldust', 'lroute', 'lpeak']) $(id).addEventListener('change', draw);
   $('flist').addEventListener('click', e => { const r = e.target.closest('tr'); if (r) pick({flight: r.dataset.f}); });
   $('aps').addEventListener('click', e => { const b = e.target.closest('button'); if (b) pick({airport: b.dataset.a}); });
@@ -289,7 +349,18 @@
     $('model').textContent = ready ? names.join(', then ') : 'Not ready' + (r.data.reason ? ': ' + r.data.reason.replace(/_/g, ' ') : '');
   }
 
-  function evidencePanel(answer, cited) {
+  /* Every answer keeps its own evidence. The panel shows the one picked: the newest, or the one whose bubble or reference was
+     clicked. */
+  const answers = [];
+  let asked = 0;
+  function showEvidence(number) {
+    const a = answers[number - 1];
+    if (!a) return;
+    document.querySelectorAll('#msgs .m.a').forEach(b => b.classList.toggle('picked', b.dataset.n === String(number)));
+    evidencePanel(a.answer, a.cited, number);
+  }
+
+  function evidencePanel(answer, cited, number) {
     const calls = answer.calls || [];
     let html = '<h3>Evidence for this answer</h3>';
     if (!calls.length) html += '<p class="small">No tool was called.</p>';
@@ -312,6 +383,7 @@
       html += '<h3>What drives the score</h3>' + drivers.map(d => '<div class="drv"><span>' + esc(d[0]) + '</span><div class="t"><i></i></div><span>' + d[1].toFixed(2) + '</span></div>').join('');
     }
     if (['answer', 'recorded'].includes(answer.outcome)) html += '<div class="guard on">Numbers matched to tool results</div>';
+    if (asked > 1) html = '<p class="small">Answer ' + esc(number) + ' of ' + asked + ': ' + esc(answer.question) + '</p>' + html;
     $('ev').innerHTML = html;
     $('ev').querySelectorAll('.drv i').forEach((i, k) => { i.style.width = Math.min(100, drivers[k][1] * 100) + '%'; });
   }
@@ -348,7 +420,10 @@
       const a = r.data;
       if (a.outcome === 'recorded') b.querySelector('.who').insertAdjacentHTML('beforeend', '<span class="label">Recorded answer</span>');
       body.innerHTML = answerBody(a) + '<p class="small">' + esc(a.as_of || '') + '</p>';
-      evidencePanel(a, new Set((a.text || []).map(p => p.evidence_id).filter(Boolean)));
+      answers.push({answer: Object.assign({question}, a), cited: new Set((a.text || []).map(p => p.evidence_id).filter(Boolean))});
+      asked = answers.length;
+      b.dataset.n = String(asked);
+      showEvidence(asked);
     } else {
       const code = r.status === 409 ? 'reset' : r.status === 503 ? 'tools' : r.status === 403 ? 'not_in_group' : r.data.error;
       body.innerHTML = '<p>' + esc(REFUSED[code] || (r.status === 401 ? 'Your sign-in has ended.' : REFUSED.other)) + '</p>';
@@ -361,24 +436,26 @@
   $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !b.disabled) ask(SET[+b.dataset.q]); });
   $('askf').addEventListener('submit', e => { e.preventDefault(); const q = $('askq').value.trim(); $('askq').value = ''; ask(q); });
   $('msgs').addEventListener('click', e => {
+    const bubble = e.target.closest('.m.a[data-n]');
+    if (!bubble) return;
+    showEvidence(+bubble.dataset.n);
     const ref = e.target.closest('.ref');
-    if (!ref) return;
-    const li = $('ev').querySelector('li[data-e="' + CSS.escape(ref.dataset.e) + '"]');
+    const li = ref && $('ev').querySelector('li[data-e="' + CSS.escape(ref.dataset.e) + '"]');
     if (li) li.scrollIntoView({block: 'nearest'});
   });
 
   /* ---------- views ---------- */
-  const views = ['dashboard', 'assistant'];
+  const tabs = ['dashboard', 'assistant'];
   function route() {
-    const v = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
-    views.forEach(n => $('v-' + n).classList.toggle('on', n === v));
+    const v = tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
+    tabs.forEach(n => $('v-' + n).classList.toggle('on', n === v));
     document.querySelectorAll('#tabs a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + v));
     if (v === 'assistant') { showPicked(); loadAssistant(); }
   }
   addEventListener('hashchange', route);
   route();
   (async function poll() {
-    await loadSession();
+    await views.session();
     setTimeout(poll, playing ? 1250 : 3000);
   })();
 })();

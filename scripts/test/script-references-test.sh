@@ -221,12 +221,14 @@ done
 step no-such-step ""; [ "$rc" = 2 ] && ok || bad "an unknown step ended with $rc"
 
 # ---- 5 old labels -----------------------------------------------------------------------------------------------
-# Words of the first mockup that claim what the demo does not do. None may come back, in any file of the repository.
-OLD='CAMS dust optical depth|granite-ttm-vis|dust-risk v1\.4|Checked by Granite Guardian|Replaying a past storm|1\.1 t more fuel|[Bb]umpy air'
+# Words of the first mockup that claim what the demo does not do (the product is the Dust advisor: gusts, no turbulence forecast). None may come back, in any file of the repository.
+OLD='CAMS dust optical depth|granite-ttm-vis|dust-risk v1\.4|Checked by Granite Guardian|Replaying a past storm|1\.1 t more fuel|[Bb]umpy air|[Dd]ust and turbulence'
 found="$(grep -v '^scripts/test/script-references-test.sh$' "$W/tracked" | while IFS= read -r f; do grep -IlE "$OLD" "$f" || true; done)"
 if [ -z "$found" ]; then ok; else bad "old labels of the mockup in: $found"; fi
 printf 'x\nChecked by Granite Guardian\n' > "$W/planted"
 if grep -qE "$OLD" "$W/planted"; then ok; else bad "the check of old labels finds nothing"; fi
+printf '<title>Dust and turbulence advisor</title>\n' > "$W/planted"
+if grep -qE "$OLD" "$W/planted"; then ok; else bad "the check of old labels misses the old name"; fi
 
 # ---- 4 execution ------------------------------------------------------------------------------------------------
 while IFS= read -r f; do

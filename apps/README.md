@@ -45,6 +45,10 @@ The advisor serves the dispatcher's page at `/`, from `advisor/src/main/resource
 - It asks only its own origin. The fonts are those of the system, and `map.js` draws a plain grid of latitude and longitude with the airports at their real positions: there is no coastline. A coastline from a source with known terms would replace one function there. The policy header (`Content-Security-Policy` in `application.properties`) allows nothing else.
 - Everybody can look at another time with the slider; that fixes the view and leaves the replay alone. The presenter also gets Play, which moves the clock a quarter of an hour every 1.25 seconds, and Reset.
 - When the sign-in has ended, a request comes back as a redirect or 401, and the page shows a link to `/oauth/sign_in`.
+- A value the tools did not give stays unknown: the page says "no forecast" or "no report" with the reason, draws a dashed ring where the dust forecast is missing, and a count over airports without a forecast says how many it leaves out. It never shows a missing value as zero or as "no".
+- The page shows a view only if it is still the one wanted when it arrives: an answer to an older choice of time, or from before a reset, is dropped. A view that failed is asked again at the next look at the session (every 3 seconds), and its problem stays on the page until a view arrives.
+- Each answer of the assistant keeps its own evidence; clicking an answer or one of its references shows that answer's evidence.
+- `scripts/test/page_test.js` runs `app.js` with node in a stand-in for the browser, with answers in the order the test chooses: late, failed, across a reset, with values missing. It needs no network.
 
 ## Who may do what
 
