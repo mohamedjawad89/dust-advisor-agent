@@ -9,7 +9,7 @@
 #   runs with it and the old key is revoked. advisor-model-previous: the old key, until it is revoked.
 # The old key works until then, so a restart at any moment finds a working key. Only keys named in these notes are revoked.
 set -euo pipefail
-W="${GATEWAY_WAIT_S:-5}" MODE="${1:-}" OURS=dust-install models="" SEEN=" " RESTARTED=""   # SEEN: the days left of each key this run has tried
+W="${GATEWAY_WAIT_S:-5}" MODE="${1:-}" OURS=dust-install models="" SEEN=" " RESTARTED=""   # SEEN: when each key ends that this run has tried
 fail() { echo "FAILED: $*"; exit 1; }
 command -v jq >/dev/null || fail "jq is missing"
 idle() {   # $1 namespace. One Job at a time: its fixed name is the lock. A finished one is removed
@@ -72,22 +72,22 @@ backend_answers() { local there; there="$(backend)" || return 1; [ -z "$there" ]
 
 # Notes can be old. So a key takes over, and another one is revoked, only after a call in this run showed which one works.
 # While both work, the one with 7 days or more is kept, the newer one first. If neither has that, the one that lasts longer.
-left() {   # $1 id of a key in one of the three Secrets. LEFT: its days, or -1 when no model answers it
-  LEFT=-1
+ends() {   # $1 id of a key in one of the three Secrets. ENDS: its last second, or -1 when no model answers it
+  ENDS=-1
   [ -n "$1" ] || return 0
   case "$SEEN" in *" $1="*) ;; *)
     job dust-app prove "$1" || fail "it is not known whether key $1 works. Nothing more is changed"
-    if [[ "$OUT" =~ "result: ok, days left: "([0-9]+) ]]; then SEEN="$SEEN$1=${BASH_REMATCH[1]} "; else SEEN="$SEEN$1=-1 "; fi;;
+    if [[ "$OUT" =~ "result: ok, ends: "([0-9]+) ]]; then SEEN="$SEEN$1=${BASH_REMATCH[1]} "; else SEEN="$SEEN$1=-1 "; fi;;
   esac
-  LEFT="${SEEN#* $1=}"; LEFT="${LEFT%% *}"
+  ENDS="${SEEN#* $1=}"; ENDS="${ENDS%% *}"
 }
-works() { left "$1"; [ "$LEFT" -ge 0 ]; }
+works() { ends "$1"; [ "$ENDS" -ge 0 ]; }
 better() {   # $1 the newer key, $2 the older one: whether the newer one is to be kept
   local newer
-  left "$1"; newer=$LEFT
+  ends "$1"; newer=$ENDS
   [ "$newer" -ge 0 ] || return 1
-  [ "$newer" -lt 7 ] || return 0
-  left "$2"; [ "$newer" -ge "$LEFT" ]
+  [ $((newer - $(date +%s))) -lt 604800 ] || return 0   # 7 days
+  ends "$2"; [ "$newer" -ge "$ENDS" ]
 }
 gone() { job dust-model state "$1" || return 1; case "$OUT" in *"result: gone"*) return 0;; *) return 1;; esac; }
 takes_over() {   # whether the key in advisor-model-next is to be used. If not, it can be revoked. Stops when neither is safe
@@ -164,7 +164,7 @@ if [ "$MODE" != renew ]; then
   esac
 fi
 job dust-model make || fail "there is no new key. The one in use has not changed"
-look; SEEN="$SEEN$NEXT=7 "   # make has just called a model with it, and it has 7 days or more
+look; SEEN="$SEEN$NEXT=9999999999 "   # make has just called a model with it, and it has 7 days or more
 recover
 look
 [ -n "$NOW" ] && [ -z "$NEXT$OLD$PENDING" ] || fail "the renewal is not complete. Run this step again"

@@ -1144,7 +1144,8 @@ class ModelKey(unittest.TestCase):
         for name, days in (("advisor-model", 20), ("advisor-model-next", 7), ("advisor-model-previous", 0)):
             self.w = World()
             self.w.put(name, 1, days, tested="yes")
-            self.assertEqual("result: ok, days left: %d\n" % days, self.run_it("prove", "id-1"))
+            end = datetime.datetime.strptime(self.w.note(name, "expires") + "+0000", "%Y-%m-%dT%H:%M:%SZ%z")
+            self.assertEqual("result: ok, ends: %d\n" % end.timestamp(), self.run_it("prove", "id-1"))
         self.w.keys["id-1"][1] = "revoked"
         self.assertRegex(self.run_it("prove", "id-1"), r"test call: dust-main: 401, dust-second: 401\nresult: no\n$")
         self.run_it("prove", "id-2", code=1)
@@ -1405,7 +1406,8 @@ class ModelKeyRun(unittest.TestCase):
         self.left(now=(2, "revoked"), old=(1, "active"), pending="yes", answers=self.NO_NEW)
         self.assertEqual(["prove id-2", "prove id-1", "restore", "drop id-2", "clear", "settle", "check"], self.run_it()[1])
         self.settled("id-1")
-        for days, stays, did in ((20, "id-1", ["restore", "drop id-2", "clear", "settle", "check"]), (4, "id-1", ["restore", "drop id-2", "clear", "settle", "check", "make"]), (0, "id-2", ["drop id-1", "settle", "check", "make"])):
+        for days, stays, did in ((20, "id-1", ["restore", "drop id-2", "clear", "settle", "check"]), (4, "id-1", ["restore", "drop id-2", "clear", "settle", "check", "make"]), (0.5, "id-2", ["drop id-1", "settle", "check", "make"]),
+                                 (1.9, "id-1", ["restore", "drop id-2", "clear", "settle", "check", "make"])):   # less than a day apart
             self.left(now=(2, "active", 1), old=(1, "active", days), pending="yes", answers=self.NO_NEW)   # the new one ends soon
             self.assertEqual(["prove id-2", "prove id-1", *did], self.run_it(code=0 if days == 20 else 1)[1])
             self.settled(stays)
