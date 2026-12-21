@@ -1,0 +1,15 @@
+= Dust advisor
+
+A sample dust storm drifts over Riyadh. A written rule scores the flights, and an assistant explains the scores and shows its evidence.
+
+IMPORTANT: Everything here is invented sample data: the airline, flights, storm, reports and forecasts. Only airport names, codes and positions are real. This is not a safety system and not for real flight decisions.
+
+== What is here so far
+
+This guide is not written yet. The dashboard and the assistant are not part of the install yet either.
+
+The tabs on the right open the consoles of this cluster in browser tabs of their own:
+
+* https://rh-ai.{domain}[OpenShift AI]: the model registry of the demo is `dust-model-registry`
+* https://console-openshift-console.{domain}[OpenShift Console]
+* https://openshift-gitops-server-openshift-gitops.{domain}[Argo CD]: the applications `dust` and `dust-gateway` are the install

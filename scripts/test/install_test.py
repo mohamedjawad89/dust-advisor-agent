@@ -797,6 +797,111 @@ class Images(unittest.TestCase):
         self.assertEqual(needed, copied)
 
 
+class Showroom(unittest.TestCase):
+    """scripts/showroom.sh with a fake oc, and the files of the guide."""
+    ENV = {"REPO_URL": "https://git.example.com/dust.git", "REPO_COMMIT": COMMIT, "CLUSTER_DOMAIN": "apps.example.test"}
+
+    def run_it(self, *state, code=0, **env):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in (("oc", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
+            with open(d + "/" + name, "w") as f:
+                f.write(text)
+            os.chmod(d + "/" + name, 0o755)
+        with open(d + "/state.json", "w") as f:
+            json.dump(list(state) + [["get route showroom ", 0, "showroom.example.test"]], f)
+        r = subprocess.run(["bash", os.path.join(ROOT, "scripts/showroom.sh")], env={"PATH": d + ":" + os.environ["PATH"], **self.ENV, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        self.calls = []
+        if os.path.exists(d + "/calls"):
+            with open(d + "/calls") as f:
+                self.calls = [json.loads(line) for line in f]
+        self.assertEqual(code, r.returncode, r.stdout)
+        return r.stdout
+
+    def made(self):
+        text = next(c["stdin"] for c in self.calls if c["args"].startswith("apply"))
+        self.assertNotIn("@REPO", text)
+        return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(text)}
+
+    def test_who_gets_in(self):
+        self.assertIn("the guide: https://showroom.example.test", self.run_it())
+        made = self.made()
+        for d in made.values():
+            self.assertEqual("dust-install", d["metadata"]["labels"]["app.kubernetes.io/managed-by"])
+        self.assertFalse([k for k, _ in made if k.startswith("ClusterRole")])
+        self.assertEqual(["dust-viewers", "dust-presenters"], [s["name"] for s in made["RoleBinding", "showroom-reader"]["subjects"]])
+        pod = made["Deployment", "showroom"]["spec"]["template"]["spec"]
+        sign_in = next(c for c in pod["containers"] if c["name"] == "sign-in")
+        self.assertTrue(sign_in["image"].endswith("ose-oauth-proxy-rhel9:v4.22"))
+        sar, = [json.loads(a.split("=", 1)[1]) for a in sign_in["args"] if a.startswith("--openshift-sar=")]
+        rule, = made["Role", "showroom-reader"]["rules"]
+        self.assertEqual(("dust-showroom", rule["resources"][0], rule["verbs"][0]), (sar["namespace"], sar["resource"], sar["verb"]))
+        port = sign_in["ports"][0]["containerPort"]
+        self.assertEqual(port, made["Service", "showroom"]["spec"]["ports"][0]["targetPort"])
+        policy = made["NetworkPolicy", "showroom"]["spec"]
+        self.assertEqual(({}, [port]), (policy["podSelector"], [p["port"] for p in policy["ingress"][0]["ports"]]), "the other ports have no sign-in")
+        for c in pod["initContainers"] + pod["containers"]:
+            self.assertEqual({"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}, c["securityContext"])
+
+    def test_the_guide_comes_from_the_one_commit(self):
+        """Runs the first container against a local repository in which the branch has moved on."""
+        self.run_it()
+        source = self.made()["Deployment", "showroom"]["spec"]["template"]["spec"]["initContainers"][0]
+        env = {e["name"]: e["value"] for e in source["env"]}
+        self.assertEqual(self.ENV, env)
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("origin", "work", "config", "cookie"):
+                os.mkdir(d + "/" + name)
+            git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", d + "/origin", *a], check=True, stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+            git("init", "-q")
+            git("config", "uploadpack.allowReachableSHA1InWant", "true")
+            shutil.copytree(os.path.join(ROOT, "showroom"), d + "/origin/showroom")
+            git("add", ".")
+            git("commit", "-qm", "reviewed")
+            commit = git("rev-parse", "HEAD")
+            with open(d + "/origin/showroom/ui-config.yml", "w") as f:
+                f.write("later")
+            git("commit", "-qam", "later")
+            script = re.sub(r"(?<![\w@])/(work|config|cookie)\b", d + r"/\1", source["args"][0])
+            run = lambda commit: subprocess.run(["bash", "-c", script], env={**env, "PATH": os.environ["PATH"], "REPO_URL": d + "/origin", "REPO_COMMIT": commit}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            r = run(commit)
+            self.assertEqual((0, ""), (r.returncode, r.stdout))
+            with open(d + "/config/ui-config.yml") as f:
+                tabs = yaml.safe_load(f)["tabs"]
+            self.assertTrue(all(t["url"].endswith(".apps.example.test") and t["external"] is True for t in tabs), tabs)
+            self.assertEqual(32, os.path.getsize(d + "/cookie/secret"))   # a size the proxy takes
+            shutil.rmtree(d + "/work/repo")
+            self.assertNotEqual(0, run("HEAD").returncode)
+
+    def test_the_files_of_the_guide(self):
+        read = lambda name: open(os.path.join(ROOT, "showroom", name))
+        with read("site.yml") as f:
+            site = yaml.safe_load(f)
+        self.assertEqual({"bundle"}, set(site["ui"]), "no pages or scripts of our own in the look")
+        self.assertEqual(["./.."], [s["url"] for s in site["content"]["sources"]])
+        with read("ui-config.yml") as f:
+            config = yaml.safe_load(f)
+        pages = [m["name"] for m in config["antora"]["modules"]]
+        self.assertEqual(sorted(pages), sorted(n[:-5] for n in os.listdir(os.path.join(ROOT, "showroom/content/modules/ROOT/pages"))))
+        with read("content/modules/ROOT/nav.adoc") as f:
+            self.assertEqual(pages, re.findall(r"xref:([\w-]+)\.adoc", f.read()))
+        with read("nginx.conf") as f:
+            conf = f.read()
+        self.assertEqual({"http://127.0.0.1:8080"}, set(re.findall(r"proxy_pass (\S+);", conf)))
+        self.assertEqual(conf.count("{"), conf.count("}"))
+
+    def test_what_stops_it(self):
+        for name in ("namespace/dust-showroom", "deployment.apps/showroom", "route.route.openshift.io/showroom", "rolebinding.rbac.authorization.k8s.io/dust-showroom-image -n dust-install"):
+            self.assertIn("Nothing is changed", self.run_it(["get " + name.replace(" -n", " +-n"), 0, "there somebody"], code=1))
+            self.assertFalse([c for c in self.calls if c["args"].startswith("apply")])
+        for env in ({"REPO_COMMIT": "main"}, {"REPO_URL": "http://git.example.com/x"}, {"CLUSTER_DOMAIN": "a|b"}):
+            self.run_it(code=1, **env)
+            self.assertEqual([], self.calls)
+        out = self.run_it(["rollout status", 1, "timed out"], ["logs .*-c antora", 0, "no theme"], code=1)
+        self.assertIn("no theme", out)
+        self.assertIn("the guide is not up", out)
+
+
 class Gateway(unittest.TestCase):
     """scripts/gateway-enable.sh with a fake oc, and the files it applies."""
     PASSWORD = "0123456789abcdef" * 3

@@ -1,0 +1,173 @@
+# The guide, behind an OpenShift sign-in. scripts/showroom.sh puts in address, commit and domain. The pages, the tabs and
+# the settings of nginx all come from that one commit, so a new commit starts a new pod.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dust-showroom
+  labels: {app.kubernetes.io/managed-by: dust-install}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: showroom   # without rights in the cluster. The sign-in proxy uses it as its OAuth client
+  namespace: dust-showroom
+  labels: {app.kubernetes.io/managed-by: dust-install}
+  annotations:
+    serviceaccounts.openshift.io/oauth-redirectreference.showroom: '{"kind":"OAuthRedirectReference","apiVersion":"v1","reference":{"kind":"Route","name":"showroom"}}'
+---
+# The first container of the pod is the installer image, which has git.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dust-showroom-image
+  namespace: dust-install
+  labels: {app.kubernetes.io/managed-by: dust-install}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:image-puller"}
+subjects: [{kind: ServiceAccount, name: showroom, namespace: dust-showroom}]
+---
+# Who may read the guide: whoever may read the Services of this namespace. That is the two groups of the demo and
+# cluster admins.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: showroom-reader
+  namespace: dust-showroom
+  labels: {app.kubernetes.io/managed-by: dust-install}
+rules: [{apiGroups: [""], resources: [services], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: showroom-reader
+  namespace: dust-showroom
+  labels: {app.kubernetes.io/managed-by: dust-install}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: showroom-reader}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: dust-viewers}
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: dust-presenters}
+---
+# Only the router, and only to the sign-in proxy. The other ports of the pod have no sign-in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: showroom
+  namespace: dust-showroom
+  labels: {app.kubernetes.io/managed-by: dust-install}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}}]
+      ports: [{protocol: TCP, port: 4180}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: showroom
+  namespace: dust-showroom
+  labels: {app: showroom, app.kubernetes.io/managed-by: dust-install}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: showroom}}
+  template:
+    metadata:
+      labels: {app: showroom}
+    spec:
+      serviceAccountName: showroom
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: source
+          image: image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest
+          command: [bash, -c]
+          args:
+            - |
+              # the one commit of the install, checked, and what the other containers need from it
+              set -e
+              export HOME=/work
+              git init -q /work/repo && cd /work/repo
+              git fetch -q --depth 1 "$REPO_URL" "$REPO_COMMIT" && git checkout -q -B guide FETCH_HEAD
+              [ "$(git rev-parse HEAD)" = "$REPO_COMMIT" ] || { echo "the repository did not give commit $REPO_COMMIT"; exit 1; }
+              sed "s/apps\.cluster\.example\.com/$CLUSTER_DOMAIN/g" showroom/ui-config.yml > /config/ui-config.yml
+              cp showroom/nginx.conf /config/nginx.conf
+              openssl rand -base64 24 | tr -d '\n' > /cookie/secret   # for this pod only
+          env:
+            - {name: REPO_URL, value: "@REPO_URL@"}
+            - {name: REPO_COMMIT, value: "@REPO_COMMIT@"}
+            - {name: CLUSTER_DOMAIN, value: "@CLUSTER_DOMAIN@"}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: work, mountPath: /work}, {name: config, mountPath: /config}, {name: cookie, mountPath: /cookie}]
+        - name: antora
+          image: docker.io/antora/antora:3.1.5
+          command: [antora]
+          args: [--fetch, --to-dir=/site, "--attribute=domain=@CLUSTER_DOMAIN@", /work/repo/showroom/site.yml]
+          env: [{name: HOME, value: /work}, {name: ANTORA_CACHE_DIR, value: /work/cache}]
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: work, mountPath: /work}, {name: site, mountPath: /site}]
+      containers:
+        - name: guide
+          image: quay.io/rhpds/nookbag:v0.5.1@sha256:355f7856d683a86a777a4f8dd403404c2a6e178e56a7453e7af3f4b3689ead57
+          ports: [{containerPort: 8080, name: guide}]
+          readinessProbe: {httpGet: {path: /nookbag.yml, port: 8080}, initialDelaySeconds: 5, periodSeconds: 10}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: site, mountPath: /var/www/html/antora, readOnly: true}
+            - {name: config, mountPath: /var/www/html/ui-config.yml, subPath: ui-config.yml, readOnly: true}
+            - {name: config, mountPath: /var/www/html/nookbag.yml, subPath: ui-config.yml, readOnly: true}
+        - name: nginx
+          image: quay.io/rhpds/nginx:1.25
+          ports: [{containerPort: 8081, name: nginx}]
+          readinessProbe: {httpGet: {path: /nookbag.yml, port: 8081}, initialDelaySeconds: 5, periodSeconds: 10}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+            - {name: nginx-cache, mountPath: /var/cache/nginx}
+            - {name: nginx-run, mountPath: /var/run}
+        - name: sign-in
+          image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.22
+          args:
+            - --provider=openshift
+            - --openshift-service-account=showroom
+            - '--openshift-sar={"namespace":"dust-showroom","resource":"services","verb":"get"}'
+            - --http-address=:4180
+            - --https-address=
+            - --upstream=http://localhost:8081
+            - --cookie-secret-file=/cookie/secret
+            - --cookie-secure=true
+            - --skip-provider-button=true
+          ports: [{containerPort: 4180, name: sign-in}]
+          readinessProbe: {httpGet: {path: /oauth/healthz, port: 4180}, initialDelaySeconds: 5, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: cookie, mountPath: /cookie, readOnly: true}]
+      volumes:
+        - {name: work, emptyDir: {}}
+        - {name: site, emptyDir: {}}
+        - {name: config, emptyDir: {}}
+        - {name: nginx-cache, emptyDir: {}}
+        - {name: nginx-run, emptyDir: {}}
+        - {name: cookie, emptyDir: {medium: Memory}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: showroom
+  namespace: dust-showroom
+  labels: {app: showroom, app.kubernetes.io/managed-by: dust-install}
+spec:
+  selector: {app: showroom}
+  ports: [{name: web, port: 8080, targetPort: 4180}]
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: showroom
+  namespace: dust-showroom
+  labels: {app: showroom, app.kubernetes.io/managed-by: dust-install}
+spec:
+  to: {kind: Service, name: showroom}
+  port: {targetPort: web}
+  tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}

@@ -1,0 +1,28 @@
+# The frame around the guide: pages on the left, tabs on the right. apps.cluster.example.com is replaced
+# by the domain of the cluster when the pod starts.
+type: guided
+skipModuleEnabled: false
+theme: rh-one-2025
+default_width: 30   # percent for the guide
+view_switcher:
+  enabled: true
+  default_mode: split
+
+antora:
+  name: modules
+  dir: antora
+  modules:
+    - name: index
+
+# The consoles do not allow a page around them, so each opens in a browser tab of its own. That setting of the cluster
+# stays as it is. The dashboard gets its tab when it is deployed.
+tabs:
+  - name: OpenShift AI
+    url: 'https://rh-ai.apps.cluster.example.com'
+    external: true
+  - name: OpenShift Console
+    url: 'https://console-openshift-console.apps.cluster.example.com'
+    external: true
+  - name: Argo CD
+    url: 'https://openshift-gitops-server-openshift-gitops.apps.cluster.example.com'
+    external: true

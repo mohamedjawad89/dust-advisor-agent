@@ -9,4 +9,6 @@ Copied code
     scripts/rhoai-enable.sh
     scripts/kuadrant-ready.sh
     gitops/platform/model-registry/instance.yaml
+    gitops/platform/showroom/showroom.yaml
+    showroom/ (site.yml, ui-config.yml and nginx.conf)
     gitops/platform/gateway/ (gatewayclass.yaml, kuadrant.yaml, database.yaml)
