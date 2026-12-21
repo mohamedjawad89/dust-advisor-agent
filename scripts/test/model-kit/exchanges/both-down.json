@@ -1,0 +1,33 @@
+{
+ "title": "The first provider answers 503 and nobody listens at the second",
+ "origin": "Written by hand. No provider was called, and this is not a recording of one.",
+ "question": "Why is SND 214 red?",
+ "primary": {
+  "exchanges": [
+   {
+    "after": "user",
+    "respond": {
+     "status": 503,
+     "body": {
+      "error": {
+       "message": "Service unavailable",
+       "code": "unavailable"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "fallback": {
+  "closed": true
+ },
+ "expected": {
+  "outcome": "unavailable",
+  "requests": {
+   "primary": 1,
+   "fallback": 0
+  },
+  "primary_failed": "server_error",
+  "fallback_failed": "unreachable"
+ }
+}

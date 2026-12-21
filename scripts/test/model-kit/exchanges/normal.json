@@ -1,0 +1,92 @@
+{
+ "title": "Two tool calls, then an answer",
+ "origin": "Written by hand. No provider was called, and this is not a recording of one.",
+ "question": "Why is SND 214 red?",
+ "primary": {
+  "exchanges": [
+   {
+    "after": "user",
+    "respond": {
+     "status": 200,
+     "body": {
+      "id": "chatcmpl-kit",
+      "object": "chat.completion",
+      "created": 1776240000,
+      "model": "fake-granite-primary",
+      "choices": [
+       {
+        "index": 0,
+        "message": {
+         "role": "assistant",
+         "content": null,
+         "tool_calls": [
+          {
+           "id": "call_1",
+           "type": "function",
+           "function": {
+            "name": "flight_risk_score",
+            "arguments": "{\"flight\": \"SND 214\"}"
+           }
+          },
+          {
+           "id": "call_2",
+           "type": "function",
+           "function": {
+            "name": "visibility_forecast",
+            "arguments": "{\"airports\": [\"RUH\"], \"time\": \"13:15\"}"
+           }
+          }
+         ]
+        },
+        "finish_reason": "tool_calls"
+       }
+      ],
+      "usage": {
+       "prompt_tokens": 900,
+       "completion_tokens": 60,
+       "total_tokens": 960
+      }
+     }
+    }
+   },
+   {
+    "after": "tool",
+    "respond": {
+     "status": 200,
+     "body": {
+      "id": "chatcmpl-kit",
+      "object": "chat.completion",
+      "created": 1776240000,
+      "model": "fake-granite-primary",
+      "choices": [
+       {
+        "index": 0,
+        "message": {
+         "role": "assistant",
+         "content": "SND 214 is {{e4}}, with a score of {{e3}}. The worse end is the {{e8}}. The visibility forecast there is {{e9}}, which is below the sample minimum. Gusts are forecast at {{e11}}. Riyadh is first below the sample minimum at {{e17}} and last at {{e18}}."
+        },
+        "finish_reason": "stop"
+       }
+      ],
+      "usage": {
+       "prompt_tokens": 900,
+       "completion_tokens": 60,
+       "total_tokens": 960
+      }
+     }
+    }
+   }
+  ]
+ },
+ "fallback": {
+  "exchanges": []
+ },
+ "expected": {
+  "outcome": "answer",
+  "model": "fake-granite-primary",
+  "requests": {
+   "primary": 2,
+   "fallback": 0
+  }
+ }
+}
