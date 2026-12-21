@@ -1,5 +1,6 @@
-# Sourced. ways_in prints every way to reach the model gateway from outside the cluster: Services in front of its pods that
-# are not ClusterIP, and Routes to one of them (OpenShift can make a Route by itself). Needs GW, GWNS and SVC.
+# Sourced. ways_in prints the ways it finds from outside the cluster to the model gateway: its Service $SVC and the Services
+# that select its pods by the name of the gateway, when they are not ClusterIP, and Routes to one of them (OpenShift can make
+# a Route by itself). A Service with another selector, or a proxy elsewhere, is not seen. Needs GW, GWNS and SVC.
 # 1: they cannot be read or understood, so nothing is known.
 ways_in() {
   local services routes

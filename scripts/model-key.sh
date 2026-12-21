@@ -152,39 +152,57 @@ if [ "$MODE" = drop ]; then
 fi
 models="$(oc get configmap dust-models -n dust-model -o jsonpath='{.data.names}')" || fail "the models are not set up. Run ./install.sh first"
 [ -n "$models" ] || { echo "no model is set in install.env, so there is no key to make"; exit 0; }
-if [ "$MODE" = status ]; then
-  renew="To make a new one: ./install.sh --step model-key"
+if [ "$MODE" = status ]; then   # each line: how it is, what was looked at, what was found. scripts/status.sh reads them
+  renew="To make a new one: ./install.sh --step model-key" record=""
   look
-  [ -z "$NEXT$PENDING$OLD" ] || echo "PROBLEM: a renewal of the gateway key is not finished. Run ./install.sh --step model-key"
-  [ -n "$NOW" ] || { echo "PROBLEM: there is no gateway key. $renew"; exit 0; }
-  if ! job dust-app check; then
-    echo "PROBLEM: the gateway gives no usable answer to its key: $(tail -n 1 <<<"$OUT")"; exit 0
-  fi
-  days=""; [[ "$OUT" =~ "days left: "([0-9]+) ]] && days="${BASH_REMATCH[1]}"
-  case "$OUT" in
-    *"result: ok"*) echo "ok: the gateway takes the key. It works for $days more days"
-      if [[ "$OUT" =~ "models: "([^$'\n']*) ]]; then
-        listed=" ${BASH_REMATCH[1]} "
-        for n in $models; do
-          case "$listed" in *" $n "*) echo "ok: the gateway knows the model name $n";; *) echo "PROBLEM: the gateway does not list the model $n for this key. Run ./install.sh --step secrets";; esac
-        done
-      else echo "unknown: whether the gateway knows the model names"; fi;;
-    *"result: renew"*) echo "PROBLEM: the gateway key ends in ${days:-0} days. $renew";;
-    *"result: refused"*)
-      if ! job dust-model state "$NOW"; then echo "unknown: the gateway refuses the key and does not say why"
-      else case "$OUT" in
-        *"result: gone"*) echo "PROBLEM: the gateway key is revoked or has ended. $renew";;
-        *) echo "PROBLEM: the gateway key is valid but refused. Cause unknown: look at the policy and the subscription. A new key would not help";;
-      esac; fi;;
-    *) echo "unknown: the check of the gateway key gave no result";;
+  [ -z "$NEXT$PENDING$OLD" ] || echo "PROBLEM: renewal: it is not finished. Run ./install.sh --step model-key"
+  [ -n "$NOW" ] || { echo "PROBLEM: gateway key: there is none. $renew"; exit 0; }
+  # First what the gateway has on record for this key. A refusal further down can also come from a policy, so only this
+  # record says whether a new key would help
+  if job dust-model state "$NOW"; then case "$OUT" in "result: active") record=active;; "result: gone") record=gone;; esac; fi
+  case "$record" in
+    active) echo "ok: gateway key: the gateway has it on record as active";;
+    gone) echo "PROBLEM: gateway key: it is revoked or has ended. $renew";;
+    *) echo "unknown: gateway key: whether it is still active. The gateway does not say, or the log of the Job cannot be read";;
   esac
+  refused() {   # why, as far as it is known
+    case "$record" in gone) echo "The key is revoked or has ended";; *) echo "Cause unknown: look at the policy, the subscription and the address of the model";; esac
+  }
+  if job dust-app check; then
+    days=""; [[ "$OUT" =~ "days left: "([0-9]+) ]] && days="${BASH_REMATCH[1]}"
+    case $'\n'"$OUT"$'\n' in
+      *$'\n'"result: ok"$'\n'*)
+        if [ -n "$days" ]; then echo "ok: model list: the gateway gives it for this key, which has $days more days"
+        else echo "unknown: model list: when the key ends"; fi
+        if [[ "$OUT" =~ "models: "([^$'\n']*) ]]; then
+          listed=" ${BASH_REMATCH[1]} "
+          for n in $models; do
+            case "$listed" in *" $n "*) echo "ok: name $n: the gateway lists it";; *) echo "PROBLEM: name $n: the gateway does not list it for this key. Run ./install.sh --step secrets";; esac
+          done
+        else echo "unknown: model list: it cannot be understood"; fi;;
+      *$'\n'"no key yet"$'\n'*) echo "PROBLEM: gateway key: Secret advisor-model has no usable key or end date. $renew";;
+      *$'\n'"result: renew"$'\n'*) echo "PROBLEM: gateway key: it ends in ${days:-less than 7} days. $renew";;
+      *$'\n'"result: refused"$'\n'*) echo "PROBLEM: model list: the gateway refuses it. $(refused)";;
+      *) echo "unknown: model list: the check gave no result";;
+    esac
+  else
+    case "$OUT" in
+      *"FAILED: the gateway does not answer"*) echo "PROBLEM: model list: ${OUT##*FAILED: }";;
+      *) echo "unknown: model list: the check did not end well: $(tail -n 1 <<<"$OUT")";;
+    esac
+  fi
   if [ "${2:-}" = call ]; then
-    job dust-app ask || { echo "unknown: the models could not be called"; exit 0; }
+    job dust-app ask || { echo "unknown: call: the models could not be called: $(tail -n 1 <<<"$OUT")"; exit 0; }
     for n in $models; do
-      case $'\n'"$OUT"$'\n' in
-        *$'\n'"$n: tool call"$'\n'*) echo "ok: $n answers and uses a tool";;
-        *$'\n'"$n: no tool call"$'\n'*) echo "PROBLEM: $n answers, but does not use the tool";;
-        *) echo "PROBLEM: $n does not answer: $(sed -n "s/^$n: //p" <<<"$OUT")";;
+      did="$(sed -n "s/^$n: //p" <<<"$OUT")"
+      case "$did" in
+        "tool call") echo "ok: call $n: it answers and asks for a tool with the right numbers";;
+        "no tool call") echo "PROBLEM: call $n: it answers, but does not ask for the tool";;
+        "a tool call that cannot be used") echo "PROBLEM: call $n: it answers, but with $did";;
+        "status 401"|"status 403") echo "PROBLEM: call $n: it is refused ($did). $(refused)";;
+        "status 0") echo "PROBLEM: call $n: no answer";;
+        "status "[1-9]*) echo "PROBLEM: call $n: no usable answer ($did)";;
+        *) echo "unknown: call $n: the Job says nothing about it";;
       esac
     done
   fi
@@ -198,7 +216,11 @@ if [ "$MODE" != renew ]; then
     *"result: renew"*) ;;
     *"result: refused"*)
       job dust-model state "$NOW" || fail "the gateway refuses the present key and does not say why. It is left as it is"
-      case "$OUT" in *"result: gone"*) ;; *) fail "the key is valid, but the gateway refuses it. A new key would not help: look at the policy and the subscription";; esac;;
+      case "$OUT" in
+        "result: gone") ;;
+        "result: active") fail "the gateway refuses the present key, but has it on record as active. Cause unknown: look at the policy and the subscription. The key is left as it is";;
+        *) fail "the gateway refuses the present key, and its record of the key cannot be read. It is left as it is";;
+      esac;;
     *) fail "the check gave no result";;
   esac
 fi

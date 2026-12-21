@@ -10,7 +10,8 @@ In namespace dust-model, as dust-model-client, which can create keys and write a
   list      prints the ids of all working keys of this account
 In namespace dust-app, as model-key, which can read and write the three Secrets of the key, and nothing else:
   check     prints "result: ok", "result: renew" or "result: refused" for the key in use, and the models it may call
-  ask       calls every model with the key in use and a small tool, and prints what each one did
+  ask       calls every model with the key in use and offers a small tool. Prints for each one "tool call" when it asks for
+            the tool with the right numbers, else what came. The tool itself does not exist, so nothing runs
   prove     calls a model with the key named in ID, from any of the three: "result: ok, ends: " with the
             end in seconds since 1970, or "result: no"
   switch    advisor-model to advisor-model-previous, then advisor-model-next to advisor-model, marked as pending
@@ -244,6 +245,20 @@ def check():
         raise Stop("the gateway does not answer as expected (status %d), so nothing is known about the key" % status)
 
 
+def tool_call(d):
+    """What a model did with the question to add 2 and 3: exactly one call, of the tool offered, with these two numbers."""
+    try:
+        calls = d["choices"][0]["message"].get("tool_calls")
+        if not calls:
+            return "no tool call"
+        given = json.loads(calls[0]["function"]["arguments"])
+        good = len(calls) == 1 and calls[0]["function"]["name"] == "add" and set(given) == {"a", "b"} \
+            and all(type(n) is int for n in given.values()) and sorted(given.values()) == [2, 3]
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        good = False
+    return "tool call" if good else "a tool call that cannot be used"
+
+
 def ask():
     key, key_id = read(NOW)[:2]
     if not key or not is_id(key_id):
@@ -253,11 +268,7 @@ def ask():
     for model in ENV.get("MODELS", "").split():
         status, d = call(GATEWAY, "POST", "/v1/chat/completions", key, {"model": model, "tools": [tool], "max_tokens": 100,
                          "messages": [{"role": "user", "content": "Use the tool to add 2 and 3."}]}, timeout=60)
-        try:
-            used = d["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "add"
-        except (KeyError, IndexError, TypeError):
-            used = False
-        print("%s: %s" % (model, "status %d" % status if status != 200 else "tool call" if used else "no tool call"))
+        print("%s: %s" % (model, tool_call(d) if status == 200 else "status %d" % status))
 
 
 def prove():

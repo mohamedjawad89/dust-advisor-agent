@@ -64,7 +64,7 @@ class World:
             if not [1 for k in self.keys.values() if k[0] == bearer and k[1] == "active"]:
                 return 401, {"error": "refused " + bearer}   # a server that repeats the key
             if body and body.get("tools"):
-                return 200, {"choices": [{"message": {"content": None, "tool_calls": [{"function": {"name": "add", "arguments": "{}"}}]}}]}
+                return 200, {"choices": [{"message": {"content": None, "tool_calls": [{"function": {"name": "add", "arguments": "{\"a\": 2, \"b\": 3}"}}]}}]}
             return 200, {"data": [{"id": "dust-main"}]} if name == "models" else {"choices": [{"message": {"role": "assistant", "content": "OK."}}]}
         if bearer != ACCOUNT:
             return 401, {"error": "refused " + bearer}
@@ -128,6 +128,8 @@ def oc(w, args, stdin):
         w.s["jobs"][ns] = ["Failed" if code else "Complete", out, job["metadata"].get("labels", {}).get("app.kubernetes.io/managed-by", "")]
         return 0, ""
     if a.startswith("logs job/model-key"):
+        if w.s.get("no_log"):
+            return 1, ""
         return 0, w.s["jobs"][ns][1]
     if a.startswith("get deployment advisor"):
         return 0, "deployment/advisor" if w.s["backend"] is not None else ""

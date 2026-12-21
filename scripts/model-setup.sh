@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/owner.sh
+. scripts/ready.sh
 KEYNS=models-as-a-service W="${GATEWAY_WAIT_S:-15}" F=gitops/platform/model/accounts.yaml OURS=app.kubernetes.io/managed-by=dust-install
 PROVIDERS=externalproviders.inference.opendatahub.io MODELS=externalmodels.inference.opendatahub.io REFS=maasmodelrefs.maas.opendatahub.io
 SECRETS="advisor-model advisor-model-next advisor-model-previous"
@@ -54,20 +55,19 @@ for n in dust-main dust-second; do   # a model that was taken out of install.env
   oc delete $REFS "$n" -n $KEYNS --ignore-not-found
   oc delete $MODELS "$n" -n $KEYNS --ignore-not-found
 done
-parts=""   # every one of them must say Ready
+parts="" state=""   # every one of them must say Ready
 for n in $providers; do parts="$parts $PROVIDERS/$n"; done
 for n in $names; do parts="$parts $MODELS/$n $REFS/$n"; done
 ready() {
-  local state
   for NOT in $parts; do
-    state="$(oc get "$NOT" -n $KEYNS -o jsonpath='{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" || return 1
-    case "$state" in Ready/*|*/True) ;; *) return 1;; esac
+    state="$(oc get "$NOT" -n $KEYNS -o jsonpath="$READY_STATE" 2>/dev/null)" || { state="cannot be read"; return 1; }
+    is_ready "$state" || return 1
   done
 }
 if [ -n "$names" ]; then
   for i in $(seq 1 20); do
     ready && { echo "ready: $names"; break; }
-    [ "$i" != 20 ] || fail "the gateway does not take the models: $NOT is not ready"
+    [ "$i" != 20 ] || fail "the gateway does not take the models: $NOT is not ready (${state#there })"
     echo "$(date +%T) waiting for the models ($i/20)"; sleep "$W"
   done
 else echo "no model is set in install.env, so the assistant will not be ready"; fi
