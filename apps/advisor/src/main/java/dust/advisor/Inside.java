@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
@@ -25,11 +26,13 @@ import jakarta.enterprise.event.Observes;
 class Inside {
     private static final Logger LOG = Logger.getLogger(Inside.class);
     private final Advisor advisor;
+    private final Assistant assistant;
     private final int port;
     private HttpServer server;
 
-    Inside(Advisor advisor, @ConfigProperty(name = "dust.inside-port") int port) {
+    Inside(Advisor advisor, Assistant assistant, @ConfigProperty(name = "dust.inside-port") int port) {
         this.advisor = advisor;
+        this.assistant = assistant;
         this.port = port;
     }
 
@@ -40,6 +43,11 @@ class Inside {
         answer("/data", () -> {
             advisor.view(null, null);
             return "ok\n";
+        });
+        // whether the key that this service started with still opens the models: a line for each of the two
+        answer("/models", () -> {
+            List<String> said = assistant.probe();
+            return "first: " + (said.isEmpty() ? "not_configured" : said.get(0)) + "\nsecond: " + (said.size() < 2 ? "not_configured" : said.get(1)) + "\n";
         });
         server.start();
     }

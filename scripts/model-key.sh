@@ -67,9 +67,23 @@ restart_backend() {
   [ -n "$there" ] || { echo "the backend is not installed yet"; return 0; }
   oc rollout restart deployment/advisor -n dust-app >/dev/null && oc rollout status deployment/advisor -n dust-app --timeout=300s && RESTARTED="$NOW"
 }
-# The backend is ready also when no model answers it, so a restart proves nothing about the key. Until it has a check of
-# its own that makes a call, the old key is not revoked while there is a backend.
-backend_answers() { local there; there="$(backend)" || return 1; [ -z "$there" ]; }
+# The backend is ready also when no model answers it, so a restart proves nothing about the key. Asked from inside its pod, it
+# calls each model with the key it started with, and says "ok" or a fixed word for each. One "ok" proves the key.
+backend_answers() {
+  local there said i
+  there="$(backend)" || return 1
+  [ -n "$there" ] || return 0
+  for i in 1 2 3; do
+    [ $i = 1 ] || sleep "$W"
+    said="$(oc exec deployment/advisor -n dust-app -c advisor -- timeout 25 bash -c \
+      'exec 3<>/dev/tcp/127.0.0.1/8082 || exit 0; printf "GET /models HTTP/1.0\r\n\r\n" >&3; cat <&3' </dev/null 2>/dev/null)" || said=""
+    case "$said" in "HTTP/1."[01]" 200"*) ;; *) said="";; esac
+    said="$(sed -nE 's/^((first|second): [a-z_]+)$/\1/p' <<<"$said")"
+    echo "  the backend calls the models: ${said:-it cannot be asked}" | tr '\n' ' '; echo
+    case $'\n'"$said"$'\n' in *": ok"$'\n'*) return 0;; esac
+  done
+  return 1
+}
 
 # Notes can be old. So a key takes over, and another one is revoked, only after a call in this run showed which one works.
 # While both work, the one with 7 days or more is kept, the newer one first. If neither has that, the one that lasts longer.

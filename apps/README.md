@@ -47,7 +47,7 @@ The sign-in proxy in the same pod says who somebody is, in the header `X-Forward
 - A request that can change something must come from the page itself: its `Origin` must be the address that it was sent to.
 - `X-Forwarded-User` is not used. The proxy cuts it at the `@`, so two people could share it. For a name without an `@` the proxy adds `@cluster.local` to the address. An account whose own name ends in `@cluster.local` would therefore count as the account without it: do not create one.
 
-Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside the pod only. `GET /data` says whether data comes from the tool server. It needs no sign-in, and the proxy sends nothing there.
+Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside the pod only. `GET /data` says whether data comes from the tool server. `GET /models` makes one short call to each model with the key that the advisor started with and says `ok` or a fixed word for each; `scripts/model-key.sh` asks it before it revokes an old key. The port needs no sign-in, and the proxy sends nothing there.
 
 ## The assistant
 

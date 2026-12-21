@@ -245,6 +245,37 @@ class Assistant(unittest.TestCase):
             self.assertEqual(2, len(kit.log()), "the second question never reached the model")
             self.assertEqual(200, a.call("/api/ask", {"question": QUESTION})[0], "and then there is a place again")
 
+    def test_the_check_of_the_key(self):
+        """What scripts/model-key.sh asks before it revokes an old key, with its own command."""
+        text = (ROOT / "scripts/model-key.sh").read_text()
+        command = re.search(r"timeout 25 bash -c \\\n\s+'([^']+)'", text)[1]
+        ok, slow = reply("OK."), dict(reply("OK."), wait_seconds=4)
+
+        def settings(url, p, n):
+            return {p + "ENDPOINT": url, p + "KEY": "made-up-%d" % n, p + "MODEL": "model-%d" % n}
+        for first, second, want in ((ok, ok, "first: ok\nsecond: ok\n"), ({"status": 401, "body": {"error": "made-up-1"}}, ok, "first: key_refused\nsecond: ok\n"),
+                                    (slow, {"status": 503, "body": {}}, "first: timeout\nsecond: server_error\n"), (reply(" "), None, "first: malformed_reply\nsecond: not_configured\n"), (None, None, "first: not_configured\nsecond: not_configured\n")):
+            asked = []
+
+            def how(c, n, stop, body):
+                asked.append(body)
+                r = first if body["model"] == "model-1" else second
+                stop.wait(r.get("wait_seconds", 0))
+                data = json.dumps(r["body"]).encode()
+                c.sendall(b"HTTP/1.1 %d X\r\nContent-Length: %d\r\n\r\n" % (r["status"], len(data)) + data)
+            url, cert, _ = Line.listen(self, how)
+            env = {**(settings(url, "ADVISOR_", 1) if first else {}), **(settings(url, "ADVISOR_FALLBACK_", 2) if second else {})}
+            with advisor(env, cert) as a:
+                start = time.time()
+                r = subprocess.run(["bash", "-c", command.replace("8082", str(a.inside))], stdout=subprocess.PIPE, universal_newlines=True, timeout=30)
+                self.assertLess(time.time() - start, 3.5, "both at the same time, and not longer than the second model gets")
+                self.assertRegex(r.stdout, r"^HTTP/1\.[01] 200")
+                self.assertEqual(want, r.stdout.replace("\r", "").split("\n\n", 1)[1])
+                self.assertNotIn("made-up", r.stdout + a.log())
+                self.assertEqual([], self.traces(a.log()), "it is not a question")
+            self.assertTrue(all(len(b["messages"]) == 1 and b["max_tokens"] == 20 and "tools" not in b for b in asked))
+            self.assertEqual(bool(first) + bool(second), len(asked))
+
     def test_a_certificate_that_is_not_trusted(self):
         with fake_endpoint.Kit(case(GOOD)) as kit, fake_endpoint.Kit(case(GOOD)) as other:
             for cert in (None, other.cert):
@@ -276,6 +307,11 @@ class Line(unittest.TestCase):
     """What Java's own HTTP client does on a bad line. The server counts the requests that arrive."""
 
     def serve(self, how):
+        url, cert, count = self.listen(lambda c, n, stop, body: how(c, n, stop))
+        return {p + n: v for p, name in (("ADVISOR_", "one"), ("ADVISOR_FALLBACK_", "two")) for n, v in (("ENDPOINT", url), ("KEY", "any"), ("MODEL", name))}, cert, count
+
+    def listen(self, how):
+        """An address that how answers for. Also for the tests of the other class."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         cert, key = fake_endpoint.make_certificate(folder.name)
@@ -300,7 +336,7 @@ class Line(unittest.TestCase):
                         while len(body) < size:
                             body += c.recv(65536)
                         count.append(json.loads(body)["model"])
-                        if how(c, len(count), stop) == "close":
+                        if how(c, len(count), stop, json.loads(body)) == "close":
                             return
             except OSError:
                 pass
@@ -313,8 +349,7 @@ class Line(unittest.TestCase):
                     return
                 threading.Thread(target=one, args=(plain,), daemon=True).start()
         threading.Thread(target=run, daemon=True).start()
-        url = "https://127.0.0.1:%d/v1" % listener.getsockname()[1]
-        return {p + n: v for p, name in (("ADVISOR_", "one"), ("ADVISOR_FALLBACK_", "two")) for n, v in (("ENDPOINT", url), ("KEY", "any"), ("MODEL", name))}, str(cert), count
+        return "https://127.0.0.1:%d/v1" % listener.getsockname()[1], str(cert), count
 
     @staticmethod
     def send(c, d, cut=0):

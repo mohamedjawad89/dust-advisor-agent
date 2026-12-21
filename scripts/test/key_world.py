@@ -133,6 +133,13 @@ def oc(w, args, stdin):
         return 0, w.s["jobs"][ns][1]
     if a.startswith("get deployment advisor"):
         return 0, "deployment/advisor" if w.s["backend"] is not None else ""
+    if a.startswith("exec deployment/advisor -n dust-app -c advisor -- timeout 25 bash -c ") and "GET /models " in a:
+        w.s["did"].append("ask")
+        says = w.s.get("says")
+        if says is None:   # as the backend does: a call with the key it started with
+            key = w.keys.get(w.s["backend"], [""])[0]
+            says = "HTTP/1.1 200 OK\r\nDate: x\r\n\r\nfirst: %s\nsecond: not_configured\n" % ({200: "ok", 401: "key_refused"}.get(w.answer("POST", "/v1/chat/completions", {}, key)[0], "server_error") if key else "not_configured")
+        return (0, says) if says else (1, "")
     if a.startswith("rollout restart"):
         w.s["did"].append("restart")
         w.s["backend"] = w.note("advisor-model", "id")

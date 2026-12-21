@@ -126,6 +126,40 @@ final class Assistant {
         return models;
     }
 
+    /**
+     * One short call to each model, both at the same time, with the key this service started with. "ok", or a fixed word for
+     * what is wrong. The limits of the questions do not count these calls.
+     */
+    synchronized List<String> probe() {
+        List<Future<Void>> calls = models.stream().map(m -> threads.<Void>submit(() -> {
+            ObjectNode body = json.createObjectNode().put("model", m.name).put("max_tokens", 20);
+            body.putArray("messages").addObject().put("role", "user").put("content", "Say OK.");
+            JsonNode said = m.post(body).path("choices").path(0).path("message").path("content");
+            if (!said.isTextual() || said.textValue().isBlank()) {
+                throw new Model.Failed("malformed_reply");
+            }
+            return null;
+        })).toList();
+        long end = System.nanoTime() + limits.second().toNanos();
+        List<String> out = new ArrayList<>();
+        for (Future<Void> c : calls) {
+            try {
+                c.get(Math.max(0, end - System.nanoTime()), TimeUnit.NANOSECONDS);
+                out.add("ok");
+            } catch (TimeoutException e) {
+                out.add("timeout");
+            } catch (ExecutionException e) {
+                out.add(e.getCause() instanceof Model.Failed f ? f.word : "failed");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                out.add("failed");
+            } finally {
+                c.cancel(true);
+            }
+        }
+        return out;
+    }
+
     /** start makes a fresh set of tool calls, all on the same snapshot. flight is one of the schedule, or null. */
     Outcome ask(String question, String flight, AnswerCheck check, Supplier<Answer> start, Trace trace) {
         long end = System.nanoTime() + limits.total().toNanos();
