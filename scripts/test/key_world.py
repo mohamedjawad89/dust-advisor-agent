@@ -63,7 +63,9 @@ class World:
         if path in ("/maas-api/v1/models", "/v1/chat/completions"):
             if not [1 for k in self.keys.values() if k[0] == bearer and k[1] == "active"]:
                 return 401, {"error": "refused " + bearer}   # a server that repeats the key
-            return 200, {"data": []} if name == "models" else {"choices": [{"message": {"role": "assistant", "content": "OK."}}]}
+            if body and body.get("tools"):
+                return 200, {"choices": [{"message": {"content": None, "tool_calls": [{"function": {"name": "add", "arguments": "{}"}}]}}]}
+            return 200, {"data": [{"id": "dust-main"}]} if name == "models" else {"choices": [{"message": {"role": "assistant", "content": "OK."}}]}
         if bearer != ACCOUNT:
             return 401, {"error": "refused " + bearer}
         if path == "/maas-api/v1/api-keys":

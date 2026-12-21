@@ -23,6 +23,8 @@ Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` and
 
 Rights on the cluster: the installer's own account is cluster admin while its steps run, and is meant to lose that at the end. If the last step does not take it away, a CronJob in the cluster does: it looks every five minutes and removes the right when the work is over or the right is older than four hours. It can only do that while the cluster runs it and lets it read. To check: `oc get clusterrolebinding | grep dust-installer-`. The controller of OpenShift GitOps (Argo CD) becomes cluster admin and stays it. Use a cluster of your own for this demo.
 
+Before every demo: `scripts/status.sh` says what works, what does not and what to do. `scripts/status.sh --call` also calls every model once, which costs a few tokens.
+
 New gateway key, for example before a demo: `./install.sh --step model-key`. It makes a key, tests it with one short call, switches to it, and only then revokes the old one. The next run finishes one that was cut short. As long as the backend cannot prove a call with the new key, the old one is not revoked and the step says so. Small Jobs do this with rights on the three Secrets of the key; none of them is cluster admin.
 
 Licence: Apache 2.0, see `LICENSE`. `NOTICES` lists copied code.

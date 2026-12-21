@@ -11,3 +11,4 @@ steps:
   - {part: gateway, name: gateway, wave: 1, deadline: 4500}
   - {part: gateway, name: secrets, wave: 2, deadline: 600}
   - {part: gateway, name: model-key, wave: 3, deadline: 900}
+  - {part: gateway, name: status, wave: 4, deadline: 900}

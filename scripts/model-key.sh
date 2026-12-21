@@ -3,6 +3,7 @@
 #                         there is none, when the gateway says it is gone, or when fewer than 7 days are left
 # model-key.sh renew      the same, and always makes a new one
 # model-key.sh drop <id>  revokes a key that nothing uses
+# model-key.sh status     says how the key is and changes nothing. With "call" it also calls every model (scripts/status.sh)
 # This script starts Jobs and never sees a key. The Jobs have small rights (gitops/platform/model/accounts.yaml), and
 # their code is that of the installed commit. The notes on the three Secrets say how far a renewal is:
 #   advisor-model-next: a new key, marked when tested. advisor-model: the key in use, marked as pending until the backend
@@ -151,6 +152,44 @@ if [ "$MODE" = drop ]; then
 fi
 models="$(oc get configmap dust-models -n dust-model -o jsonpath='{.data.names}')" || fail "the models are not set up. Run ./install.sh first"
 [ -n "$models" ] || { echo "no model is set in install.env, so there is no key to make"; exit 0; }
+if [ "$MODE" = status ]; then
+  renew="To make a new one: ./install.sh --step model-key"
+  look
+  [ -z "$NEXT$PENDING$OLD" ] || echo "PROBLEM: a renewal of the gateway key is not finished. Run ./install.sh --step model-key"
+  [ -n "$NOW" ] || { echo "PROBLEM: there is no gateway key. $renew"; exit 0; }
+  if ! job dust-app check; then
+    echo "PROBLEM: the gateway gives no usable answer to its key: $(tail -n 1 <<<"$OUT")"; exit 0
+  fi
+  days=""; [[ "$OUT" =~ "days left: "([0-9]+) ]] && days="${BASH_REMATCH[1]}"
+  case "$OUT" in
+    *"result: ok"*) echo "ok: the gateway takes the key. It works for $days more days"
+      if [[ "$OUT" =~ "models: "([^$'\n']*) ]]; then
+        listed=" ${BASH_REMATCH[1]} "
+        for n in $models; do
+          case "$listed" in *" $n "*) echo "ok: the gateway knows the model name $n";; *) echo "PROBLEM: the gateway does not list the model $n for this key. Run ./install.sh --step secrets";; esac
+        done
+      else echo "unknown: whether the gateway knows the model names"; fi;;
+    *"result: renew"*) echo "PROBLEM: the gateway key ends in ${days:-0} days. $renew";;
+    *"result: refused"*)
+      if ! job dust-model state "$NOW"; then echo "unknown: the gateway refuses the key and does not say why"
+      else case "$OUT" in
+        *"result: gone"*) echo "PROBLEM: the gateway key is revoked or has ended. $renew";;
+        *) echo "PROBLEM: the gateway key is valid but refused. Cause unknown: look at the policy and the subscription. A new key would not help";;
+      esac; fi;;
+    *) echo "unknown: the check of the gateway key gave no result";;
+  esac
+  if [ "${2:-}" = call ]; then
+    job dust-app ask || { echo "unknown: the models could not be called"; exit 0; }
+    for n in $models; do
+      case $'\n'"$OUT"$'\n' in
+        *$'\n'"$n: tool call"$'\n'*) echo "ok: $n answers and uses a tool";;
+        *$'\n'"$n: no tool call"$'\n'*) echo "PROBLEM: $n answers, but does not use the tool";;
+        *) echo "PROBLEM: $n does not answer: $(sed -n "s/^$n: //p" <<<"$OUT")";;
+      esac
+    done
+  fi
+  exit 0
+fi
 recover
 if [ "$MODE" != renew ]; then
   job dust-app check || fail "the present key could not be checked. It is left as it is"

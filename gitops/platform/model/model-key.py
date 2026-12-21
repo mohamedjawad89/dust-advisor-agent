@@ -9,7 +9,8 @@ In namespace dust-model, as dust-model-client, which can create keys and write a
   state     asks the gateway about the key named in ID: "result: active" or "result: gone"
   list      prints the ids of all working keys of this account
 In namespace dust-app, as model-key, which can read and write the three Secrets of the key, and nothing else:
-  check     prints "result: ok", "result: renew" or "result: refused" for the key in use
+  check     prints "result: ok", "result: renew" or "result: refused" for the key in use, and the models it may call
+  ask       calls every model with the key in use and a small tool, and prints what each one did
   prove     calls a model with the key named in ID, from any of the three: "result: ok, ends: " with the
             end in seconds since 1970, or "result: no"
   switch    advisor-model to advisor-model-previous, then advisor-model-next to advisor-model, marked as pending
@@ -230,13 +231,33 @@ def check():
     if days < DAYS_LEFT:
         print("days left: %d\nresult: renew" % max(days, 0))
         return
-    status, _ = call(GATEWAY, "GET", "/maas-api/v1/models", key)
+    status, d = call(GATEWAY, "GET", "/maas-api/v1/models", key)
     if status == 200:
+        try:
+            print("models: " + " ".join(m["id"] for m in d["data"] if re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", m["id"])))
+        except (KeyError, TypeError):
+            print("the list of models cannot be understood")
         print("days left: %d\nresult: ok" % days)
     elif status in (401, 403):   # the key, or a policy: only the gateway's record of the key tells
         print("the gateway refuses the key (status %d)\nresult: refused" % status)
     else:
         raise Stop("the gateway does not answer as expected (status %d), so nothing is known about the key" % status)
+
+
+def ask():
+    key, key_id = read(NOW)[:2]
+    if not key or not is_id(key_id):
+        raise Stop("there is no key")
+    tool = {"type": "function", "function": {"name": "add", "description": "Adds two whole numbers", "parameters": {
+        "type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}, "required": ["a", "b"]}}}
+    for model in ENV.get("MODELS", "").split():
+        status, d = call(GATEWAY, "POST", "/v1/chat/completions", key, {"model": model, "tools": [tool], "max_tokens": 100,
+                         "messages": [{"role": "user", "content": "Use the tool to add 2 and 3."}]}, timeout=60)
+        try:
+            used = d["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "add"
+        except (KeyError, IndexError, TypeError):
+            used = False
+        print("%s: %s" % (model, "status %d" % status if status != 200 else "tool call" if used else "no tool call"))
 
 
 def prove():
@@ -286,7 +307,7 @@ def settle():
 
 
 def main():
-    modes = {f.__name__.split("_")[0]: f for f in (make, drop, state, list_keys, check, prove, switch, restore, clear, settle)}
+    modes = {f.__name__.split("_")[0]: f for f in (make, drop, state, list_keys, check, ask, prove, switch, restore, clear, settle)}
     try:
         modes[ENV["MODE"]]()
         return 0

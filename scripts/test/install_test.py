@@ -797,6 +797,79 @@ class Images(unittest.TestCase):
         self.assertEqual(needed, copied)
 
 
+class Status(unittest.TestCase):
+    """scripts/status.sh with a fake oc. The part of the key: ModelKeyRun."""
+    POD = "maas-default-gateway-1"
+
+    def run_it(self, *state, args=(), key="", code=0):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.mkdir(d + "/scripts")
+        for name in ("status.sh", "outside.sh"):
+            shutil.copy(os.path.join(ROOT, "scripts", name), d + "/scripts")
+        with open(d + "/scripts/model-key.sh", "w") as f:
+            f.write("#!/bin/sh\necho \"$@\" >> '%s/key'\ncat <<'X'\n%s\nX\n%s\n" % (d, key or "  check: ok: not a line of its own\nok: the gateway takes the key", "exit 1" if key.startswith("FAILED") else ""))
+        for name, text in (("oc", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
+            with open(d + "/" + name, "w") as f:
+                f.write(text)
+            os.chmod(d + "/" + name, 0o755)
+        os.chmod(d + "/scripts/model-key.sh", 0o755)
+        gateway = Gateway()
+        with open(d + "/state.json", "w") as f:
+            json.dump(list(state) + [["get application ", 0, "Succeeded"], ["get clusterrolebindings", 0, "clusterrolebinding/dust-guard"], ["get deployment advisor .*-o name", 0, ""],
+                                     ["get services", 0, gateway.services()], ["get routes", 0, gateway.routes("other")], ["get pods .*gateway-name", 0, self.POD + "\n"],
+                                     ["exec ", 0, "wasmcustom.kuadrant.configs: 1"], ["get configmap dust-models", 0, "there dust-main dust-second"],
+                                     ["get maas(authpolicies|subscriptions)", 0, "dust-main dust-second "], ["status.phase}/", 0, "Ready/"], ["^oc get ", 0, "True"]], f)
+        r = subprocess.run(["bash", d + "/scripts/status.sh", *args], env={"PATH": d + ":/usr/bin:/bin"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        with open(d + "/calls") as f:
+            calls = [json.loads(line)["args"] for line in f]
+        self.assertEqual([], [c for c in calls if not c.startswith(("get ", "exec "))], "it only reads")
+        self.key = ""
+        if os.path.exists(d + "/key"):
+            with open(d + "/key") as f:
+                self.key = f.read().strip()
+        self.assertEqual(code, r.returncode, r.stdout)
+        return r.stdout
+
+    def test_all_is_well(self):
+        out = self.run_it()
+        self.assertNotIn("PROBLEM", out)
+        self.assertNotIn("not a line of its own", out)
+        self.assertIn("not yet  dashboard", out)
+        self.assertIn("No model was called", out)
+        self.assertEqual("status", self.key)
+        self.assertNotIn("No model was called", self.run_it(args=("--call",)))
+        self.assertEqual("status call", self.key)
+        self.assertNotIn("Install\n", self.run_it(["get clusterrolebindings", 0, "clusterrolebinding/dust-installer-gateway"], args=("--installing",)))
+
+    def test_each_problem_is_named(self):
+        gateway = Gateway()
+        for state, message in ((["get application dust-gateway", 0, "Failed"], "application dust-gateway: Failed"), (["get clusterrolebindings", 0, "x/dust-installer-base\nx/dust-installer-again"], "clusterrolebinding dust-installer-base dust-installer-again\n"),
+                               (["get datasciencecluster .*\"Ready\"", 0, "False"], "OpenShift AI: False"), (["get modelreg", 0, ""], "model registry: not there"), (["get deployment showroom", 0, "False"], "guide: False"),
+                               (["get gateway", 0, "False"], "gateway: False"), (["get kuadrant", 0, "False"], "Kuadrant (the policies): False"), (["get deployment authorino", 0, ""], "Authorino (the key check): not there"),
+                               (["get deployment maas-postgres", 0, "False"], "database of the keys: False"), (["ModelsAsAServiceReady", 0, "False"], "Models-as-a-Service: False"),
+                               (["get routes", 0, gateway.routes(gateway.NAME)], "can be reached from outside"), (["get pods", 0, ""], "the gateway has no pod"),
+                               (["exec ", 0, ""], "oc delete pod %s -n openshift-ingress" % self.POD), (["exec ", 0, "wasmcustom.kuadrant.configs: 0"], "answers 503"),
+                               (["get configmap dust-models", 0, ""], "the models are not set up"), (["get externalmodels.* dust-second", 0, "Pending/False"], "externalmodels dust-second: Pending/False"), (["get maasmodelrefs.* dust-main", 0, ""], "maasmodelrefs dust-main: not there"),
+                               (["get maasauthpolicies", 0, "dust-main "], "the policy does not name dust-second"), (["get maassubscriptions", 0, "dust-main dust-second-2 "], "the subscription does not name dust-second")):
+            out = self.run_it(state, code=1)
+            self.assertIn(message, out)
+            self.assertEqual(1, out.count("PROBLEM"), out)
+        self.assertIn("PROBLEM  there is no gateway key", self.run_it(key="PROBLEM: there is no gateway key", code=1))
+        self.assertIn("PROBLEM  dashboard: False", self.run_it(["get deployment advisor .*-o name", 0, "deployment/advisor"], ["get deployment advisor", 0, "False"], code=1))
+
+    def test_what_cannot_be_read_is_unknown(self):
+        for what in ("get application dust ", "get clusterrolebindings", "get datasciencecluster .*\"Ready\"", "get deployment advisor", "get kuadrant", "get services", "get routes", "get pods", "exec ", "get configmap dust-models", "get externalmodels.* dust-main", "get maasauthpolicies"):
+            out = self.run_it([what, 1, "forbidden"], code=2)
+            self.assertIn("unknown ", out)
+            self.assertNotIn("PROBLEM", out)
+        self.assertIn("unknown  gateway key: FAILED: Job model-key", self.run_it(key="FAILED: Job model-key in dust-app from another run is not finished", code=2))
+
+    def test_no_model(self):
+        self.assertIn("not yet  no model is set", self.run_it(["get configmap dust-models", 0, "there "]))
+        self.assertEqual("", self.key)
+
+
 class Showroom(unittest.TestCase):
     """scripts/showroom.sh with a fake oc, and the files of the guide."""
     ENV = {"REPO_URL": "https://git.example.com/dust.git", "REPO_COMMIT": COMMIT, "CLUSTER_DOMAIN": "apps.example.test"}
@@ -1031,7 +1104,7 @@ class Gateway(unittest.TestCase):
                                ([at, 0, self.services(externalIPs=["192.0.2.1"])], "(ClusterIP, external addresses)"),
                                ([at, 0, self.services(status={"loadBalancer": {"ingress": [{"ip": "192.0.2.1"}]}})], "Service " + self.NAME),
                                ([at, 0, self.services(second)], "Service second (NodePort)"), ([at, 0, '{"items": []}'], "is missing"),
-                               ([at, 1, "forbidden"], "cannot read the Services"), (["get routes", 1, "forbidden"], "cannot read the Routes"),
+                               ([at, 1, "forbidden"], "cannot be read, so it is not known"), (["get routes", 1, "forbidden"], "cannot be read, so it is not known"),
                                (["get routes", 0, self.routes(self.NAME)], "Route some-route"), (["get routes", 0, self.routes("other", "third", self.NAME)], "Route some-route")):
             r = self.run_it([state])
             self.assertEqual(1, r.returncode, r.stdout)
@@ -1238,6 +1311,10 @@ class ModelKey(unittest.TestCase):
             self.w.put("advisor-model", 1, days)
             self.assertIn(result, self.run_it("check"))
         self.w.put("advisor-model", 1)
+        self.assertEqual("models: dust-main\ndays left: 20\nresult: ok\n", self.run_it("check"))
+        for data in ("bad", [{}], ["SECRET"], None):
+            self.w.answers["GET /maas-api/v1/models"] = [200, {"data": data}]
+            self.assertIn("cannot be understood\ndays left: 20\nresult: ok", self.run_it("check"))
         for status in (401, 403):   # the key or a policy: this part cannot know
             self.w.answers["GET /maas-api/v1/models"] = [status, {}]
             self.assertIn("result: refused", self.run_it("check"))
@@ -1257,6 +1334,14 @@ class ModelKey(unittest.TestCase):
         self.assertEqual("no", self.run_it("prove", "id-1", models="").split()[-1])
         self.w.answers["GET /api/"] = [403, {}]
         self.assertIn("cannot read Secret", self.run_it("prove", "id-1", code=1))
+
+    def test_ask(self):
+        self.run_it("ask", code=1)
+        self.w.put("advisor-model", 1)
+        self.assertEqual("dust-main: tool call\ndust-second: tool call\n", self.run_it("ask"))
+        for answer, text in (([200, {"choices": [{"message": {"content": "5"}}]}], "no tool call"), ([200, {}], "no tool call"), ([429, {"error": "SECRET"}], "status 429"), ([0, {}], "status 0")):
+            self.w.answers["POST /v1/chat"] = answer
+            self.assertEqual("dust-main: %s\n" % text, self.run_it("ask", models="dust-main"))
 
     def test_what_became_of_a_key(self):
         self.w.put("advisor-model", 1)
@@ -1537,6 +1622,43 @@ class ModelKeyRun(unittest.TestCase):
         self.left(now=(1, "revoked"), next=(2, "active"), old=(1, "revoked"), pending="yes", answers=self.NO_NEW)
         self.assertEqual(["prove id-1", "prove id-2", "switch", "drop id-1", "settle", "check"], self.run_it()[1])
         self.settled("id-2")
+
+    def test_status(self):
+        """It says how the key is and changes nothing."""
+        def ask(*args, code=0):
+            before = json.dumps([self.w.secrets, self.w.keys], sort_keys=True)
+            out, did = self.run_it("status", *args, code=code)
+            self.assertEqual(before, json.dumps([self.w.secrets, self.w.keys], sort_keys=True))
+            return [line for line in out.splitlines() if re.match("ok: |PROBLEM: |unknown: |FAILED: ", line)], did
+        self.assertEqual((["PROBLEM: there is no gateway key. To make a new one: ./install.sh --step model-key"], []), ask())
+        self.w.put("advisor-model", 1)
+        good = ["ok: the gateway takes the key. It works for 20 more days", "ok: the gateway knows the model name dust-main"]
+        self.assertEqual((good, ["check"]), ask())
+        self.assertEqual((good + ["ok: dust-main answers and uses a tool"], ["check", "ask"]), ask("call"))
+        self.w.answers["GET /maas-api/v1/models"] = [200, {"data": [{"id": "dust-main-2"}]}]
+        self.assertIn("does not list the model dust-main", ask()[0][1])
+        self.w.answers["GET /maas-api/v1/models"] = [200, {}]
+        self.assertTrue(ask()[0][1].startswith("unknown: "))
+        self.w.answers["GET /maas-api/v1/models"] = [403, {}]
+        lines, did = ask()
+        self.assertEqual((1, ["check", "state id-1"]), (len(lines), did))
+        self.assertIn("Cause unknown", lines[0])
+        self.w.keys["id-1"][1] = "revoked"
+        self.assertIn("is revoked or has ended", ask()[0][0])
+        self.w.answers["GET /maas-api/v1/api-keys/"] = [500, {}]
+        self.assertTrue(ask()[0][0].startswith("unknown: "))
+
+    def test_status_of_a_gateway_or_model_that_does_not_answer(self):
+        self.w.put("advisor-model", 1)
+        self.w.answers["POST /v1/chat"] = [503, {}]
+        self.assertIn("PROBLEM: dust-main does not answer: status 503", self.run_it("status", "call")[0])
+        self.w.answers["GET /maas-api/v1/models"] = [0, {}]
+        self.assertIn("PROBLEM: the gateway gives no usable answer", self.run_it("status")[0])
+        self.left(now=(2, "active", 3), old=(1, "active"), pending="yes")
+        out, did = self.run_it("status")
+        self.assertIn("PROBLEM: a renewal of the gateway key is not finished", out)
+        self.assertIn("PROBLEM: the gateway key ends in 3 days", out)
+        self.assertEqual((["check"], ["id-1", "id-2"]), (did, sorted(self.w.active())))
 
     def test_a_job_of_somebody_else_stays(self):
         for ns in ("dust-app", "dust-model"):

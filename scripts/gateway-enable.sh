@@ -9,6 +9,7 @@ F=gitops/platform/gateway INFRA=redhat-ai-gateway-infra GWNS=openshift-ingress G
 SVC=$GW-openshift-default W="${GATEWAY_WAIT_S:-15}"
 LIMIT="${GATEWAY_LIMIT_S:-3200}"   # seconds for all of this. The Job has 4500, of which the operator before it can use 1200
 . scripts/owner.sh
+. scripts/outside.sh
 wait_for() {   # $1 what, $2 tries, then the command
   local what="$1" n="$2" i; shift 2
   for i in $(seq 1 "$n"); do
@@ -124,27 +125,9 @@ wait_oc "the database" 600 oc rollout status deployment/maas-postgres -n $INFRA
 echo "== gateway"
 oc apply -f $F/gateway.yaml
 wait_oc "the gateway" 900 oc wait gateway.gateway.networking.k8s.io/$GW -n $GWNS --for=condition=Programmed
-inside_only() {   # every Service in front of the gateway's pods, and every Route to one of them. OpenShift can make a Route by itself
-  local services routes open
-  services="$(oc get services -n $GWNS -o json)" || fail "cannot read the Services, so it is not known whether the gateway can be reached from outside"
-  routes="$(oc get routes.route.openshift.io -n $GWNS -o json)" || fail "cannot read the Routes, so it is not known whether the gateway can be reached from outside"
-  open="$(printf '%s\n%s\n' "$services" "$routes" | python3 -c '
-import json, sys
-gateway, main = sys.argv[1:]
-text, d = sys.stdin.read(), json.JSONDecoder()
-services, end = d.raw_decode(text)
-routes, _ = d.raw_decode(text[end:].lstrip())
-mine = [s for s in services["items"] if s["metadata"]["name"] == main or (s["spec"].get("selector") or {}).get("gateway.networking.k8s.io/gateway-name") == gateway]
-names = {s["metadata"]["name"] for s in mine}
-if main not in names:
-    print("Service %s is missing" % main)
-for s in mine:
-    spec = s["spec"]
-    if spec.get("type") != "ClusterIP" or spec.get("externalIPs") or (s.get("status", {}).get("loadBalancer") or {}).get("ingress"):
-        print("Service %s (%s%s)" % (s["metadata"]["name"], spec.get("type"), ", external addresses" if spec.get("externalIPs") else ""))
-for r in routes["items"]:
-    if names & {t.get("name") for t in [r["spec"]["to"]] + (r["spec"].get("alternateBackends") or [])}:
-        print("Route " + r["metadata"]["name"])' $GW $SVC)" || fail "the Services and Routes cannot be understood, so it is not known whether the gateway can be reached from outside"
+inside_only() {
+  local open
+  open="$(ways_in)" || fail "the Services and Routes cannot be read, so it is not known whether the gateway can be reached from outside"
   [ -z "$open" ] && return 0
   echo "The gateway is still running. Remove what opens it, or close the gateway: oc delete gateway.gateway.networking.k8s.io $GW -n $GWNS"
   fail "the gateway can be reached from outside: ${open//$'\n'/, }"

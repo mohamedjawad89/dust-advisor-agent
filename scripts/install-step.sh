@@ -3,7 +3,7 @@
 # commit (gitops/bootstrap/templates/jobs.yaml). Its settings are written in the Job, and it never gets a key.
 # A WARN names what to run again and the next steps still run, but install.sh ends with "not complete". Only a step that
 # the next ones need stops them.
-# Steps, in order: operators rhoai images showroom | gateway secrets model-key (their own application, so that a fault in it never holds up the dashboard)
+# Steps, in order: operators rhoai images showroom | gateway secrets model-key status (their own application, so that a fault in it never holds up the dashboard)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 STEP="${1:?usage: $0 <step>}"
@@ -58,6 +58,10 @@ secrets)
 model-key)
   log "Gateway key of the advisor"
   scripts/model-key.sh || warn "there may be no working gateway key, see FAILED above. The assistant is not ready without one"
+  ;;
+status)
+  log "What works and what does not"
+  scripts/status.sh --installing || warn "not everything works or could be looked at, see PROBLEM and unknown above"
   ;;
 *) echo "unknown step: $STEP" >&2; exit 2;;
 esac
