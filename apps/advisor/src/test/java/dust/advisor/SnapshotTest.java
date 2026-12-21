@@ -56,7 +56,7 @@ class SnapshotTest {
     });
 
     private static Advisor advisor(ToolServer t) {
-        return new Advisor(JSON, t, "1.0");
+        return new Advisor(JSON, t, "1.0", null);
     }
 
     @Test

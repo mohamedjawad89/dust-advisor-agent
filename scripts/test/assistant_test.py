@@ -1,0 +1,292 @@
+"""The built advisor against the fake model provider and the real tool server, over HTTP and HTTPS on 127.0.0.1.
+
+Run it with scripts/test/apps-test.sh, which builds first. Each test starts its own advisor. The time limits are a fifth of the real ones.
+"""
+import http.server, json, os, pathlib, re, socket, ssl, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "contracts"), str(ROOT / "scripts/test/model-kit")]
+import check, fake_endpoint  # noqa: E402
+
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+QUESTION = "Why is SND 214 red?"
+EVERYWHERE = check.TOOLS["get_airport_report"]["arguments"]["properties"]["airport"]["enum"]
+SENTENCE = "I can only answer questions about the sample flights and the sample dust storm."
+CASES = [(c, s) for s in (False, True) for c in fake_endpoint.cases(s)]
+
+
+class Service:
+    """One of the two services on a free port."""
+
+    def __init__(self, name, **env):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.url, self.file = "http://127.0.0.1:%d" % port, tempfile.TemporaryFile()
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("QUARKUS_", "DUST_", "ADVISOR_"))}
+        self.process = subprocess.Popen(["java", "-jar", str(ROOT / "apps" / name / "target/quarkus-app/quarkus-run.jar")], stdout=self.file, stderr=self.file, env=dict(clean, QUARKUS_HTTP_PORT=str(port), **env))
+        end = time.time() + 60
+        while time.time() < end and self.process.poll() is None:
+            try:
+                if self.call("/q/health/live")[0] == 200:
+                    return
+            except OSError:
+                time.sleep(0.1)
+        self.__exit__()
+        raise RuntimeError(name + " did not start")
+
+    def call(self, path, body=None):
+        q = urllib.request.Request(self.url + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            with HTTP.open(q, timeout=60) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            text = e.read()
+            return e.code, json.loads(text) if text[:1] == b"{" else {}
+
+    def log(self):
+        self.file.seek(0)
+        return self.file.read().decode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.process.kill()
+        self.process.wait()
+        self.file.close()
+
+
+def advisor(settings, cert, at="11:00", **env):
+    limits = {"ADVISOR_LIMIT_TOTAL": "6S", "ADVISOR_LIMIT_FIRST": "3.6S", "ADVISOR_LIMIT_SECOND": "2S"}
+    a = Service("advisor", **{**limits, "DUST_TOOLS_URL": tools.url, **({"ADVISOR_CA_FILE": cert} if cert else {}), **settings, **env})
+    status, s = a.call("/api/session")
+    assert status == 200 and a.call("/api/clock", {"session_epoch": s["snapshot"]["session_epoch"], "time": at})[0] == 200
+    return a
+
+
+def reply(text=None, calls=(), name="fake-granite-primary", **more):
+    message = {"role": "assistant", "content": text}
+    if calls:
+        message["tool_calls"] = [{"id": "call_%d" % i, "type": "function", "function": {"name": t, "arguments": json.dumps(a)}} for i, (t, a) in enumerate(calls)]
+    return {"status": 200, "body": {"model": name, "choices": [{"index": 0, "message": message, "finish_reason": "stop", **more}]}}
+
+
+def case(*primary, fallback=None):
+    return {"question": QUESTION, "primary": {"exchanges": list(primary)}, "fallback": None if fallback is None else {"exchanges": fallback}}
+
+
+LOOK = reply(calls=[("flight_risk_score", {"flight": "SND 214"})])
+GOOD = reply("SND 214 is {{e4}}, with a score of {{e3}}.")
+OWN_NUMBER = reply("SND 214 is {{e4}}, with a score of 0.98.")
+
+
+def setUpModule():
+    global tools
+    tools = Service("tools")
+
+
+def tearDownModule():
+    tools.__exit__()
+
+
+class Assistant(unittest.TestCase):
+    maxDiff = 4000
+
+    def play(self, what, shared=False, cert=True, ask=None, **env):
+        """One question. Returns the status, the answer, what the provider logged, the log of the advisor and its readiness."""
+        with fake_endpoint.Kit(what, shared=shared) as kit, advisor(kit.settings(), kit.cert if cert else None, **env) as a:
+            status, out = a.call("/api/ask", ask or {"question": kit.case["question"]})
+            ready, seen, log = a.call("/api/assistant")[1], kit.log(), a.log()
+            for secret in list(kit.keys.values()) + [kit.other.url[:-3]]:
+                self.assertFalse(secret in json.dumps([out, ready]) + log, "a key or the redirect address is shown")
+            self.assertEqual([], [e["refused"] for e in seen if "refused" in e])
+            self.assertEqual([], [e for e in seen if e["route"] != "chat" or e["provider"] in ("primary", "fallback") and e["key"] != kit.own(e["provider"])])
+        return status, out, [e["provider"] for e in seen], log, ready
+
+    def test_every_case_of_the_kit(self):
+        def one(x):
+            name, shared = x
+            want = fake_endpoint.load(name)["expected"]
+            status, out, asked, log, ready = self.play(name, shared)
+            self.assertEqual((200, want["outcome"]), (status, out["outcome"]), out)
+            self.assertEqual(want.get("model"), out.get("model"))
+            self.assertEqual(want["requests"], {p: asked.count(p) for p in ("primary", "fallback")})
+            self.assertEqual(sorted(asked, key=["primary", "fallback", "other-origin"].index), asked)
+            failed = {f["model"]: f["reason"] for f in out["failed"]}
+            self.assertEqual({k: want[p + "_failed"] for k, p in (("first", "primary"), ("second", "fallback")) if p + "_failed" in want}, failed)
+            if "primary_status" in want:
+                self.assertIn("status %d" % want["primary_status"], log)
+            states = [m["state"] for m in ready["models"]]
+            wrong = [s not in ("ok", "not_asked_yet") for s in states]
+            self.assertEqual([not want.get(p + "_ready", True) for p in ("primary", "fallback")][:len(states)], wrong)
+            self.assertEqual(not all(wrong), ready["ready"])
+            if want["outcome"] == "answer":
+                self.assertEqual("Numbers matched to tool results", out["message"])
+                self.assertRegex("".join(p["text"] for p in out["text"]), r"^SND 214 is red, with a score of 0\.98\. The worse end is the arrival\. The visibility forecast there is 1\.3 km, which is below the sample minimum\.")
+                self.assertEqual([], [c for c, _ in check.check_calls(out["calls"])])
+                values = {e["evidence_id"]: e for c in out["calls"] for e in c["result"]["evidence"]}
+                self.assertTrue(all(p["evidence_id"] in values for p in out["text"] if "evidence_id" in p))
+            else:
+                self.assertNotIn("text", out)
+            self.assertEqual("As of 11:00, forecast issued 09:00, rule v1.0", out["as_of"])
+        with ThreadPoolExecutor(4) as pool:
+            done = list(zip(CASES, [pool.submit(one, x) for x in CASES]))
+        for x, f in done:
+            with self.subTest(case=x[0], shared=x[1]):
+                f.result()
+
+    def test_an_answer_refused_twice(self):
+        status, out, asked, log, _ = self.play(case(LOOK, OWN_NUMBER, OWN_NUMBER, fallback=[GOOD]))
+        self.assertEqual((200, "withheld", "Explanation withheld: check failed", 3), (status, out["outcome"], out["message"], len(asked)))
+        self.assertNotIn("text", out)
+        self.assertEqual("flight_risk_score", out["calls"][0]["request"]["tool"], "the tool results stay")
+        self.assertNotIn("0.98", json.dumps(out["message"]) + log)
+
+    def test_a_question_that_is_not_about_the_demo(self):
+        for first in ([], [LOOK]):
+            _, out, asked, _, _ = self.play(case(*first, reply(" OUTSIDE\n"), fallback=[GOOD]))
+            self.assertEqual(("outside", SENTENCE, len(first)), (out["outcome"], out["message"], len(out["calls"])))
+            self.assertEqual(["primary"] * (len(first) + 1), asked)
+            self.assertNotIn("text", out)
+        _, out, asked, _, _ = self.play(case(reply("OUTSIDE. SND 214 is fine."), reply("OUTSIDE of this I know nothing.")))
+        self.assertEqual(("withheld", 2), (out["outcome"], len(asked)), "in a longer reply it is only a word")
+
+    def test_replies_that_cannot_be_used(self):
+        cut = reply("SND 214 is {{e4}}.", finish_reason="length")
+        for bad, word in ((cut, "malformed_reply"), (dict(GOOD, body=dict(GOOD["body"], more="y" * (1 << 20))), "malformed_reply"), ({"status": 418, "body": {}}, "rejected"),
+                          ({"status": 400, "body": {"error": {"message": "invalid model name"}}}, "unknown_model"), (reply(calls=[("connection_check", {"flight": "SND 214"})] * 9), "too_many_tool_calls"),
+                          (reply(calls=[("visibility_forecast", {"airports": sorted(EVERYWHERE), "time": "13:15"})] * 3), "too_long")):
+            _, out, _, _, _ = self.play(case(LOOK, bad))
+            self.assertEqual(("unavailable", word), (out["outcome"], out["failed"][0]["reason"]))
+
+    def test_what_the_model_is_sent(self):
+        seen = []
+
+        class Watch(fake_endpoint.Kit):
+            def __enter__(self):
+                super().__enter__()
+                p, inner = self.providers["primary"], self.providers["primary"].receive
+                p.receive = lambda path, header, raw: (seen.append(json.loads(raw)), inner(path, header, raw))[1]
+                return self
+        with Watch(case(LOOK, GOOD)) as kit, advisor(kit.settings(), kit.cert) as a:
+            self.assertEqual("answer", a.call("/api/ask", {"question": QUESTION, "flight": "SND 214"})[1]["outcome"])
+            self.assertEqual([], [e for e in kit.log() if "refused" in e])
+        self.assertTrue(seen[0]["messages"][0]["content"].endswith("Selected flight: SND 214\n"))
+        self.assertEqual((800, 0), (seen[0]["max_tokens"], seen[0]["temperature"]))
+        self.assertLess(len(json.dumps(seen[-1])), 24000)
+
+    def test_without_a_model(self):
+        with advisor({}, None) as a:
+            out = a.call("/api/ask", {"question": QUESTION})[1]
+            self.assertEqual(("unavailable", ["not_configured"] * 2), (out["outcome"], [f["reason"] for f in out["failed"]]))
+            self.assertEqual({"ready": False, "reason": "not_configured", "models": []}, a.call("/api/assistant")[1])
+            self.assertEqual(200, a.call("/api/view")[0])
+            for bad in ({}, {"question": ""}, {"question": 1}, {"question": "x" * 501}, {"question": "a\u0000b"}, {"question": "x", "other": 1}, {"question": "x", "flight": "SND 999"}, {"question": "x", "flight": None}, []):
+                self.assertEqual(400, a.call("/api/ask", bad)[0], bad)
+
+    def test_a_certificate_that_is_not_trusted(self):
+        with fake_endpoint.Kit(case(GOOD)) as kit, fake_endpoint.Kit(case(GOOD)) as other:
+            for cert in (None, other.cert):
+                with advisor(kit.settings(), cert) as a:
+                    self.assertEqual("certificate", a.call("/api/ask", {"question": QUESTION})[1]["failed"][0]["reason"])
+                    self.assertFalse(a.call("/api/assistant")[1]["ready"])
+            plain = dict(kit.settings(), ADVISOR_ENDPOINT=kit.settings()["ADVISOR_ENDPOINT"].replace("https", "http"))
+            with advisor(plain, kit.cert) as a:
+                self.assertEqual("not_https", a.call("/api/ask", {"question": QUESTION})[1]["failed"][0]["reason"])
+            self.assertEqual([], kit.log(), "no request without a trusted certificate")
+
+    def test_the_replay_is_reset_or_the_tools_stop(self):
+        with fake_endpoint.Kit(case(dict(LOOK, wait_seconds=1.5), GOOD)) as kit, advisor(kit.settings(), kit.cert) as a, ThreadPoolExecutor(1) as pool:
+            epoch = a.call("/api/session")[1]["snapshot"]["session_epoch"]
+            answer = pool.submit(a.call, "/api/ask", {"question": QUESTION})
+            time.sleep(0.7)
+            self.assertEqual(200, a.call("/api/reset", {"session_epoch": epoch})[0])
+            status, out = answer.result()
+            self.assertEqual((409, "stale_session"), (status, out["error"]))
+        with Service("tools") as mine, fake_endpoint.Kit(case(LOOK, fallback=[LOOK])) as kit, advisor(kit.settings(), kit.cert, DUST_TOOLS_URL=mine.url) as a:
+            mine.process.kill()
+            mine.process.wait()
+            status, out = a.call("/api/ask", {"question": QUESTION})
+            self.assertEqual((503, "tools_unavailable", 1), (status, out["error"], len(kit.log())), "another model cannot help")
+
+
+class Line(unittest.TestCase):
+    """What Java's own HTTP client does on a bad line. The server counts the requests that arrive."""
+
+    def serve(self, how):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        cert, key = fake_endpoint.make_certificate(folder.name)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(cert), str(key))
+        listener, count, stop = socket.create_server(("127.0.0.1", 0)), [], threading.Event()
+        self.addCleanup(stop.set)
+        self.addCleanup(listener.close)
+
+        def one(plain):
+            try:
+                with context.wrap_socket(plain, server_side=True) as c:
+                    while True:
+                        got = b""
+                        while b"\r\n\r\n" not in got:
+                            part = c.recv(65536)
+                            if not part:
+                                return
+                            got += part
+                        head, body = got.split(b"\r\n\r\n", 1)
+                        size = int(re.search(rb"(?i)content-length: (\d+)", head)[1])
+                        while len(body) < size:
+                            body += c.recv(65536)
+                        count.append(json.loads(body)["model"])
+                        if how(c, len(count), stop) == "close":
+                            return
+            except OSError:
+                pass
+
+        def run():
+            while True:
+                try:
+                    plain, _ = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(plain,), daemon=True).start()
+        threading.Thread(target=run, daemon=True).start()
+        url = "https://127.0.0.1:%d/v1" % listener.getsockname()[1]
+        return {p + n: v for p, name in (("ADVISOR_", "one"), ("ADVISOR_FALLBACK_", "two")) for n, v in (("ENDPOINT", url), ("KEY", "any"), ("MODEL", name))}, str(cert), count
+
+    @staticmethod
+    def send(c, d, cut=0):
+        data = json.dumps(d["body"]).encode()
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(data) + (data[:-cut] if cut else data))
+
+    def test_a_line_that_drops_is_not_tried_again(self):
+        """Closed before any reply, on a new connection and on one that was used before."""
+        for before in (0, 1):
+            def how(c, n, stop):
+                if n <= before:
+                    return self.send(c, LOOK)
+                return "close"
+            settings, cert, count = self.serve(how)
+            with advisor(settings, cert) as a:
+                out = a.call("/api/ask", {"question": QUESTION})[1]
+            self.assertEqual(["unreachable"] * 2, [f["reason"] for f in out["failed"]])
+            self.assertEqual(["one"] * (before + 1) + ["two"], count)
+
+    def test_a_reply_that_stops_in_the_middle(self):
+        def how(c, n, stop):
+            self.send(c, GOOD, cut=20)
+            stop.wait(30)
+            return "close"
+        settings, cert, count = self.serve(how)
+        with advisor(settings, cert) as a:
+            start = time.time()
+            out = a.call("/api/ask", {"question": QUESTION})[1]
+            took = time.time() - start
+        self.assertEqual((["timeout"] * 2, ["one", "two"]), ([f["reason"] for f in out["failed"]], count))
+        self.assertTrue(5.4 < took < 7, took)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

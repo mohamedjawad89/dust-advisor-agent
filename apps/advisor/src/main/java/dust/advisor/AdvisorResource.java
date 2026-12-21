@@ -56,6 +56,20 @@ public class AdvisorResource {
         return advisor.view(at, rule);
     }
 
+    /** One question to the assistant. The answer comes whole, after the check. */
+    @POST
+    @Path("ask")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public ObjectNode ask(JsonNode body) {
+        return advisor.ask(body);
+    }
+
+    @GET
+    @Path("assistant")
+    public ObjectNode assistant() {
+        return advisor.ready();
+    }
+
     @ServerExceptionMapper
     Response refused(Refused e) {
         return Response.status(e.status).type(MediaType.APPLICATION_JSON).entity(json.createObjectNode().put("error", e.code).put("message", e.getMessage())).build();

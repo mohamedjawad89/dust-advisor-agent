@@ -1,5 +1,8 @@
 package dust.advisor;
 
+import java.util.Locale;
+import java.util.Map;
+
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -13,20 +16,29 @@ import jakarta.inject.Inject;
 /** The session and the picture of one moment for the dashboard. */
 @ApplicationScoped
 public class Advisor {
+    private static final int LONGEST_QUESTION = 500;
+    private static final Map<Assistant.Kind, String> MESSAGES = Map.of(
+            Assistant.Kind.ANSWER, "Numbers matched to tool results",
+            Assistant.Kind.WITHHELD, "Explanation withheld: check failed",
+            Assistant.Kind.OUTSIDE, "I can only answer questions about the sample flights and the sample dust storm.",
+            Assistant.Kind.UNAVAILABLE, "The assistant is unavailable.");
     private final ObjectMapper json;
     private final ToolServer tools;
     private final String ruleVersion;
+    private final Assistant assistant;
     private volatile ReplaySession session;
 
     @Inject
-    public Advisor(ObjectMapper json, @ConfigProperty(name = "dust.tools-url") String toolsUrl, @ConfigProperty(name = "dust.rule-version") String ruleVersion) {
-        this(json, new HttpToolServer(json, toolsUrl), ruleVersion);
+    public Advisor(ObjectMapper json, @ConfigProperty(name = "dust.tools-url") String toolsUrl, @ConfigProperty(name = "dust.rule-version") String ruleVersion,
+            Assistant assistant) {
+        this(json, new HttpToolServer(json, toolsUrl), ruleVersion, assistant);
     }
 
-    Advisor(ObjectMapper json, ToolServer tools, String ruleVersion) {
+    Advisor(ObjectMapper json, ToolServer tools, String ruleVersion, Assistant assistant) {
         this.json = json;
         this.tools = tools;
         this.ruleVersion = ruleVersion;
+        this.assistant = assistant;
     }
 
     /** The session, made on first use: the tool server may start later than this service. */
@@ -92,6 +104,53 @@ public class Advisor {
         }
         ObjectNode out = frame(a.snapshot()).put("fixed", time != null || rule != null);
         out.set("calls", a.finish());
+        return out;
+    }
+
+    /** Asks the assistant about the present moment. Takes {"question": ..., "flight": ...}, the flight only if one is selected. */
+    ObjectNode ask(JsonNode body) {
+        String question = body == null ? null : body.path("question").textValue(), flight = body == null ? null : body.path("flight").textValue();
+        if (question == null || question.isBlank() || question.length() > LONGEST_QUESTION || question.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n') || body.size() != (body.has("flight") ? 2 : 1)) {
+            throw Refused.badRequest("Send a question of at most " + LONGEST_QUESTION + " characters, if you like the selected flight, and nothing else.");
+        }
+        ReplaySession s = session();
+        if (body.has("flight") && (flight == null || !s.scenario().flights().contains(flight))) {
+            throw Refused.badRequest("There is no such flight in the schedule.");
+        }
+        Snapshot snapshot = s.freeze();
+        Assistant.Outcome o = assistant.ask(question, flight, new AnswerCheck(s.scenario()), () -> new Answer(json, s, tools, snapshot));
+        ObjectNode out = frame(snapshot).put("outcome", o.kind().name().toLowerCase(Locale.ROOT)).put("message", MESSAGES.get(o.kind()));
+        if (o.model() != null) {
+            out.put("model", o.model().label).put("model_in_reply", o.modelInReply());
+        }
+        if (o.text() != null) {
+            ArrayNode text = out.putArray("text");
+            o.text().stream().filter(p -> !p.text().isEmpty()).forEach(p -> {
+                ObjectNode part = text.addObject().put("text", p.text());
+                if (p.evidence() != null) {
+                    part.put("evidence_id", p.evidence());
+                }
+            });
+        }
+        ArrayNode failed = out.putArray("failed");
+        o.failures().forEach(f -> failed.addObject().put("model", f.model() == 0 ? "first" : "second").put("reason", f.word()));
+        out.put("rounds", o.rounds()).put("tool_calls", o.toolCalls());
+        // asked last: it refuses when the replay was reset in the meantime
+        out.set("calls", o.calls() == null ? new Answer(json, s, tools, snapshot).finish() : o.calls().finish());
+        return out;
+    }
+
+    /** Whether the assistant can be asked, as far as the last calls showed. A reason is a fixed word. */
+    ObjectNode ready() {
+        ObjectNode out = json.createObjectNode();
+        ArrayNode models = json.createArrayNode();
+        boolean any = false;
+        for (Model m : assistant.models()) {
+            boolean wrong = m.state() != null && !m.state().equals("ok");
+            any |= !wrong;
+            models.addObject().put("model", m.label).put("state", m.state() == null ? "not_asked_yet" : m.state());
+        }
+        out.put("ready", any).put("reason", any ? null : assistant.models().isEmpty() ? "not_configured" : "settings_wrong").set("models", models);
         return out;
     }
 

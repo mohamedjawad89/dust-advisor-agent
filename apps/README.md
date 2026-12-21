@@ -3,7 +3,7 @@
 | Service | Port | What it does |
 |---|---|---|
 | `tools/` | 8081 | Answers the seven tools of `contracts/tools.json`. It has no clock, no session and no model. |
-| `advisor/` | 8080 | Holds the one replay clock and calls the tools. The assistant and the sign-in are not built yet. |
+| `advisor/` | 8080 | Holds the one replay clock and calls the tools. The sign-in is not built yet. |
 
 Both listen on this machine only. The advisor has no sign-in yet, so do not open it to others. In the cluster (`gitops/apps/demo.yaml`) the tool server listens to the advisor alone, by network policy, and the advisor to its own pod alone.
 
@@ -34,6 +34,29 @@ Both listen on this machine only. The advisor has no sign-in yet, so do not open
 - A reset raises the epoch. An answer that was running is refused with HTTP 409 `stale_session`. So is a click made before the reset.
 - The clock is in memory: run one copy. A restart starts at 06:00 with a new epoch, taken from the machine's clock in milliseconds. It is higher than the old one unless that clock was set back in between.
 - The active rule version is the setting `dust.rule-version` (`DUST_RULE_VERSION`).
+
+## The assistant
+
+| Call | For |
+|---|---|
+| `POST /api/ask` with `{"question": "...", "flight": "SND 214"}` | One question about the present moment. `flight` only when one is selected |
+| `GET /api/assistant` | Whether it can be asked, and what the last call to each model showed |
+
+`outcome` says what became of a question:
+
+- `answer`: checked. `text` holds the parts, and each value has its `evidence_id`.
+- `withheld`: the check refused the text twice, or no turn was left. No text is given.
+- `outside`: the model says that the question is not about the demo. The page shows a fixed sentence.
+- `unavailable`: no model gave a usable answer. `failed` has a fixed word for each.
+
+`calls` holds the tool calls with their results, as in the contract. A reset in the meantime gives HTTP 409, and a tool server that does not answer gives 503.
+
+- Every question stands alone. The first model gets up to 18 seconds, the second up to 10, together 30, with the tools and the check inside. Both share four rounds, eight tool calls and one retry after a refused answer.
+- The first model is asked again at the next question, also when it was not ready: then it can recover by itself.
+- A request to a model is never repeated and no redirect is followed. Certificates are always checked.
+- `ADVISOR_ENDPOINT`, `ADVISOR_KEY`, `ADVISOR_MODEL` and `ADVISOR_MODEL_LABEL` (the name on the screen) set the model, `ADVISOR_FALLBACK_*` a second one, and `ADVISOR_CA_FILE` the authorities to trust.
+- It has only talked to the fake provider in `scripts/test/model-kit/`, never to a real model.
+- Not there yet: limits for each user, recorded answers, the sign-in.
 
 ## The check of an answer
 
