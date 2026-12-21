@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the dust advisor demo on OpenShift 4.22. Needs oc, signed in as a cluster admin, and git.
 #   ./install.sh                 install, or run every step again
-#   ./install.sh --step <name>   run one step again: operators rhoai gateway secrets model-key
+#   ./install.sh --step <name>   run one step again: operators rhoai images gateway secrets model-key
 #                                secrets writes the model keys from install.env to the cluster again. After a change of
 #                                an address or a model name run ./install.sh without --step
 #                                model-key makes a new gateway key, switches to it and revokes the old one. It also

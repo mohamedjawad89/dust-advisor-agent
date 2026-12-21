@@ -1,0 +1,54 @@
+# The images of the two services, built in the cluster. scripts/images.sh puts in the address and the commit of the
+# repository and starts the builds. The repository is public, so no build has a sign-in. Each image has the commit as its
+# tag, so it is always clear what is in it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dust-build
+  labels: {app.kubernetes.io/managed-by: dust-install}
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: tools
+  namespace: dust-build
+  labels: {app.kubernetes.io/managed-by: dust-install}
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: advisor
+  namespace: dust-build
+  labels: {app.kubernetes.io/managed-by: dust-install}
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: tools
+  namespace: dust-build
+  labels: {app.kubernetes.io/managed-by: dust-install}
+spec:
+  runPolicy: Serial
+  successfulBuildsHistoryLimit: 2
+  failedBuildsHistoryLimit: 2
+  source: {type: Git, git: {uri: "@REPO_URL@", ref: "@REPO_COMMIT@"}}
+  strategy: {type: Docker, dockerStrategy: {dockerfilePath: apps/Containerfile, buildArgs: [{name: APP, value: tools}]}}
+  output: {to: {kind: ImageStreamTag, name: "tools:@REPO_COMMIT@"}}
+  completionDeadlineSeconds: 1500
+  resources: {requests: {cpu: 200m, memory: 1Gi}, limits: {memory: 3Gi}}
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: advisor
+  namespace: dust-build
+  labels: {app.kubernetes.io/managed-by: dust-install}
+spec:
+  runPolicy: Serial
+  successfulBuildsHistoryLimit: 2
+  failedBuildsHistoryLimit: 2
+  source: {type: Git, git: {uri: "@REPO_URL@", ref: "@REPO_COMMIT@"}}
+  strategy: {type: Docker, dockerStrategy: {dockerfilePath: apps/Containerfile, buildArgs: [{name: APP, value: advisor}]}}
+  output: {to: {kind: ImageStreamTag, name: "advisor:@REPO_COMMIT@"}}
+  completionDeadlineSeconds: 1500
+  resources: {requests: {cpu: 200m, memory: 1Gi}, limits: {memory: 3Gi}}

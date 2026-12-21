@@ -324,26 +324,35 @@ class Installer(unittest.TestCase):
         self.assertIn(message, r.stdout)
         self.assertEqual([], self.applications())
 
-    def test_no_key_for_an_address_that_was_changed_in_the_cluster(self):
+    def test_changed_address_full_one(self):
+        self.changed_in_the_cluster((), ("main",))
+
+    def test_changed_address_full_two(self):
+        self.changed_in_the_cluster((), ("main", "second"))
+
+    def test_changed_address_keys_one(self):
+        self.changed_in_the_cluster(("--step", "secrets"), ("main",))
+
+    def test_changed_address_keys_two(self):
+        self.changed_in_the_cluster(("--step", "secrets"), ("main", "second"))
+
+    def changed_in_the_cluster(self, args, names):
         """The names are right, but what they stand for is not. Also a full install must not write the key then."""
         foreign = "ExternalProvider|theirs|somebody|other.example.com|maas-upstream-%s-%s\n"
-        for args in ((), ("--step", "secrets")):
-            for names in (("main",), ("main", "second")):
-                self.settings.update(self.TWO if "second" in names else {})
-                r = self.run_it(*args, state=self.bound(*names))
-                self.assertEqual((0, len(names)), (r.returncode, len(self.secrets())), r.stdout)
-                for change in (dict(provider={"endpoint": "other.example.com"}), dict(provider={"secret": "maas-upstream-other"}), dict(provider={"owner": ""}), dict(provider={"name": "theirs"}),
-                               dict(model={"port": "444"}), dict(model={"port": ""}), dict(model={"owner": "somebody"}), dict(model={"name": "theirs"})):
-                    self.no_key(self.run_it(*args, state=self.bound(*names, **change)), "No key is written")
-                right = self.bound(*names)
-                ref = right[2][2].splitlines()[-1].split("|")[-1]
-                for refs in (ref.replace("/chat", "/other"), ref + "more=/v1,", "more=/v1," + ref):
-                    self.no_key(self.run_it(*args, state=self.bound(*names, model={"refs": refs})), "No key is written")
-                i = right[1][2].splitlines()[-1].split("-")[-1]
-                self.no_key(self.run_it(*args, state=[right[0], [right[1][0], 0, right[1][2] + foreign % (names[-1], i)], right[2]]), "ExternalProvider theirs does not fit")
-                for what in ("get crd externalproviders", "get crd externalmodels", "get externalproviders", "get externalmodels"):
-                    self.no_key(self.run_it(*args, state=[[what, 1, "forbidden"]] + right), "cannot read the")
-            self.settings = {k: v for k, v in self.settings.items() if "FALLBACK" not in k}
+        self.settings.update(self.TWO if "second" in names else {})
+        r = self.run_it(*args, state=self.bound(*names))
+        self.assertEqual((0, len(names)), (r.returncode, len(self.secrets())), r.stdout)
+        for change in (dict(provider={"endpoint": "other.example.com"}), dict(provider={"secret": "maas-upstream-other"}), dict(provider={"owner": ""}), dict(provider={"name": "theirs"}),
+                       dict(model={"port": "444"}), dict(model={"port": ""}), dict(model={"owner": "somebody"}), dict(model={"name": "theirs"})):
+            self.no_key(self.run_it(*args, state=self.bound(*names, **change)), "No key is written")
+        right = self.bound(*names)
+        ref = right[2][2].splitlines()[-1].split("|")[-1]
+        for refs in (ref.replace("/chat", "/other"), ref + "more=/v1,", "more=/v1," + ref):
+            self.no_key(self.run_it(*args, state=self.bound(*names, model={"refs": refs})), "No key is written")
+        i = right[1][2].splitlines()[-1].split("-")[-1]
+        self.no_key(self.run_it(*args, state=[right[0], [right[1][0], 0, right[1][2] + foreign % (names[-1], i)], right[2]]), "ExternalProvider theirs does not fit")
+        for what in ("get crd externalproviders", "get crd externalmodels", "get externalproviders", "get externalmodels"):
+            self.no_key(self.run_it(*args, state=[[what, 1, "forbidden"]] + right), "cannot read the")
 
     def test_a_new_address_needs_a_full_install(self):
         old = [["get crd external", 0, "crd/x"], ["get externalproviders", 0, "ExternalProvider|dust-main-0123456789|dust-install|old.example.com|maas-upstream-main-0123456789\n"],
@@ -658,6 +667,90 @@ class OpenShiftAI(unittest.TestCase):
         r, _ = self.run_it([["conditions", 0, "True/2/1"], ["get datasciencecluster -o", 0, "mine"], self.SHOW])
         self.assertEqual(1, r.returncode)
         self.assertIn("DashboardReady: no pods", r.stdout)
+
+
+class Images(unittest.TestCase):
+    """scripts/images.sh and scripts/registry-enable.sh with a fake oc, and the files they apply."""
+    URL = "https://git.example.com/dust.git"
+    WRITES = ("apply", "create", "start-build", "patch", "delete", "replace")
+
+    def run_it(self, *state, script="images.sh", code=0, **env):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in (("oc", FAKE), ("sleep", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
+            with open(d + "/" + name, "w") as f:
+                f.write(text)
+            os.chmod(d + "/" + name, 0o755)
+        with open(d + "/state.json", "w") as f:
+            json.dump(list(state) + [["start-build tools", 0, "build.build.openshift.io/tools-7"], ["start-build advisor", 0, "build.build.openshift.io/advisor-4"], ["get build ", 0, "Complete|" + COMMIT]], f)
+        r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "REPO_URL": self.URL, "REPO_COMMIT": COMMIT, "BUILD_TRIES": "3", **env},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        self.calls = []
+        if os.path.exists(d + "/calls"):
+            with open(d + "/calls") as f:
+                self.calls = [c for c in map(json.loads, f) if c["name"] == "oc"]
+        self.writes = [c["args"] for c in self.calls if c["args"].startswith(self.WRITES)]
+        self.assertEqual(code, r.returncode, r.stdout)
+        return r.stdout
+
+    def test_both_images_from_the_one_commit(self):
+        self.run_it()
+        made = list(yaml.safe_load_all(next(c["stdin"] for c in self.calls if c["args"].startswith("apply"))))
+        self.assertTrue(all(d["metadata"]["labels"] == {"app.kubernetes.io/managed-by": "dust-install"} for d in made))
+        self.assertNotIn("@", json.dumps(made))
+        configs = {d["metadata"]["name"]: d["spec"] for d in made if d["kind"] == "BuildConfig"}
+        self.assertEqual({"tools", "advisor"}, set(configs))
+        for name, spec in configs.items():
+            self.assertEqual({"type": "Git", "git": {"uri": self.URL, "ref": COMMIT}}, spec["source"])
+            self.assertEqual("%s:%s" % (name, COMMIT), spec["output"]["to"]["name"])
+            docker = spec["strategy"]["dockerStrategy"]
+            self.assertEqual([{"name": "APP", "value": name}], docker["buildArgs"])
+            self.assertTrue(os.path.exists(os.path.join(ROOT, docker["dockerfilePath"])))
+        self.assertEqual(["start-build tools -n dust-build -o name", "start-build advisor -n dust-build -o name"], self.writes[1:])
+
+    def test_an_image_that_is_there_is_not_built_again(self):
+        self.run_it(["get istag tools:" + COMMIT, 0, "imagestreamtag/x"])
+        self.assertEqual(["start-build advisor -n dust-build -o name"], self.writes[1:])
+
+    def test_a_build_that_does_not_give_the_image(self):
+        for now, message in (("Failed|" + COMMIT, "advisor: the build ended with Failed"), ("Cancelled|", "ended with Cancelled"), ("Running|", "not finished: advisor=advisor-4"), ("", "not finished: advisor=advisor-4")):
+            out = self.run_it(["get build advisor-4", 0, now], code=1)
+            self.assertIn(message, out)
+            self.assertIn("tools: built", out)
+            self.assertFalse([w for w in self.writes if w.startswith("delete")])
+        out = self.run_it(["get build advisor-4", 0, "Complete|" + "f" * 40], code=1)
+        self.assertIn("the build used commit " + "f" * 40, out)
+        self.assertEqual("delete istag advisor:%s -n dust-build --ignore-not-found" % COMMIT, self.writes[-1], "else the next run would take it")
+        self.run_it(["start-build", 1, "no"], code=1)
+        self.run_it(["get istag", 1, "forbidden"], code=1)
+        self.assertEqual(1, len(self.writes))
+
+    def test_nothing_changes_when_something_belongs_to_somebody_else(self):
+        for name in ("namespace/dust-build", "imagestream.image.openshift.io/tools", "buildconfig.build.openshift.io/advisor"):
+            for code, text in ((0, "there somebody"), (1, "forbidden")):
+                self.assertIn("Nothing is changed", self.run_it(["get " + name, code, text], code=1))
+                self.assertEqual([], self.writes)
+        for env in ({"REPO_COMMIT": "main"}, {"REPO_URL": "https://me@git.example.com/x|y"}):
+            self.run_it(code=1, **env)
+            self.assertEqual([], self.calls)
+
+    def test_the_registry(self):
+        self.assertIn("is available", self.run_it(script="registry-enable.sh"))
+        self.assertEqual(["apply -f gitops/platform/model-registry/instance.yaml"], self.writes)
+        self.assertIn("Degraded: no database", self.run_it(["^oc wait", 1, "timed out"], ["get -f", 0, "  Degraded: no database"], script="registry-enable.sh", code=1))
+        for code, text in ((0, "there "), (1, "forbidden")):
+            self.run_it(["get modelregistry.modelregistry.opendatahub.io/dust-model-registry -n rhoai-model-registries", code, text], script="registry-enable.sh", code=1)
+            self.assertEqual([], self.writes)
+
+    def test_the_files_of_the_image(self):
+        """The build copies only some folders. Everything the two services pack must be in them."""
+        with open(os.path.join(ROOT, "apps/Containerfile")) as f:
+            copied = set(re.findall(r"^COPY (\w+) \1$", f.read(), re.M))
+        needed = {"apps"}
+        for app in ("tools", "advisor"):
+            with open(os.path.join(ROOT, "apps", app, "pom.xml")) as f:
+                needed |= set(re.findall(r"<directory>\.\./\.\./(\w+)", f.read()))
+        self.assertEqual(needed, copied)
 
 
 class Gateway(unittest.TestCase):

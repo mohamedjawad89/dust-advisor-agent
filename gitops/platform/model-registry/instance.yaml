@@ -1,0 +1,29 @@
+# The model registry of OpenShift AI. It holds the record of the model behind the assistant, not the model itself, and it
+# does not control what is deployed. The operator makes its database: one pod without a backup, not for production.
+apiVersion: modelregistry.opendatahub.io/v1beta1
+kind: ModelRegistry
+metadata:
+  name: dust-model-registry
+  namespace: rhoai-model-registries
+  labels: {app.kubernetes.io/managed-by: dust-install}
+  annotations:
+    openshift.io/display-name: dust-model-registry
+    openshift.io/description: "Models of the dust advisor demo"
+spec:
+  grpc:
+    port: 9090
+  kubeRBACProxy:   # asks for an OpenShift sign-in and the right to use this registry
+    port: 8443
+    routePort: 443
+    serviceRoute: enabled
+  postgres:
+    generateDeployment: true
+    port: 5432
+    skipDBCreation: false
+    sslMode: disable   # inside the namespace of the registry
+  rest:
+    port: 8080
+    serviceRoute: disabled
+    resources:
+      requests: {cpu: 20m, memory: 128Mi}
+      limits: {memory: 256Mi}

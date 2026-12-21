@@ -1,0 +1,18 @@
+# One of the two services: podman build --build-arg APP=tools -f apps/Containerfile .
+# The folder to build from is the top of the repository, because the tool server packs rules/, scenario/ and contracts/.
+FROM registry.access.redhat.com/ubi9/openjdk-21:1.23 AS build
+ARG APP
+USER root
+WORKDIR /src
+COPY rules rules
+COPY scenario scenario
+COPY contracts contracts
+COPY apps apps
+# scripts/test/apps-test.sh runs the tests, not the image build
+RUN case "$APP" in tools|advisor) ;; *) echo "APP must be tools or advisor"; exit 1;; esac \
+ && cd apps && mvn -B -ntp -DskipTests -pl "$APP" -am package && mv "$APP/target/quarkus-app" /app
+
+FROM registry.access.redhat.com/ubi9/openjdk-21-runtime:1.23
+COPY --from=build --chown=185:0 /app /app
+USER 185
+ENTRYPOINT ["java", "-jar", "/app/quarkus-run.jar"]
