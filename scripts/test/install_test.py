@@ -1097,10 +1097,10 @@ class ModelKey(unittest.TestCase):
             self.assertNotIn("result:", self.run_it("check", code=1))
 
     def test_prove(self):
-        for name, days, result in (("advisor-model", 20, "ok"), ("advisor-model-next", 7, "ok"), ("advisor-model-previous", 6, "short")):
+        for name, days in (("advisor-model", 20), ("advisor-model-next", 7), ("advisor-model-previous", 0)):
             self.w = World()
             self.w.put(name, 1, days, tested="yes")
-            self.assertEqual("result: %s\n" % result, self.run_it("prove", "id-1"))
+            self.assertEqual("result: ok, days left: %d\n" % days, self.run_it("prove", "id-1"))
         self.w.keys["id-1"][1] = "revoked"
         self.assertRegex(self.run_it("prove", "id-1"), r"test call: dust-main: 401, dust-second: 401\nresult: no\n$")
         self.run_it("prove", "id-2", code=1)
@@ -1239,6 +1239,7 @@ class ModelKeyRun(unittest.TestCase):
 
     def run_it(self, *args, code=0):
         self.w.s.update(did=[], log=[])
+        used = self.w.s["backend"] in self.w.active()
         with open(self.dir + "/world.json", "w") as f:
             json.dump(self.w.s, f)
         r = subprocess.run(["bash", os.path.join(ROOT, "scripts/model-key.sh"), *args], env={"PATH": self.dir + ":" + os.environ["PATH"]}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
@@ -1246,6 +1247,8 @@ class ModelKeyRun(unittest.TestCase):
             self.w = World(json.load(f))
         self.assertFalse("SECRET" in r.stdout or "TOKEN" in r.stdout, "a key is in the output")
         self.assertEqual(code, r.returncode, r.stdout)
+        if used:
+            self.assertIn(self.w.s["backend"], self.w.active(), "the key of the backend works after every run, however it ended")
         return r.stdout, self.w.s["did"]
 
     def settled(self, key_id):
@@ -1326,6 +1329,9 @@ class ModelKeyRun(unittest.TestCase):
     NO_MODEL = {"POST /v1/chat": [503, {}]}
 
     def test_a_saved_key_is_called_again_before_it_takes_over(self):
+        self.left(now=(1, "active", 1), next=(2, "active", 5), answers=self.NO_NEW)   # both end soon: the one that lasts longer
+        self.assertEqual(["prove id-2", "prove id-1", "switch", "drop id-1", "settle", "check", "make"], self.run_it(code=1)[1])
+        self.settled("id-2")
         for saved in ((2, "revoked"), (2, "expired"), (2, "active", 5)):
             self.left(now=(1, "active"), next=saved, answers=self.NO_NEW)
             self.assertEqual(["prove id-2", "prove id-1", "drop id-2", "clear", "check"], self.run_it()[1])
@@ -1355,6 +1361,10 @@ class ModelKeyRun(unittest.TestCase):
         self.left(now=(2, "revoked"), old=(1, "active"), pending="yes", answers=self.NO_NEW)
         self.assertEqual(["prove id-2", "prove id-1", "restore", "drop id-2", "clear", "settle", "check"], self.run_it()[1])
         self.settled("id-1")
+        for days, stays, did in ((20, "id-1", ["restore", "drop id-2", "clear", "settle", "check"]), (4, "id-1", ["restore", "drop id-2", "clear", "settle", "check", "make"]), (0, "id-2", ["drop id-1", "settle", "check", "make"])):
+            self.left(now=(2, "active", 1), old=(1, "active", days), pending="yes", answers=self.NO_NEW)   # the new one ends soon
+            self.assertEqual(["prove id-2", "prove id-1", *did], self.run_it(code=0 if days == 20 else 1)[1])
+            self.settled(stays)
         self.left(now=(2, "active"), old=(1, "active"), pending="yes")
         self.assertEqual(["prove id-2", "drop id-1", "settle", "check"], self.run_it()[1])
         self.settled("id-2")
@@ -1413,13 +1423,11 @@ class ModelKeyRun(unittest.TestCase):
         self.assertEqual(["prove id-2", "restart"], self.run_it("renew", code=1)[1], "no third key before the second is settled")
 
     def test_a_backend_that_does_not_start_gets_the_old_key_back(self):
-        self.back((None, ("no_job", "restore"), ("no_job", "drop")))
+        """The new key stays valid until the backend runs with the old one again and can prove a call. Until it can, nothing is revoked."""
+        self.back((None, ("no_job", "restore")))
 
     def test_going_back_ends_early(self):
-        self.back((("no_job", "clear"), ("cut", ["restore", 0]), ("cut", ["restore", 1])))
-
-    def test_going_back_ends_in_the_cleanup(self):
-        self.back((("cut", ["clear", 0]), ("cut", ["drop", 0])))
+        self.back((("cut", ["restore", 0]), ("cut", ["restore", 1])))
 
     def back(self, faults):
         for fault in faults:
@@ -1429,14 +1437,36 @@ class ModelKeyRun(unittest.TestCase):
             if fault:
                 self.w.s[fault[0]] = fault[1]
             out, did = self.run_it("renew", code=1)
+            self.assertEqual(["id-1", "id-2"], self.w.active(), fault)
             if fault:
-                out, did = self.run_it(code=1 if "restart" in did and self.w.held("advisor-model")[1] == "id-2" else 0)
+                out, did = self.run_it(code=1)
             else:
-                self.assertIn("The old one is back in use and the new one is revoked", out)
-                self.assertEqual(["make", "switch", "restart", "prove id-1", "restore", "drop id-2", "clear", "restart", "settle"], did)
-            self.assertEqual("id-1", self.w.held("advisor-model")[1], (fault, out))
+                self.assertEqual(["make", "switch", "restart", "prove id-1", "restore", "restart"], did)
+            self.assertIn("So key id-2 is not revoked yet", out)
+            for _ in range(2):   # also when it is repeated
+                self.assertEqual((["id-1", "id-2"], "id-1", ["id-1", "id-2", "id-1"]), (self.w.active(), self.w.s["backend"], [self.w.held(n)[1] for n in NAMES]), fault)
+                self.assertEqual(["prove id-1", "restart"], self.run_it("renew", code=1)[1])
+
+    def test_going_back_when_the_backend_is_stopped_at_each_point(self):
+        """The displaced key is in advisor-model-next and the backend still runs with it."""
+        self.left(now=(1, "active"), next=(2, "active"), old=(1, "active"), pending="yes", backend="id-2", bad=["id-1"])
+        out, did = self.run_it(code=1)
+        self.assertIn("the backend does not start with it. Key id-2 is not revoked", out)
+        self.assertEqual((["prove id-1", "restart"], ["id-1", "id-2"]), (did, self.w.active()))
+
+    def test_the_cleanup_after_going_back(self):
+        """Without a backend nothing holds it up. It can end at any point."""
+        for fault in (None, ("no_job", "drop"), ("cut", ["drop", 0]), ("no_job", "clear"), ("cut", ["clear", 0]), ("no_job", "settle")):
+            self.left(now=(1, "active"), next=(2, "active"), old=(1, "active"), pending="yes")
+            if fault:
+                self.w.s[fault[0]] = fault[1]
+                self.run_it(code=1)
+                self.assertIn("id-1", self.w.active())
+                self.run_it()
+            else:
+                self.assertEqual(["prove id-1", "drop id-2", "clear", "settle", "check"], self.run_it()[1])
             self.settled("id-1")
-            self.assertEqual((["id-1"], "id-1"), (self.w.active(), self.w.s["backend"]), fault)
+            self.assertEqual(["id-1"], self.w.active())
 
     def test_the_first_key_when_the_backend_is_there(self):
         self.w.s["backend"] = ""

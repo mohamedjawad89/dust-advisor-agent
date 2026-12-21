@@ -10,8 +10,8 @@ In namespace dust-model, as dust-model-client, which can create keys and write a
   list      prints the ids of all working keys of this account
 In namespace dust-app, as model-key, which can read and write the three Secrets of the key, and nothing else:
   check     prints "result: ok", "result: renew" or "result: refused" for the key in use
-  prove     calls a model with the key named in ID, from any of the three: "result: ok", "result: short" when it works but
-            has less than 7 days left, or "result: no"
+  prove     calls a model with the key named in ID, from any of the three: "result: ok, days left: 20" or
+            "result: no"
   switch    advisor-model to advisor-model-previous, then advisor-model-next to advisor-model, marked as pending
   restore   advisor-model-previous back to advisor-model, and the key that was there to advisor-model-next
   clear     empties advisor-model-next
@@ -247,7 +247,7 @@ def prove():
         print("result: no")
         return
     end = moment(found[0][2])
-    print("result: " + ("ok" if end and (end - now()).days >= DAYS_LEFT else "short"))
+    print("result: ok, days left: %d" % (max((end - now()).days, 0) if end else 0))
 
 
 def switch():

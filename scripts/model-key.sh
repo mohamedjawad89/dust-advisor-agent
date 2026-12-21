@@ -9,7 +9,7 @@
 #   runs with it and the old key is revoked. advisor-model-previous: the old key, until it is revoked.
 # The old key works until then, so a restart at any moment finds a working key. Only keys named in these notes are revoked.
 set -euo pipefail
-W="${GATEWAY_WAIT_S:-5}" MODE="${1:-}" OURS=dust-install models="" SEEN=" "   # SEEN: what this run found out about keys
+W="${GATEWAY_WAIT_S:-5}" MODE="${1:-}" OURS=dust-install models="" SEEN=" " RESTARTED=""   # SEEN: the days left of each key this run has tried
 fail() { echo "FAILED: $*"; exit 1; }
 command -v jq >/dev/null || fail "jq is missing"
 idle() {   # $1 namespace. One Job at a time: its fixed name is the lock. A finished one is removed
@@ -60,30 +60,40 @@ look() {   # how far the renewal is: the notes of the three Secrets in one readi
 }
 backend() { oc get deployment advisor -n dust-app --ignore-not-found -o name; }
 restart_backend() {
-  local there; there="$(backend)" || fail "cannot look for the backend"
+  local there
+  [ -z "$RESTARTED" ] || [ "$RESTARTED" != "$NOW" ] || return 0   # this run has done it with this key
+  there="$(backend)" || fail "cannot look for the backend"
   [ -n "$there" ] || { echo "the backend is not installed yet"; return 0; }
-  oc rollout restart deployment/advisor -n dust-app >/dev/null && oc rollout status deployment/advisor -n dust-app --timeout=300s
+  oc rollout restart deployment/advisor -n dust-app >/dev/null && oc rollout status deployment/advisor -n dust-app --timeout=300s && RESTARTED="$NOW"
 }
 # The backend is ready also when no model answers it, so a restart proves nothing about the key. Until it has a check of
 # its own that makes a call, the old key is not revoked while there is a backend.
 backend_answers() { local there; there="$(backend)" || return 1; [ -z "$there" ]; }
 
 # Notes can be old. So a key takes over, and another one is revoked, only after a call in this run showed which one works.
-proven() {   # $1 id of a key in one of the three Secrets: a model answers it. $2 long: and it has 7 days or more left
+# While both work, the one with 7 days or more is kept, the newer one first. If neither has that, the one that lasts longer.
+left() {   # $1 id of a key in one of the three Secrets. LEFT: its days, or -1 when no model answers it
+  LEFT=-1
+  [ -n "$1" ] || return 0
   case "$SEEN" in *" $1="*) ;; *)
     job dust-app prove "$1" || fail "it is not known whether key $1 works. Nothing more is changed"
-    case "$OUT" in *"result: ok"*) SEEN="$SEEN$1=ok ";; *"result: short"*) SEEN="$SEEN$1=short ";; *) SEEN="$SEEN$1=no ";; esac;;
+    if [[ "$OUT" =~ "result: ok, days left: "([0-9]+) ]]; then SEEN="$SEEN$1=${BASH_REMATCH[1]} "; else SEEN="$SEEN$1=-1 "; fi;;
   esac
-  case "$SEEN" in *" $1=ok "*) return 0;; *" $1=short "*) [ "${2:-}" != long ];; *) return 1;; esac
+  LEFT="${SEEN#* $1=}"; LEFT="${LEFT%% *}"
+}
+works() { left "$1"; [ "$LEFT" -ge 0 ]; }
+better() {   # $1 the newer key, $2 the older one: whether the newer one is to be kept
+  local newer
+  left "$1"; newer=$LEFT
+  [ "$newer" -ge 0 ] || return 1
+  [ "$newer" -lt 7 ] || return 0
+  left "$2"; [ "$newer" -ge "$LEFT" ]
 }
 gone() { job dust-model state "$1" || return 1; case "$OUT" in *"result: gone"*) return 0;; *) return 1;; esac; }
 takes_over() {   # whether the key in advisor-model-next is to be used. If not, it can be revoked. Stops when neither is safe
-  if [ -z "$PENDING" ]; then
-    [ "$TESTED" = yes ] || return 1
-    if proven "$NEXT" long; then return 0; fi
-  fi   # else a return to the older key was cut short, and that one is in advisor-model
-  if [ -n "$NOW" ] && proven "$NOW"; then return 1; fi
-  if proven "$NEXT"; then return 0; fi
+  [ "$TESTED" = yes ] || [ -n "$PENDING" ] || return 1
+  if better "$NEXT" "$NOW"; then return 0; fi
+  if works "$NOW"; then return 1; fi
   gone "$NEXT" || fail "no model answers a call with a key that is there, so none is changed or revoked. Try again when the models answer"
   return 1
 }
@@ -92,21 +102,26 @@ recover() {   # brings what the notes show to its end. Afterwards one key is in 
   look
   if [ -n "$NEXT" ]; then
     if [ "$NEXT" = "$NOW" ]; then job dust-app clear || fail "Secret advisor-model-next could not be emptied"
+    elif [ -n "$PENDING" ] && works "$NOW"; then   # on the way back: the backend may still run with the key in advisor-model-next
+      restart_backend || fail "the older key $NOW is in place again, but the backend does not start with it. Key $NEXT is not revoked"
+      backend_answers || fail "the older key $NOW is in use again, but it is not proven that the backend can call a model with it. So key $NEXT is not revoked yet"
+      drop_next
     elif takes_over; then job dust-app switch || fail "the new key was not put in place completely"
-    else
-      job dust-model drop "$NEXT" || fail "a key that is not used could not be revoked: $NEXT"
-      job dust-app clear || fail "Secret advisor-model-next could not be emptied"
-    fi
+    else drop_next; fi
     look
   fi
   if [ -n "$PENDING" ] || [ -n "$OLD" ]; then finish; fi
 }
+drop_next() {
+  job dust-model drop "$NEXT" || fail "a key that is not used could not be revoked: $NEXT"
+  job dust-app clear || fail "Secret advisor-model-next could not be emptied"
+}
 finish() {
   local lost=""
-  if [ -n "$OLD" ] && [ "$OLD" != "$NOW" ] && ! proven "$NOW"; then
-    if proven "$OLD"; then
-      job dust-app restore || fail "no model answers the new key, and the old one could not be put back"
-      echo "no model answers the new key, so the old one is used again"
+  if [ -n "$OLD" ] && [ "$OLD" != "$NOW" ] && ! better "$NOW" "$OLD"; then
+    if works "$OLD"; then
+      job dust-app restore || fail "the new key does not work or ends sooner, and the old one could not be put back"
+      echo "the new key does not work or ends sooner, so the old one is used again"
       recover; return
     fi
     gone "$OLD" || fail "no model answers a call with the new key or the old one, so none is changed or revoked. Try again when the models answer"
@@ -114,7 +129,7 @@ finish() {
   fi
   if ! restart_backend; then
     [ -n "$OLD" ] && [ "$OLD" != "$NOW" ] || fail "the backend does not start, and there is no older key to go back to"
-    proven "$OLD" || fail "the backend does not start with the new key. No model answers the old one, so the new one stays"
+    works "$OLD" || fail "the backend does not start with the new key. No model answers the old one, so the new one stays"
     job dust-app restore || fail "the backend does not start with the new key, and the old one could not be put back"
     recover
     fail "the backend does not start with the new key. The old one is back in use and the new one is revoked"
@@ -149,7 +164,7 @@ if [ "$MODE" != renew ]; then
   esac
 fi
 job dust-model make || fail "there is no new key. The one in use has not changed"
-look; SEEN="$SEEN$NEXT=ok "   # make has just called a model with it
+look; SEEN="$SEEN$NEXT=7 "   # make has just called a model with it, and it has 7 days or more
 recover
 look
 [ -n "$NOW" ] && [ -z "$NEXT$OLD$PENDING" ] || fail "the renewal is not complete. Run this step again"
