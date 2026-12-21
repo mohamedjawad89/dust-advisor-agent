@@ -65,7 +65,7 @@ public class AdvisorResource {
     @Path("ask")
     @Consumes(MediaType.APPLICATION_JSON)
     public ObjectNode ask(JsonNode body) {
-        return advisor.ask(body);
+        return advisor.ask(body, request.<Caller>get(SignIn.CALLER).name());
     }
 
     @GET

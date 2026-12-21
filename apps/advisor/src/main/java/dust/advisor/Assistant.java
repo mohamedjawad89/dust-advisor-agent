@@ -30,8 +30,8 @@ final class Assistant {
     record Limits(Duration total, Duration first, Duration second) {
     }
 
-    /** What became of a question. calls are those of the model that ended it. text only with the outcome ANSWER. */
-    record Outcome(Kind kind, Model model, String modelInReply, List<AnswerCheck.Part> text, Answer calls, List<Failure> failures, int rounds, int toolCalls) {
+    /** What became of a question. calls are those of the model that ended it. text only with ANSWER and RECORDED. */
+    record Outcome(Kind kind, String model, String modelInReply, List<AnswerCheck.Part> text, Answer calls, List<Failure> failures, int rounds, int toolCalls) {
     }
 
     enum Kind {
@@ -42,7 +42,9 @@ final class Assistant {
         /** The model says that the question is not about the demo. */
         OUTSIDE,
         /** No model gave a usable answer. */
-        UNAVAILABLE
+        UNAVAILABLE,
+        /** No model gave a usable answer, but there is one from earlier. */
+        RECORDED
     }
 
     record Failure(int model, String word, int status) {
@@ -125,7 +127,7 @@ final class Assistant {
     }
 
     /** start makes a fresh set of tool calls, all on the same snapshot. flight is one of the schedule, or null. */
-    Outcome ask(String question, String flight, AnswerCheck check, Supplier<Answer> start) {
+    Outcome ask(String question, String flight, AnswerCheck check, Supplier<Answer> start, Trace trace) {
         long end = System.nanoTime() + limits.total().toNanos();
         Budget budget = new Budget();
         List<Failure> failures = new ArrayList<>();
@@ -143,10 +145,12 @@ final class Assistant {
                 continue;
             }
             Model.Failed why;
+            long began = trace.now();
             // The time covers all of it: connecting, the last byte of a reply, the tools and the check.
-            Future<Outcome> running = threads.submit(() -> converse(model, question, flight, check, start.get(), mine));
+            Future<Outcome> running = threads.submit(() -> converse(model, question, flight, check, start.get(), mine, trace));
             try {
                 Outcome o = running.get(time, TimeUnit.NANOSECONDS);
+                trace.step("attempt", model.label, began, "ok", null);
                 return new Outcome(o.kind(), o.model(), o.modelInReply(), o.text(), o.calls(), failures, o.rounds(), o.toolCalls());
             } catch (TimeoutException e) {
                 running.cancel(true);
@@ -157,6 +161,7 @@ final class Assistant {
                 why = new Model.Failed("timeout");
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof Refused r) {
+                    trace.step("attempt", model.label, began, r.code, null);
                     throw r;   // the tool server or the replay, not the model: another model cannot help
                 }
                 if (!(e.getCause() instanceof Model.Failed f)) {
@@ -166,13 +171,14 @@ final class Assistant {
             }
             LOG.warnf("%s model: %s%s", i == 0 ? "first" : "second", why.word, why.status == 0 ? "" : ", status " + why.status);
             failures.add(new Failure(i, why.word, why.status));
+            trace.step("attempt", model.label, began, why.word, null);
             budget = mine.copy();
         }
         Budget used = budget.copy();
         return new Outcome(Kind.UNAVAILABLE, null, null, null, null, failures, used.rounds, used.calls);
     }
 
-    private Outcome converse(Model model, String question, String flight, AnswerCheck check, Answer answer, Budget budget) throws Model.Failed, InterruptedException {
+    private Outcome converse(Model model, String question, String flight, AnswerCheck check, Answer answer, Budget budget, Trace trace) throws Model.Failed, InterruptedException {
         ArrayNode messages = json.createArrayNode();
         messages.addObject().put("role", "system").put("content", flight == null ? INSTRUCTIONS : INSTRUCTIONS + "\nSelected flight: " + flight + "\n");
         messages.addObject().put("role", "user").put("content", question);
@@ -186,14 +192,19 @@ final class Assistant {
                 throw new Model.Failed("too_long");
             }
             budget.round();
-            JsonNode reply = model.post(body), message = reply.path("choices").path(0).path("message");
+            long began = trace.now();
+            JsonNode reply = model.post(body);
+            trace.step("model", model.label, began, "ok", null);
+            JsonNode message = reply.path("choices").path(0).path("message");
             List<ToolCall> calls = calls(reply, message);
             String said = message.path("content").textValue();
             if (calls.isEmpty()) {
                 if (said.strip().equals(OUTSIDE)) {
                     return done(Kind.OUTSIDE, model, reply, null, answer, budget);
                 }
+                began = trace.now();
                 AnswerCheck.Result r = check.check(said, answer.evidence());
+                trace.step("check", "answer check", began, r.problem() == null ? "accepted" : "refused", null);
                 if (r.problem() == null) {
                     return done(Kind.ANSWER, model, reply, r.parts(), answer, budget);
                 }
@@ -210,6 +221,9 @@ final class Assistant {
                 throw new Model.Failed("invalid_tool_call");
             }
             corrected |= invalid;
+            if (invalid) {
+                trace.step("tool", "not run", trace.now(), "invalid_tool_call", null);   // the names are text of the model
+            }
             if (!invalid) {
                 budget.toolCalls(calls.size());   // before any of them runs
             }
@@ -218,7 +232,7 @@ final class Assistant {
                 asked.withArray("tool_calls").addObject().put("id", c.id()).put("type", "function").putObject("function").put("name", c.tool()).put("arguments", c.arguments());
             }
             for (ToolCall c : calls) {
-                ObjectNode content = invalid ? json.createObjectNode().put("error", c.problem() == null ? "not run, because another call was wrong" : c.problem()) : run(c, answer);
+                ObjectNode content = invalid ? json.createObjectNode().put("error", c.problem() == null ? "not run, because another call was wrong" : c.problem()) : run(c, answer, trace);
                 messages.addObject().put("role", "tool").put("tool_call_id", c.id()).put("content", content.toString());
             }
         }
@@ -226,15 +240,17 @@ final class Assistant {
 
     private static Outcome done(Kind kind, Model model, JsonNode reply, List<AnswerCheck.Part> text, Answer answer, Budget budget) {
         Budget used = budget.copy();
-        return new Outcome(kind, model, reply.path("model").textValue(), text, answer, null, used.rounds, used.calls);
+        return new Outcome(kind, model.label, reply.path("model").textValue(), text, answer, null, used.rounds, used.calls);
     }
 
     /** Runs one tool and returns what the model sees: everything but the snapshot. */
-    private ObjectNode run(ToolCall c, Answer answer) throws InterruptedException {
+    private ObjectNode run(ToolCall c, Answer answer, Trace trace) throws InterruptedException {
         if (Thread.interrupted()) {
             throw new InterruptedException();
         }
+        long began = trace.now();
         JsonNode result = answer.call(c.tool(), c.parsed());
+        trace.step("tool", c.tool(), began, result.path("status").asText(), c.parsed());
         ObjectNode out = json.createObjectNode();
         if (result.path("status").asText().equals("error")) {
             return out.put("error", result.path("error").path("message").asText());

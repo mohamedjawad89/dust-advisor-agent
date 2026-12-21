@@ -127,6 +127,15 @@ class SignIn(unittest.TestCase):
         self.assertEqual((200, None), self.ask(presenter, "/api/reset", {"session_epoch": epoch}))
         self.assertGreater(self.epoch(), epoch)
 
+    def test_the_limit_is_for_each_person(self):
+        self.start()
+        for i in range(5):
+            self.assertEqual((200, None), self.ask("ann" + AT, "/api/ask", {"question": "Why?"}))
+        self.assertEqual((400, "bad_request"), self.ask("ann" + AT, "/api/ask", {}))
+        self.assertEqual((429, "too_fast"), self.ask("ann" + AT, "/api/ask", {"question": "Why?"}))
+        self.assertEqual((200, None), self.ask("pat" + AT, "/api/ask", {"question": "Why?"}))
+        self.assertNotIn("ann", self.a.log())
+
     def test_requests_from_other_sites(self):
         self.start()
         epoch, who = self.epoch(), "pat" + AT

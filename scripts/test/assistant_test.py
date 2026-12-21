@@ -83,6 +83,7 @@ def case(*primary, fallback=None):
 
 LOOK = reply(calls=[("flight_risk_score", {"flight": "SND 214"})])
 GOOD = reply("SND 214 is {{e4}}, with a score of {{e3}}.")
+GOOD_WITHOUT_TOOLS = reply("SND 214 is {{e4}}.")
 OWN_NUMBER = reply("SND 214 is {{e4}}, with a score of 0.98.")
 
 
@@ -190,6 +191,60 @@ class Assistant(unittest.TestCase):
             for bad in ({}, {"question": ""}, {"question": 1}, {"question": "x" * 501}, {"question": "a\u0000b"}, {"question": "x", "other": 1}, {"question": "x", "flight": "SND 999"}, {"question": "x", "flight": None}, []):
                 self.assertEqual(400, a.call("/api/ask", bad)[0], bad)
 
+    def test_a_recorded_answer(self):
+        good = {"question": QUESTION, "scenario_version": check.sample_day()["scenario_version"], "replay_time": "2026-04-15T11:00:00+03:00", "rule_version": "1.0", "model": "Label", "model_in_reply": "fake-granite",
+                "calls": [{"tool": "flight_risk_score", "arguments": {"flight": "SND 214"}}], "text": GOOD["body"]["choices"][0]["message"]["content"]}
+        others = [dict(good, **{k: v}) for k, v in (("question", QUESTION + " "), ("scenario_version", "0"), ("replay_time", "2026-04-15T11:15:00+03:00"), ("rule_version", "1.1"), ("text", "SND 214 is {{e4}}, with a score of 0.98."))]
+        down = {"status": 503, "body": {}}
+        with tempfile.TemporaryDirectory() as folder:
+            for entries, outcome in (([good], "recorded"), (others[:4], "unavailable"), (others[4:], "unavailable")):
+                path = os.path.join(folder, "recorded.json")
+                pathlib.Path(path).write_text(json.dumps({"answers": entries}))
+                _, out, asked, log, _ = self.play(case(down, fallback=[down]), ADVISOR_RECORDED_FILE=path)
+                self.assertEqual((outcome, ["primary", "fallback"], ["server_error"] * 2), (out["outcome"], asked, [f["reason"] for f in out["failed"]]))
+                self.assertEqual(outcome, self.traces(log)[0]["outcome"])
+                if outcome == "recorded":
+                    self.assertEqual(("Recorded answer", "Label", "fake-granite"), (out["message"], out["model"], out["model_in_reply"]))
+                    self.assertEqual("SND 214 is red, with a score of 0.98.", "".join(p["text"] for p in out["text"]))
+                    self.assertEqual([], check.check_calls(out["calls"]))
+                else:
+                    self.assertEqual((["The assistant is unavailable.", []]), [out["message"], out["calls"]])
+                    self.assertNotIn("text", out)
+            pathlib.Path(path).write_text(json.dumps({"answers": [good]}))
+            _, out, _, _, _ = self.play(case(GOOD_WITHOUT_TOOLS, GOOD_WITHOUT_TOOLS), ADVISOR_RECORDED_FILE=path)
+            self.assertEqual("withheld", out["outcome"], "a recording is only for when no model answers")
+
+    @staticmethod
+    def traces(log):
+        return [json.loads(line[line.index("{"):]) for line in log.splitlines() if "[dust.trace]" in line]
+
+    def test_the_trace(self):
+        look = reply(calls=[("flight_risk_score", {"flight": "SND 214"}), ("search_ops_manual", {"query": "delay dust arrival"})])
+        _, out, _, log, _ = self.play(case({"status": 503, "body": {}}, fallback=[look, OWN_NUMBER, GOOD]), ask={"question": QUESTION, "flight": "SND 214"})
+        t, = self.traces(log)
+        self.assertEqual((out["snapshot"], out["snapshot"]["request_id"], "answer", out["model"], out["model_in_reply"], 4, 2, "SND 214"),
+                         tuple(t[k] for k in ("snapshot", "request_id", "outcome", "model", "model_in_reply", "rounds", "tool_calls", "selected_flight")))
+        self.assertEqual([("attempt", "server_error"), ("model", "ok"), ("tool", "ok"), ("tool", "ok"), ("model", "ok"), ("check", "refused"), ("model", "ok"), ("check", "accepted"), ("attempt", "ok")],
+                         [(s["kind"], s["result"]) for s in t["steps"]])
+        self.assertEqual([{"flight": "SND 214"}, {"query": "not kept"}], [s["arguments"] for s in t["steps"] if "arguments" in s])
+        self.assertTrue(all(0 <= s["start_ms"] <= s["end_ms"] <= t["took_ms"] for s in t["steps"]))
+        for word in (QUESTION, "delay dust arrival", "with a score"):
+            self.assertNotIn(word, log)
+        _, _, _, log, _ = self.play(case(reply(calls=[("made_up_tool", {})]), reply("OUTSIDE")))
+        t, = self.traces(log)
+        self.assertEqual(("outside", "invalid_tool_call"), (t["outcome"], t["steps"][1]["result"]))
+        self.assertNotIn("made_up_tool", log)
+
+    def test_a_second_question_while_the_first_one_runs(self):
+        with fake_endpoint.Kit(case(dict(LOOK, wait_seconds=1.5), GOOD)) as kit, advisor(kit.settings(), kit.cert) as a, ThreadPoolExecutor(1) as pool:
+            first = pool.submit(a.call, "/api/ask", {"question": QUESTION})
+            time.sleep(0.7)
+            status, out = a.call("/api/ask", {"question": QUESTION})
+            self.assertEqual((429, "one_at_a_time"), (status, out["error"]))
+            self.assertEqual("answer", first.result()[1]["outcome"])
+            self.assertEqual(2, len(kit.log()), "the second question never reached the model")
+            self.assertEqual(200, a.call("/api/ask", {"question": QUESTION})[0], "and then there is a place again")
+
     def test_a_certificate_that_is_not_trusted(self):
         with fake_endpoint.Kit(case(GOOD)) as kit, fake_endpoint.Kit(case(GOOD)) as other:
             for cert in (None, other.cert):
@@ -214,6 +269,7 @@ class Assistant(unittest.TestCase):
             mine.process.wait()
             status, out = a.call("/api/ask", {"question": QUESTION})
             self.assertEqual((503, "tools_unavailable", 1), (status, out["error"], len(kit.log())), "another model cannot help")
+            self.assertEqual("tools_unavailable", self.traces(a.log())[0]["outcome"])
 
 
 class Line(unittest.TestCase):

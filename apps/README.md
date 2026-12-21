@@ -61,6 +61,7 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 - `answer`: checked. `text` holds the parts, and each value has its `evidence_id`.
 - `withheld`: the check refused the text twice, or no turn was left. No text is given.
 - `outside`: the model says that the question is not about the demo. The page shows a fixed sentence.
+- `recorded`: no model gave a usable answer, and one from earlier is shown. The page keeps the label "Recorded answer".
 - `unavailable`: no model gave a usable answer. `failed` has a fixed word for each.
 
 `calls` holds the tool calls with their results, as in the contract. A reset in the meantime gives HTTP 409, and a tool server that does not answer gives 503.
@@ -70,7 +71,13 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 - A request to a model is never repeated and no redirect is followed. Certificates are always checked.
 - `ADVISOR_ENDPOINT`, `ADVISOR_KEY`, `ADVISOR_MODEL` and `ADVISOR_MODEL_LABEL` (the name on the screen) set the model, `ADVISOR_FALLBACK_*` a second one, and `ADVISOR_CA_FILE` the authorities to trust.
 - It has only talked to the fake provider in `scripts/test/model-kit/`, never to a real model.
-- Not there yet: limits for each user and recorded answers.
+- A request of more than 24,000 characters is not sent. That stands for 8,000 tokens and is an estimate, not a count: the tokens are counted at the gateway.
+
+**Limits.** Each person: one question at a time, five a minute. All together: three at a time, 200 in 24 hours. Then the answer is HTTP 429 with `one_at_a_time`, `too_fast`, `busy` or `day_limit`. Every question that was let in counts, also one that is not about the demo. A restart starts the count again; the gateway keeps its own.
+
+**Recorded answers** are in `advisor/src/main/resources/recorded-answers.json`. There is none yet, because no real model has been asked. An entry holds `question`, `scenario_version`, `replay_time`, `rule_version`, `model`, `model_in_reply`, `calls` (tool and arguments, in order) and `text` with the references of the model. It is shown only when the first four are the same as now. Its tools are called again and its text is checked again, so it never brings a value of its own. `ADVISOR_RECORDED_FILE` names another file.
+
+**Trace.** One line of JSON in the log for each question, from the logger `dust.trace`: the snapshot, the models, each request, tool call and check with its times, and what came out. It holds no key, no name of a person, no question and no text of an answer.
 
 ## The check of an answer
 

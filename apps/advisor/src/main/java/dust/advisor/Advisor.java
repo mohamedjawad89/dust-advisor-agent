@@ -2,8 +2,11 @@ package dust.advisor;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,24 +24,32 @@ public class Advisor {
             Assistant.Kind.ANSWER, "Numbers matched to tool results",
             Assistant.Kind.WITHHELD, "Explanation withheld: check failed",
             Assistant.Kind.OUTSIDE, "I can only answer questions about the sample flights and the sample dust storm.",
-            Assistant.Kind.UNAVAILABLE, "The assistant is unavailable.");
+            Assistant.Kind.UNAVAILABLE, "The assistant is unavailable.",
+            Assistant.Kind.RECORDED, "Recorded answer");
+    private static final Logger TRACES = Logger.getLogger("dust.trace");
     private final ObjectMapper json;
     private final ToolServer tools;
     private final String ruleVersion;
     private final Assistant assistant;
+    private final Recorded recorded;
+    private final Limiter limiter = new Limiter(System::nanoTime);
+    private final Consumer<ObjectNode> traces;
     private volatile ReplaySession session;
 
     @Inject
     public Advisor(ObjectMapper json, @ConfigProperty(name = "dust.tools-url") String toolsUrl, @ConfigProperty(name = "dust.rule-version") String ruleVersion,
-            Assistant assistant) {
-        this(json, new HttpToolServer(json, toolsUrl), ruleVersion, assistant);
+            Assistant assistant, @ConfigProperty(name = "advisor.recorded-file") Optional<String> recordedFile) {
+        this(json, new HttpToolServer(json, toolsUrl), ruleVersion, assistant, Recorded.read(json, recordedFile), t -> TRACES.info(t));
     }
 
-    Advisor(ObjectMapper json, ToolServer tools, String ruleVersion, Assistant assistant) {
+    /** traces gets what happened during each question. It must not wait for anything. */
+    Advisor(ObjectMapper json, ToolServer tools, String ruleVersion, Assistant assistant, Recorded recorded, Consumer<ObjectNode> traces) {
         this.json = json;
         this.tools = tools;
         this.ruleVersion = ruleVersion;
         this.assistant = assistant;
+        this.recorded = recorded;
+        this.traces = traces;
     }
 
     /** The session, made on first use: the tool server may start later than this service. */
@@ -107,8 +118,11 @@ public class Advisor {
         return out;
     }
 
-    /** Asks the assistant about the present moment. Takes {"question": ..., "flight": ...}, the flight only if one is selected. */
-    ObjectNode ask(JsonNode body) {
+    /**
+     * Asks the assistant about the present moment. Takes {"question": ..., "flight": ...}, the flight only if one is
+     * selected. user is for the limits.
+     */
+    ObjectNode ask(JsonNode body, String user) {
         String question = body == null ? null : body.path("question").textValue(), flight = body == null ? null : body.path("flight").textValue();
         if (question == null || question.isBlank() || question.length() > LONGEST_QUESTION || question.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n') || body.size() != (body.has("flight") ? 2 : 1)) {
             throw Refused.badRequest("Send a question of at most " + LONGEST_QUESTION + " characters, if you like the selected flight, and nothing else.");
@@ -117,11 +131,33 @@ public class Advisor {
         if (body.has("flight") && (flight == null || !s.scenario().flights().contains(flight))) {
             throw Refused.badRequest("There is no such flight in the schedule.");
         }
+        Trace trace = new Trace();
         Snapshot snapshot = s.freeze();
-        Assistant.Outcome o = assistant.ask(question, flight, new AnswerCheck(s.scenario()), () -> new Answer(json, s, tools, snapshot));
+        limiter.enter(user);
+        Assistant.Outcome o = null;
+        String ended = "failed";
+        try {
+            AnswerCheck check = new AnswerCheck(s.scenario());
+            o = assistant.ask(question, flight, check, () -> new Answer(json, s, tools, snapshot), trace);
+            if (o.kind() == Assistant.Kind.UNAVAILABLE) {
+                o = recorded.instead(o, question, check, new Answer(json, s, tools, snapshot), trace);
+            }
+            ObjectNode out = show(o, s, snapshot);
+            ended = out.get("outcome").textValue();
+            return out;
+        } catch (Refused e) {
+            ended = e.code;
+            throw e;
+        } finally {
+            limiter.leave(user);
+            traces.accept(trace.finish(json, snapshot, flight, ended, o));
+        }
+    }
+
+    private ObjectNode show(Assistant.Outcome o, ReplaySession s, Snapshot snapshot) {
         ObjectNode out = frame(snapshot).put("outcome", o.kind().name().toLowerCase(Locale.ROOT)).put("message", MESSAGES.get(o.kind()));
         if (o.model() != null) {
-            out.put("model", o.model().label).put("model_in_reply", o.modelInReply());
+            out.put("model", o.model()).put("model_in_reply", o.modelInReply());
         }
         if (o.text() != null) {
             ArrayNode text = out.putArray("text");
