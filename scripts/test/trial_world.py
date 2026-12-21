@@ -78,6 +78,57 @@ def tries(w, account):
     return "\n".join(out[:-1] if w.get("fault") == "tries end early" else out) + "\n"
 
 
+def note_of(objects, name, note):
+    return objects["secret dust-app " + name]["metadata"]["annotations"].get("dust/" + note, "")
+
+
+def make_key(w, objects, args):
+    """scripts/model-key.sh, as far as its caller sees it. That it does so is tested in install_test.py (ModelKeyRun)."""
+    import base64
+
+    def put(name, key_id="", pending=""):
+        value = base64.b64encode(("sk-oai-SECRET-of-" + key_id).encode()).decode() if key_id else ""
+        objects["secret dust-app " + name] = {"metadata": {"name": name, "annotations": {"dust/key-id": key_id, "dust/key-pending": pending}}, "data": {"key": value}}
+
+    def new():
+        w["made"] = w.get("made", 0) + 1
+        w["gateway_keys"].append("id-%d" % (w["made"] + 10))
+        w["order"].append("key")
+        return w["gateway_keys"][-1]
+
+    names = ("advisor-model", "advisor-model-next", "advisor-model-previous")
+    for name in names:
+        if "secret dust-app " + name not in objects:
+            put(name)
+    objects.setdefault("pod dust-trial trial-model-1", {"metadata": {"name": "trial-model-1"}, "status": {"containerStatuses": [{"name": "service", "state": {"running": {}}, "restartCount": 0}]}})
+    now, after, old = (note_of(objects, n, "key-id") for n in names)
+    backend = objects.get("deployment dust-app advisor")
+    if not now:
+        put(names[0], new())
+        return 0, "the new gateway key is in use\n"
+    if args == ["renew"]:
+        if w.get("fault") == "no new key":
+            return 1, "  make: FAILED: the gateway gave no key (status 500)\nFAILED: there is no new key\n"
+        assert backend["spec"]["template"]["spec"]["containers"][0]["env"][3] == {"name": "ONLY", "value": "mark-of-" + now}
+        key_id = new()
+        put(names[2], now)
+        if w.get("fault") == "renewal goes well":
+            put(names[0], key_id, "yes")
+            return 1, "  switch: done\nFAILED: the new key is in use, but it is not proven\n"
+        if w.get("fault") == "old key is lost":
+            put(names[0], key_id, "yes")
+        put(names[1], key_id)
+        return 1, "  switch: done\n  restore: done\nFAILED: the older key is in use again, but it is not proven\n"
+    if backend:
+        return 1, "FAILED: not proven\n"
+    if after or old:
+        w["gateway_keys"] = [k for k in w["gateway_keys"] if k == now or k not in (after, old)]
+        put(names[0], now), put(names[1]), put(names[2])
+    if w.get("fault") == "a key too many" and args == [] and after:
+        new()
+    return 0, "the present key works and is kept\n"
+
+
 def oc(w, args, stdin):
     a, objects = " ".join(args), w["objects"]
     ns = args[args.index("-n") + 1] if "-n" in args else ""
@@ -138,6 +189,8 @@ def oc(w, args, stdin):
                         objects["secret %s maas-upstream-main-0123456789" % KEYNS] = {"metadata": {"name": "maas-upstream-main-0123456789"}}
                     if fault == "restart":
                         w["pod"] = "trial-model-2/0 "
+                if d["metadata"]["name"] == "trial-watch":
+                    d["holds"] = note_of(objects, "advisor-model-next", "key-id")
                 if d["metadata"]["name"] == "trial-refused":
                     pod = d["spec"]["template"]["spec"]
                     account = "%s/%s" % (d["metadata"]["namespace"], pod["serviceAccountName"])
@@ -155,16 +208,37 @@ def oc(w, args, stdin):
         d["metadata"].setdefault("annotations", {}).update(x.split("=", 1) for x in words[3:])
         w["order"].append("note " + " ".join(words[3:]))
         return (1 if w.get("fault") == "no notes" else 0), ""
-    if a == "make-key":   # scripts/model-key.sh
-        w["gateway_keys"].append("id-%d" % (len(w["order"]) + 10))
-        w["order"].append("key")
+    if words[0] == "make-key":
+        return make_key(w, objects, words[1:])
+    if words[0] == "api-resources":
+        return (1 if w.get("fault") == "no kinds" else 0), "pods\nevents\nsecrets\nconfigmaps\njobs.batch\npackagemanifests.packages.operators.coreos.com\n"
+    if words[0] == "get" and "," in words[1]:   # key_search.py
+        assert "packagemanifests" not in a
+        return 0, json.dumps({"items": [{**d, "kind": k.split(" ")[0].capitalize()} for k, d in objects.items() if k.split(" ")[1] == ns]})
+    if words[0] == "scale":
+        objects["deployment dust-app advisor"]["spec"]["replicas"] = int(a[-1])
         return 0, ""
+    if a.startswith("get pods") and "app=advisor" in a:
+        d = objects.get("deployment dust-app advisor")
+        return 0, "pod/advisor-1\n" if d and d["spec"]["replicas"] else ""
+    if a.startswith("logs pod/advisor-"):
+        used = note_of(objects, "advisor-model", "key-id")
+        good = used in w["gateway_keys"] and w.get("fault") != "cold start fails"
+        return 0, json.dumps({"what": "client", "mark": "mark-of-" + used, "is": "answered" if good else "not answered", "status": 200 if good else 401}) + "\n"
+    if a.startswith("logs job/trial-watch"):
+        d = objects.get("job dust-app trial-watch")
+        if not d:
+            return 1, ""
+        if w.get("fault") == "new key does not work":
+            return 0, json.dumps({"what": "watch", "is": "unclear"}) + "\n"
+        end = [] if d["holds"] in w["gateway_keys"] else ["still works" if w.get("fault") == "revoked key works on" else "refused"]
+        return 0, "".join(json.dumps({"what": "watch", "is": x}) + "\n" for x in ["works"] + end)
     if words[0] == "start-build":
         return (1 if w.get("fault") == "build" else 0), ""
     if words[0] == "rollout":
         return 0, ""
     if a.startswith("logs pod/"):
-        return 0, "".join(json.dumps(x) + "\n" for x in w["log"])
+        return 0, w.get("leak", "") if "gateway" in words[1] else "".join(json.dumps(x) + "\n" for x in w["log"])
     if a.startswith("logs job/"):
         return 0, objects["job %s %s" % (ns, words[1][4:])]["log"]
     if a.startswith("get pods"):
@@ -186,6 +260,8 @@ def oc(w, args, stdin):
         form = args[args.index("-o") + 1]
         cell = lambda d, *path: str(d["metadata"].get(path[0], "") if len(path) == 1 else d["metadata"].get(path[0], {}).get(path[1], ""))
         note = lambda d, n: cell(d, "annotations", "dust/" + n)
+        if "dust/key-id" in form:
+            return 0, "".join("%s|%s|%s\n" % (n, note_of(objects, n, "key-id"), note_of(objects, n, "key-pending")) for n in names)
         owner = "{.metadata.labels.app\\.kubernetes\\.io/managed-by}"
         if form.startswith("jsonpath={range .items[*]}"):
             row = form[len("jsonpath={range .items[*]}"):-len('{"\\n"}{end}')]
@@ -204,6 +280,8 @@ def oc(w, args, stdin):
                 return 0, note(found[0], n) if found else ""
         if form == "name":
             return 0, "".join("%s/%s\n" % (kind, d["metadata"]["name"]) for d in found)
+        if form == "json" and not names:
+            return 0, json.dumps({"items": found})
         if form == "json":
             return (0, json.dumps(found[0])) if found else (1, "")
         if "annotations.dust/trial" in form:

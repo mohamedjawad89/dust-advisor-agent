@@ -19,7 +19,7 @@ printf '{"kind": "CronJob", "metadata": {"name": "model-key", "namespace": "dust
 python3 scripts/model-objects.py | oc apply -f -
 """
 STUB_KEY = """#!/usr/bin/env bash
-oc make-key
+oc make-key "$@"
 """
 
 
@@ -45,7 +45,9 @@ class Runner(unittest.TestCase):
                 f.write(text)
             os.chmod(path, 0o755)
         gateway = {"kind": "Gateway", "metadata": {"name": "maas-default-gateway"}}
-        self.world = {"objects": {"gateway openshift-ingress maas-default-gateway": gateway}, "log": [{"n": 0, "what": "ready"}], "arrivals": 0, "pod": "trial-model-1/0 ", "gateway_keys": [], "limits": [], "used": {}, "order": [], "count": 0, "calls": []}
+        places = {"namespace  " + n: {"kind": "Namespace", "metadata": {"name": n}} for n in ("models-as-a-service", "openshift-ingress", "redhat-ai-gateway-infra", "kuadrant-system")}
+        places["pod openshift-ingress gateway-1"] = {"kind": "Pod", "metadata": {"name": "gateway-1"}, "status": {"containerStatuses": [{"name": "istio-proxy", "state": {"running": {}}, "restartCount": 0}]}}
+        self.world = {"objects": {"gateway openshift-ingress maas-default-gateway": gateway, **places}, "log": [{"n": 0, "what": "ready"}], "arrivals": 0, "pod": "trial-model-1/0 ", "gateway_keys": [], "limits": [], "used": {}, "order": [], "count": 0, "calls": []}
         self.env = {"PATH": self.dir + "/bin:" + os.environ["PATH"], "HOME": self.dir, "TMPDIR": self.dir, "PYTHON": sys.executable, "WORLD": self.dir + "/world",
                     "CLUSTER": API, "RESULTS": self.dir + "/results", "SETTLE": "0", "WAIT_S": "0", "PYTHONDONTWRITEBYTECODE": "1",
                     "PYYAML": os.path.dirname(os.path.dirname(yaml.__file__))}
@@ -64,7 +66,7 @@ class Runner(unittest.TestCase):
         self.load()
         self.assertNotIn("Traceback", r.stdout)
         for text in (r.stdout, json.dumps(self.world["calls"])):
-            self.assertFalse(re.search("trial-key-[0-9a-f]|dHJpYWwta2V5L", text), "a test key is in the output or in an argument")
+            self.assertFalse(re.search("trial-key-[0-9a-f]|dHJpYWwta2V5L|SECRET|c2stb2FpL", text), "a test key is in the output or in an argument")
         return r.returncode, r.stdout
 
     def changes(self):
@@ -110,8 +112,8 @@ class Runner(unittest.TestCase):
         self.quick()
         code, out = self.run_it("run")
         self.assertEqual(0, code, out)
-        self.assertEqual(9, out.count("passed: /"), out)
-        self.assertIn("passed: closed calls tls limit key", out)
+        self.assertEqual(12, out.count("passed: /"), out)
+        self.assertIn("passed: closed calls tls limit key renew", out)
         self.assertIn("limit: dust-main is stopped after 1 calls", out)
         self.assertIn("changed key: the gateway uses the new one", out)
         self.assertTrue(self.usual())
@@ -123,7 +125,7 @@ class Runner(unittest.TestCase):
         for name in os.listdir(self.env["RESULTS"]):
             with open(self.env["RESULTS"] + "/" + name) as f:
                 texts += f.read()
-        self.assertEqual(48, len(os.listdir(self.env["RESULTS"])), "four files for each of twelve")
+        self.assertEqual(61, len(os.listdir(self.env["RESULTS"])), "four files for each of fourteen, and five of renew")
         self.assertNotIn("trial-key-", texts)
         self.assertIn("Window of the small limit: 61m", texts)
         code, out = self.run_it("down")
@@ -131,6 +133,41 @@ class Runner(unittest.TestCase):
         self.assertIn("gateway keys revoked: 1", out)
         self.assertEqual([], self.world["gateway_keys"])
         self.assertEqual(before, self.world["objects"], "nothing is left, and nothing else is gone")
+
+    def test_a_renewal(self):
+        self.quick()
+        self.world["gateway_keys"] = ["old-1"]
+        self.up()
+        self.world["order"] = []
+        code, out = self.run_it("renew")
+        self.assertEqual(0, code, out)
+        self.assertEqual(["note dust/keys=possible", "key"], self.world["order"], "written down before there is a key")
+        for text in ("ok: renewal: the restart failed with the new key", "ok: cold restart: a model answers the old key", "ok: new key: a model answers it", "ok: no key in arguments",
+                     "ok: run again, twice: the key in use is the same", "ok: revoked key: it is refused"):
+            self.assertIn(text, out)
+        self.assertEqual(["old-1", "id-11"], self.world["gateway_keys"])
+        self.assertEqual([], [k for k in self.world["objects"] if k.endswith((" advisor", " trial-watch"))])
+        self.assertEqual(0, self.run_it("search")[0])
+
+    def test_a_renewal_that_is_not_as_it_must_be(self):
+        self.quick()
+        self.up()
+        for change, text in (({"fault": "no new key"}, "unknown: renewal: it did not fail at the restart"), ({"fault": "renewal goes well"}, "unknown: renewal: it did not fail at the restart"),
+                             ({"fault": "old key is lost"}, "PROBLEM: renewal: the restart failed, but the old key is not in place"),
+                             ({"fault": "new key does not work"}, "unknown: new key: it is not shown that it worked"), ({"fault": "a key too many"}, "PROBLEM: run again"),
+                             ({"fault": "revoked key works on"}, "PROBLEM: revoked key: five minutes later it is not refused (still works)"),
+                             ({"leak": "sk-oai-SECRET-of-id-11\n"}, "PROBLEM: log of openshift-ingress/gateway-1, istio-proxy: the key of dust-app/advisor-model, key")):
+            self.world.update({"fault": "", "leak": "", **change})
+            for name in ("advisor-model", "advisor-model-next", "advisor-model-previous"):
+                self.world["objects"].pop("secret dust-app " + name, None)
+            self.world.update(gateway_keys=[], made=0)
+            self.save()
+            subprocess.run([self.dir + "/bin/oc", "make-key"], env=self.env, stdout=subprocess.DEVNULL)
+            self.load()
+            code, out = self.run_it("renew")
+            self.assertEqual(1, code, change)
+            self.assertIn(text, out)
+            self.assertIn("NOT PASSED", out)
 
     def test_who_has_no_right(self):
         self.quick()

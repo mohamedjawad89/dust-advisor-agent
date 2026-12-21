@@ -6,8 +6,12 @@
 #   trial.sh up       the made-up model service, two test models, and a gateway key made by the usual Job. A call must work
 #   trial.sh closed   who has no right is refused: routes, new keys, calls. See refused_check.py
 #   trial.sh calls | tls | limit | key             one part, see gateway_check.py
+#   trial.sh renew    a renewal of the gateway key that fails when the backend restarts, a cold restart with the old key, a
+#                     search for keys, and the new key revoked. client.py is in place of the backend. Takes about 10 minutes
+#   trial.sh search   looks for keys in arguments, settings, events and logs, see key_search.py. renew does it too, while
+#                     both gateway keys are there
 #                     Each part ends with 0 only when all of it passed
-#   trial.sh run      the five parts in this order. Stops at the first one that did not pass
+#   trial.sh run      closed, calls, tls, limit, key and renew. Stops at the first one that did not pass
 #   trial.sh restore  puts the usual settings back, if a part could not do that itself
 #   trial.sh down     revokes the keys and removes what the trial made. "down leave-keys" when the gateway does not answer
 # Everything it makes carries the note dust/trial=yes. Before each change it looks at all names that it uses, and stops when
@@ -84,7 +88,7 @@ results() {
 
 # ---- set up ------------------------------------------------------------------------------------------------------
 code() {   # $1 namespace
-  oc create configmap trial-code -n "$1" --from-file=$HERE/model_service.py --from-file=$HERE/gateway_check.py --from-file=$HERE/refused_check.py --dry-run=client -o json | oc apply -f - >/dev/null
+  oc create configmap trial-code -n "$1" --from-file=$HERE/model_service.py --from-file=$HERE/gateway_check.py --from-file=$HERE/refused_check.py --from-file=$HERE/client.py --dry-run=client -o json | oc apply -f - >/dev/null
 }
 provider_key() {   # $1 main or second, $2 port, $3 which test key. The key goes from Secret to Secret and is never shown
   local name; name="maas-upstream-$1-$(address_id "$2")" || return 1
@@ -297,6 +301,128 @@ closed() {
   [ $rc = 0 ] && echo "passed: $name-verdict.txt" || { echo "NOT PASSED: $name-verdict.txt"; return 1; }
 }
 
+# ---- renewing and revoking the gateway key, and the search for keys ----------------------------------------------
+key_notes() {   # NOW, NEXT, OLD, PENDING: the notes of the three Secrets, never the keys
+  local all name id pending n=0
+  all="$(oc get secret advisor-model advisor-model-next advisor-model-previous -n dust-app -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.annotations.dust/key-id}|{.metadata.annotations.dust/key-pending}{"\n"}{end}')" || fail "cannot read the notes of the gateway key"
+  NOW="" NEXT="" OLD="" PENDING=""
+  while IFS='|' read -r name id pending; do
+    case "$name" in
+      advisor-model) NOW="$id" PENDING="$pending" n=$((n + 1));;
+      advisor-model-next) NEXT="$id" n=$((n + 1));;
+      advisor-model-previous) OLD="$id" n=$((n + 1));;
+    esac
+  done <<<"$all"
+  [ $n = 3 ] || fail "the three Secrets of the gateway key are not all there"
+}
+pod_with_key() {   # $1 serve or watch, $2 Secret, $3 ONLY. The part of the pod that is the same for both
+  echo '"automountServiceAccountToken": false, "serviceAccountName": "model-key",
+    "containers": [{"name": "client", "image": "image-registry.openshift-image-registry.svc:5000/dust-install/installer:latest", "command": ["python3", "-I", "/code/client.py", "'"$1"'"],
+      '"$([ "$1" = watch ] || echo '"readinessProbe": {"exec": {"command": ["python3", "-I", "/code/client.py", "--ready"]}, "periodSeconds": 5, "timeoutSeconds": 5},')"'
+      "env": [{"name": "GATEWAY", "value": "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local"}, {"name": "KEY", "value": "/key/key"}, {"name": "CA", "value": "/ca/service-ca.crt"}, {"name": "ONLY", "value": "'"${3:-}"'"}],
+      "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}},
+      "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}, "readOnlyRootFilesystem": true, "runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}},
+      "volumeMounts": [{"name": "code", "mountPath": "/code", "readOnly": true}, {"name": "key", "mountPath": "/key", "readOnly": true}, {"name": "ca", "mountPath": "/ca", "readOnly": true}, {"name": "tmp", "mountPath": "/tmp"}]}],
+    "volumes": [{"name": "code", "configMap": {"name": "trial-code"}}, {"name": "key", "secret": {"secretName": "'"$2"'"}}, {"name": "ca", "configMap": {"name": "openshift-service-ca.crt"}}, {"name": "tmp", "emptyDir": {}}]'
+}
+client() {   # $1 ONLY. Starts it, or starts it again, and waits until it is ready
+  oc apply -f - >/dev/null <<J || fail "cannot start the program in place of the backend"
+{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "advisor", "namespace": "dust-app", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
+ "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "advisor"}}, "template": {"metadata": {"labels": {"app": "advisor", "dust/job": "model-key"}}, "spec": {"terminationGracePeriodSeconds": 5, $(pod_with_key serve advisor-model "$1")}}}}
+J
+  oc rollout status deployment/advisor -n dust-app --timeout=180s >/dev/null || fail "the program in place of the backend does not get an answer. See: oc logs deployment/advisor -n dust-app"
+}
+client_stop() {   # all of it is gone afterwards, also the pod
+  local i pods=x
+  oc scale deployment/advisor -n dust-app --replicas=0 >/dev/null || fail "cannot stop the program in place of the backend"
+  for i in $(seq 1 30); do
+    pods="$(oc get pods -n dust-app -l app=advisor -o name)" || fail "cannot look for the pods in dust-app"
+    [ -n "$pods" ] || return 0
+    sleep "${WAIT_S:-5}"
+  done
+  fail "the program in place of the backend does not end"
+}
+client_says() {   # MARK: of the key it was answered with. Only for one pod, else it is not clear which one speaks
+  local pods last
+  pods="$(oc get pods -n dust-app -l app=advisor -o name)" || fail "cannot look for the pods in dust-app"
+  [[ "$pods" =~ ^pod/[a-z0-9-]+$ ]] || fail "the program in place of the backend is not one pod"
+  last="$(oc logs "$pods" -n dust-app | tail -n 1)" || fail "cannot read the log of the program in place of the backend"
+  MARK="$(jq -r 'select(.what == "client" and .is == "answered" and .status == 200) | .mark' <<<"$last" 2>/dev/null)" || MARK=""
+}
+sorted() { local ids; ids="$(listed)" && echo $(tr ' ' '\n' <<<"$ids" | sort); }   # the order of the list says nothing
+watch_says() { oc logs job/trial-watch -n dust-app 2>/dev/null | jq -r 'select(.what == "watch") | .is' 2>/dev/null | tail -n 1; }
+renewal_end() {   # what an earlier try left. Without a backend model-key.sh brings it to its end by itself
+  oc delete job trial-watch -n dust-app --ignore-not-found --cascade=foreground --wait --timeout=60s >/dev/null || fail "cannot remove Job trial-watch"
+  oc delete deployment advisor -n dust-app --ignore-not-found --cascade=foreground --wait --timeout=120s >/dev/null || fail "cannot remove the program in place of the backend"
+  scripts/model-key.sh >> "$1" 2>&1 || fail "the gateway key is not in order. See $1"
+}
+renew() {
+  local name now marked all new i is="" rc=0
+  part unchanged || return 1
+  owned all
+  name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-renew"
+  # Before a key can be made: "down" must know that there can be keys, also when an earlier "down" has revoked the first one
+  oc annotate namespace dust-trial --overwrite dust/keys=possible >/dev/null || fail "cannot write down that there will be a key, so none is made"
+  code dust-app || fail "cannot write the code"
+  renewal_end "$name-keys.txt"
+  key_notes; now="$NOW"
+  [ -n "$now" ] && [ -z "$NEXT$OLD$PENDING" ] || fail "the gateway key is in the middle of a renewal"
+  key_job list && all="$(sorted)" || fail "the gateway does not list the keys"
+  client ""; client_says; marked="$MARK"
+  [ -n "$marked" ] || fail "the program in place of the backend was not answered with the key in use"
+  client "$marked"
+
+  say() { echo "$1: $2" | tee -a "$name-verdict.txt"; case "$1" in PROBLEM|unknown) rc=1;; esac; }
+  echo "==> renew" | tee "$name-verdict.txt"
+  # 1. The restart with the new key fails. It takes the five minutes that model-key.sh waits
+  if scripts/model-key.sh renew > "$name-renewal.txt" 2>&1; then say PROBLEM "renewal: it ended well, although the backend does not start with the new key"; fi
+  key_notes; new="$NEXT"
+  if ! grep -q '^  restore: done' "$name-renewal.txt" || grep -q 'so the old one is used again' "$name-renewal.txt" || [ -z "$new" ] || [ "$new" = "$now" ]; then
+    say unknown "renewal: it did not fail at the restart, so this case did not take place. See $name-renewal.txt"
+  elif [ "$NOW" = "$now" ]; then say ok "renewal: the restart failed with the new key, and the old one is in place again"
+  else say PROBLEM "renewal: the restart failed, but the old key is not in place"; fi
+  # 2. A cold start, when nothing of before is running
+  if [ $rc = 0 ]; then
+    client_stop
+    oc scale deployment/advisor -n dust-app --replicas=1 >/dev/null || fail "cannot start the program in place of the backend"
+    if oc rollout status deployment/advisor -n dust-app --timeout=180s >/dev/null; then client_says; else MARK=""; fi
+    if [ "$MARK" = "$marked" ]; then say ok "cold restart: a model answers the old key"; else say PROBLEM "cold restart: no model answers the old key"; fi
+  fi
+  # 3. The new key works, then it is revoked, then it is refused
+  if [ $rc = 0 ]; then
+    oc create -f - >/dev/null <<J || fail "cannot start the calls with the new key"
+{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "trial-watch", "namespace": "dust-app", "labels": {"app.kubernetes.io/managed-by": "dust-trial"}},
+ "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 1200, "template": {"metadata": {"labels": {"dust/job": "model-key"}}, "spec": {"restartPolicy": "Never", $(pod_with_key watch advisor-model-next)}}}}
+J
+    for i in $(seq 1 24); do is="$(watch_says)" || is=""; [ -z "$is" ] || break; sleep "${WAIT_S:-5}"; done
+    if [ "$is" = works ]; then
+      say ok "new key: a model answers it"
+      "$PY" -I $HERE/key_search.py > "$name-search.txt" || rc=1   # now: both gateway keys, all pods and their logs are there
+      tee -a "$name-verdict.txt" < "$name-search.txt"; rm -f "$name-search.txt"
+      oc delete deployment advisor -n dust-app --cascade=foreground --wait --timeout=120s >/dev/null || fail "cannot remove the program in place of the backend"
+      if scripts/model-key.sh > "$name-again.txt" 2>&1 && scripts/model-key.sh >> "$name-again.txt" 2>&1 && [ "$(grep -c '^the present key works and is kept$' "$name-again.txt")" = 2 ]; then
+        key_notes
+        key_job list && is="$(sorted)" || is="?"
+        if [ "$NOW|$NEXT$OLD$PENDING|$is" = "$now||$all" ]; then say ok "run again, twice: the key in use is the same, the gateway has no other one than before, and the new key is gone"
+        else say PROBLEM "run again: another key is in use, one was made, or the new one is still there"; fi
+      else say unknown "run again: it did not end as it must. See $name-again.txt"; fi
+      for i in $(seq 1 60); do is="$(watch_says)" || is=""; case "$is" in refused|"still works"|unclear) break;; esac; sleep "${WAIT_S:-5}"; done
+      if [ "$is" = refused ]; then say ok "revoked key: it is refused"; else say PROBLEM "revoked key: five minutes later it is not refused (${is:-no word about it})"; fi
+    else say unknown "new key: it is not shown that it worked, so a refusal would show nothing"; fi
+  fi
+  oc logs job/trial-watch -n dust-app > "$name-watch.jsonl" 2>/dev/null || true
+  renewal_end "$name-keys.txt"
+  part unchanged || rc=1   # and the key in use still works: else the gateway refuses everybody
+  [ $rc = 0 ] && echo "passed: $name-verdict.txt" || { echo "NOT PASSED: $name-verdict.txt"; return 1; }
+}
+search() {
+  local name rc=0
+  name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-search-verdict.txt"
+  "$PY" -I $HERE/key_search.py > "$name" || rc=1
+  cat "$name"
+  [ $rc = 0 ] && echo "passed: $name" || { echo "NOT PASSED: $name"; return 1; }
+}
+
 RESTORE=""
 at_exit() {   # whatever happened: a changed port, key or limit does not stay
   local rc=$?
@@ -321,10 +447,12 @@ next_window() {   # one that this trial has not used, so that no earlier token c
 run_part() {
   local rc=0 port
   WINDOW=""
-  models 8443
+  [ "$1" = search ] || models 8443
   case "$1" in
     closed) closed || rc=1;;
     calls) part calls || rc=1;;
+    renew) renew || rc=1;;
+    search) search || rc=1;;
     tls)
       RESTORE=yes
       for port in unknown-authority:8444 other-name:8445; do models "${port#*:}"; part tls "port=${port%:*}" || rc=1; done
@@ -415,7 +543,7 @@ down() {
 }
 
 COMMAND="${1:-}"
-case "$COMMAND ${2:-}" in "up "|"closed "|"calls "|"tls "|"limit "|"key "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
+case "$COMMAND ${2:-}" in "up "|"closed "|"calls "|"tls "|"limit "|"key "|"renew "|"search "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
 right_cluster
 case "$COMMAND" in
   up) up;;
@@ -427,7 +555,7 @@ case "$COMMAND" in
     results
     ours || fail "there is no trial. Start it with: trial.sh up"
     owned all
-    [ "$COMMAND" != run ] || COMMAND="closed calls tls limit key"
+    [ "$COMMAND" != run ] || COMMAND="closed calls tls limit key renew"
     for p in $COMMAND; do run_part "$p" || fail "$p did not pass, so the trial stops here. No real key goes into the cluster"; done
     echo "passed: $COMMAND";;
 esac

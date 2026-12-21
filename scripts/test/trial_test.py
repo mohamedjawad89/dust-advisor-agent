@@ -1,12 +1,14 @@
 """Offline tests of the made-up model service of the gateway's trial, over real TLS on 127.0.0.1."""
-import contextlib, http.client, io, json, os, socket, ssl, subprocess, sys, tempfile, time, unittest
+import base64, contextlib, http.client, io, json, os, socket, ssl, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "trial"))
+import client  # noqa: E402
 import gateway_check as g  # noqa: E402
+import key_search  # noqa: E402
 import model_service as m  # noqa: E402
 import refused_check as r  # noqa: E402
 
@@ -75,6 +77,114 @@ class Refused(unittest.TestCase):
             self.assertEqual(2, run("judge", d + "/tries", d + "/none", "since=1", "a/x"))
             for wrong in ((), ("judge", d + "/tries", d + "/log", "since=1"), ("judge", d + "/tries", d + "/log", "a/x", "b/y"), ("try", "x")):
                 self.assertEqual(3, run(*wrong))
+
+
+class Client(unittest.TestCase):
+    """client.py, with calls that are made up."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(folder.name + "/key", "w") as f:
+            f.write("sk-oai-SECRET\n")
+        patch = mock.patch.dict(os.environ, KEY=folder.name + "/key")
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("ONLY", None)
+
+    def serve(self, *answers, **env):
+        out, answers = [], iter(answers)
+        with mock.patch.dict(os.environ, **env):
+            ready = client.serve(out.append, lambda n: next(answers), 0)
+        self.assertNotIn("SECRET", json.dumps(out))
+        return ready, [x["is"] for x in out]
+
+    def watch(self, answers, patience=100):
+        out, time = [], iter(range(1000))
+        client.watch(out.append, lambda n: answers[min(n, len(answers)) - 1], 0, patience, lambda: next(time))
+        return [x["is"] for x in out]
+
+    def test_serve(self):
+        self.assertEqual((True, ["answered"]), self.serve((200, True)))
+        self.assertEqual((True, ["not answered", "not answered", "answered"]), self.serve((401, False), (401, False), (200, False), (200, True)))
+        self.assertEqual((True, ["answered"]), self.serve((200, True), ONLY=client.mark()))
+        self.assertEqual((False, ["not the key it wants"]), self.serve(ONLY="other"))
+
+    def test_watch(self):
+        good, no, broken = (200, True), (401, False), (503, False)
+        self.assertEqual(["works", "refused"], self.watch([good, good, no]))
+        self.assertEqual(["works", "still works"], self.watch([good]))
+        self.assertEqual(["works", "still works"], self.watch([good, no, no, good]))
+        self.assertEqual(["works", "still works"], self.watch([good, broken]), "an error is not a refusal")
+        for never in ([no], [broken], [(200, False)]):
+            self.assertEqual(["unclear"], self.watch(never))
+
+
+class KeySearch(unittest.TestCase):
+    FIRST, SECOND, MINE = "trial-key-" + "1a" * 16, "trial-key-" + "2b" * 16, "sk-oai-SECRET-SECRET-SECRET"
+
+    def setUp(self):
+        code = lambda text: base64.b64encode(text.encode()).decode()
+        secret = lambda ns, name, **data: (ns, {"kind": "Secret", "metadata": {"name": name}, "data": {k.replace("_", "-"): code(v) for k, v in data.items()}})
+        pod = lambda ns, name, **more: (ns, {"kind": "Pod", "metadata": {"name": name}, "status": {"containerStatuses": [{"name": "c", "restartCount": 0, "state": {"running": {}}, **more}]}})
+        self.objects = [secret("dust-trial", "trial-keys", first=self.FIRST, second=self.SECOND), secret("dust-app", "advisor-model", key=self.MINE), secret("dust-app", "advisor-model-next", key=""),
+                        secret("models-as-a-service", "maas-upstream-main-0123456789", api_key=self.FIRST), secret("models-as-a-service", "maas-upstream-second-0123456789", api_key=self.SECOND),
+                        pod("dust-trial", "service"), pod("openshift-ingress", "gateway"), pod("dust-app", "starting", state={"waiting": {}})]
+        self.logs, self.fails, self.missing = {}, (), ("redhat-ods-applications",)
+
+    def run_oc(self, *a):
+        text = " ".join(a)
+        if any(f in text for f in self.fails):
+            return 1, b""
+        if a[0] == "api-resources":
+            return 0, b"pods\nevents\nsecrets\nconfigmaps\njobs.batch\n"
+        if a[:2] == ("get", "namespace"):
+            return 0, b"" if a[2] in self.missing else b"namespace/x"
+        if a[0] == "logs":
+            return 0, self.logs.get(a[1][4:] + (" previous" if "--previous" in a else ""), "nothing").encode()
+        return 0, json.dumps({"items": [d for ns, d in self.objects if ns == a[a.index("-n") + 1] and (a[1] != "secrets" or d["kind"] == "Secret")]}).encode()
+
+    def found(self):
+        out = "\n".join(key_search.search(self.run_oc))
+        for key in (self.FIRST, self.SECOND, self.MINE):
+            self.assertNotIn(key, out)
+        return [x for x in out.split("\n") if not x.startswith("seen")]
+
+    def test_nothing(self):
+        self.assertEqual(["ok: no key in arguments, settings, notes, events and logs of these namespaces"], self.found())
+
+    def test_a_key_in_a_log_or_an_object(self):
+        coded = base64.b64encode(b"Bearer " + self.MINE.encode() + b" x").decode()
+        for text, says in ((self.MINE, "the key of dust-app/advisor-model, key"), (coded, "the key of dust-app/advisor-model, key"), ("x" + self.SECOND + "y", "the key of dust-trial/trial-keys, second"),
+                           ("trial-key-" + "0" * 32, "something that looks like a key"), ("sk-oai-" + "A" * 30, "something that looks like a key")):
+            self.logs = {"gateway": "a\n" + text + "\nb"}
+            self.assertEqual(["PROBLEM: log of openshift-ingress/gateway, c: " + says], self.found())
+            self.logs = {}
+            for d in ({"kind": "Event", "metadata": {"name": "e"}, "message": text}, {"kind": "Job", "metadata": {"name": "e"}, "spec": {"args": [text]}}, {"kind": "Secret", "metadata": {"name": "e", "annotations": {"last": text}}, "data": {}}):
+                self.objects.append(("dust-model", d))
+                self.assertEqual(["PROBLEM: %s dust-model/e: %s" % (d["kind"], says)], self.found())
+                self.objects.pop()
+
+    def test_the_log_before_a_restart(self):
+        self.objects[5][1]["status"]["containerStatuses"][0]["restartCount"] = 1
+        self.logs = {"service previous": self.FIRST}
+        self.assertEqual(["PROBLEM: log of dust-trial/service, c, before its restart: the key of dust-trial/trial-keys, first"], self.found())
+
+    def test_what_cannot_be_read(self):
+        for fails, text in ((("logs pod/gateway",), "the log of openshift-ingress/gateway, c"), (("events",), "the objects in dust-trial"), (("api-resources",), "cannot be listed"), (("get secrets -n dust-app",), "not all in their Secrets")):
+            self.fails = fails
+            out = "\n".join(self.found())
+            self.assertIn(text, out)
+            self.assertNotIn("ok:", out)
+        self.fails, self.missing = (), ("kuadrant-system",)
+        self.assertEqual(["unknown: not read: namespace kuadrant-system, which is not there"], self.found())
+        self.missing = ()
+        for i, text in ((6, "unknown: not read: any log in openshift-ingress"), (3, "unknown: control")):
+            gone = self.objects.pop(i)
+            self.assertIn(text, "\n".join(self.found()))
+            self.objects.insert(i, gone)
+        self.objects[1][1]["data"]["key"] = ""
+        self.assertIn("not all in their Secrets", self.found()[0])
 
 
 class WithService(unittest.TestCase):

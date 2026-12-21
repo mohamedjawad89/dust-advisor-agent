@@ -1970,6 +1970,8 @@ class ModelKeyRun(unittest.TestCase):
                 out, did = self.run_it(code=1)
             else:
                 self.assertEqual(["make", "switch", "restart", "prove id-1", "restore", "restart"], did)
+                self.assertRegex(out, "(?m)^  restore: done$")   # scripts/test/trial/trial.sh looks for these words
+                self.assertNotIn("so the old one is used again", out)
             self.assertIn("So key id-2 is not revoked yet", out)
             for _ in range(2):   # also when it is repeated
                 self.assertEqual((["id-1", "id-2"], "id-1", ["id-1", "id-2", "id-1"]), (self.w.active(), self.w.s["backend"], [self.w.held(n)[1] for n in NAMES]), fault)
@@ -1992,7 +1994,9 @@ class ModelKeyRun(unittest.TestCase):
                 self.assertIn("id-1", self.w.active())
                 self.run_it()
             else:
-                self.assertEqual(["prove id-1", "drop id-2", "clear", "settle", "check"], self.run_it()[1])
+                out, did = self.run_it()
+                self.assertEqual(["prove id-1", "drop id-2", "clear", "settle", "check"], did)
+                self.assertRegex(out, "(?m)^the present key works and is kept$")   # trial.sh looks for it
             self.settled("id-1")
             self.assertEqual(["id-1"], self.w.active())
 
