@@ -144,9 +144,9 @@ def read(reply):
 def ask(link, settings, prefix, question, until, used):
     """One provider, from a fresh conversation. Returns the model, the text, the evidence and the tool calls.
     The text is None when the check rejected the answer and there was no second try, or it was rejected too.
-    used counts the rounds and tool calls of the whole question."""
+    used counts the rounds and tool calls of the whole question, and notes the retry after a rejected answer."""
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["arguments"]}} for t in check.TOOLS.values()]
-    messages, evidence, made, corrected, rejected = [{"role": "user", "content": question}], {}, [], False, False
+    messages, evidence, made, corrected = [{"role": "user", "content": question}], {}, [], False
     while True:
         if used["rounds"] >= ROUNDS:
             raise Failed("too_many_rounds")
@@ -154,9 +154,9 @@ def ask(link, settings, prefix, question, until, used):
         model, m, calls = read(post(link, settings[prefix + "ENDPOINT"], settings[prefix + "KEY"], {"model": settings[prefix + "MODEL"], "messages": messages, "tools": tools, "max_tokens": 800}, until))
         if not calls:
             problem = text_problem(m["content"], evidence)
-            if not problem or rejected or used["rounds"] >= ROUNDS:
+            if not problem or used.get("retried") or used["rounds"] >= ROUNDS or link.now() >= until:
                 return model, None if problem else m["content"], evidence, made
-            rejected = True
+            used["retried"] = True                                   # once for the question, whichever provider answers
             messages += [{"role": "assistant", "content": m["content"]}, {"role": "user", "content": "This answer was not accepted: %s. Write it again." % problem}]
             continue
         problems = [tool_problem(c) for c in calls]
@@ -209,7 +209,7 @@ def answer(link, settings, question, scale=1):
                 out[name + "_ready"] = False
             continue
         problems = ["the tool results break the contract: " + code for code, _ in check.check_calls(made)]
-        if link.now() > end:                                         # the check is inside the deadline too
+        if text is not None and link.now() > end:                    # the check is inside the deadline too
             out["log"].append("the answer was too late")
             break
         return dict(out, outcome="withheld" if text is None else "answer", model=model, text=text, evidence=evidence, calls=made, problems=problems)

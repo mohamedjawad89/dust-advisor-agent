@@ -155,6 +155,39 @@ class InMemory(Safe):
         _, got, log = run_case.run(c, memory=True)
         self.assertEqual((got["outcome"], got["used"]["rounds"], len(log)), ("withheld", 4, 4))
 
+    def test_one_retry_for_the_question_whichever_provider_answers(self):
+        c = case("rejected-answer")
+        tools, bad, good = c["primary"]["exchanges"]
+        for failure, word in (({"status": 503, "body": {}}, "server_error"), ({"status": 429, "body": {}}, "rate_limited"), (dict(good, wait_seconds=20), "timeout")):
+            c["primary"]["exchanges"] = [bad, failure]                # the retry request fails, so the second provider is asked
+            c["fallback"]["exchanges"] = [tools, good]
+            _, got, log = run_case.run(c, memory=True)
+            self.assertEqual((got["outcome"], got["primary_failed"], got["used"]["rounds"], len(log)), ("answer", word, 4, 4))
+            c["fallback"]["exchanges"] = [bad, good]                  # its answer is rejected too, and the one retry is used
+            _, got, log = run_case.run(c, memory=True)
+            self.assertEqual((got["outcome"], got["used"]["rounds"], len(log)), ("withheld", 3, 3), word)
+
+    def test_no_time_left_for_the_retry(self):
+        real = run_case.text_problem
+        for provider, first in (("primary", None), ("fallback", 20)):
+            c = case("rejected-answer")
+            bad = c["primary"]["exchanges"][1]
+            c["primary"]["exchanges"] = [dict(bad, wait_seconds=first or 1)]
+            c["fallback"]["exchanges"] = [bad] if first else []
+            links = []
+
+            class Link(run_case.Memory):
+                def __init__(self, kit):
+                    super().__init__(kit)
+                    links.append(self)
+
+            def slow(*a):
+                links[-1].time += 17 if provider == "primary" else 13
+                return real(*a)
+            with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problem", slow):
+                got = run_case.run(c, memory=True)[1]
+            self.assertEqual((got["outcome"], got["used"]["rounds"]), ("withheld", 2 if first else 1), provider)
+
     def test_only_an_unknown_model_name_marks_not_ready(self):
         for status, body, word, ready in (
                 (404, {"error": {"message": "The model `x` does not exist.", "code": "model_not_found"}}, "unknown_model", False),
