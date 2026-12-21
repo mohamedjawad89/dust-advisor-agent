@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the two services, runs their unit tests, then starts them on free local ports and checks what they answer: the two
 # together (apps_test.py), the assistant with a fake model provider (assistant_test.py) and who gets in (signin_test.py).
-# The last two need openssl. About a minute, because the three run at the same time.
+# The last two need openssl, the test of the page needs node. About a minute, because the three run at the same time.
 # MVN and MAVEN_ARGS are optional, for example MAVEN_ARGS=-o for a build without network.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

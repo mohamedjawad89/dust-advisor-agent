@@ -5,6 +5,8 @@ Run it with scripts/test/apps-test.sh, which builds first. No model and no netwo
 import concurrent.futures
 import json
 import os
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -263,6 +265,88 @@ class Session(unittest.TestCase):
         self.assertEqual("As of 06:00, forecast issued 06:00, rule v1.1", s["as_of"])
         stop("advisor")                                                  # as before, for the other tests
         start("advisor", DUST_TOOLS_URL=urls["tools"])
+
+
+PAGE = ("index.html", "style.css", "map.js", "app.js")
+OLD_LABELS = ("CAMS", "ttm-vis", "risk v1.4", "Granite Guardian", "Replaying a past", "t more fuel", "umpy", "Red Hat", "fonts.g")   # parts: the whole words are in no file
+
+
+def raw(path):
+    with HTTP.open(urls["advisor"] + path, timeout=20) as r:
+        return r.status, dict(r.headers), r.read().decode()
+
+
+class Page(unittest.TestCase):
+    """The dispatcher's page: served by the advisor, it asks only its own origin, and its numbers are those of the tools."""
+
+    def test_only_its_own_origin(self):
+        policy = None
+        texts = {}
+        for name in PAGE:
+            status, headers, text = raw("/" + name if name != "index.html" else "/")
+            self.assertEqual(200, status, name)
+            policy = policy or headers.get("Content-Security-Policy")
+            self.assertEqual(policy, headers.get("Content-Security-Policy"), name)
+            self.assertEqual("nosniff", headers.get("X-Content-Type-Options"))
+            texts[name] = text
+        rules = dict(r.strip().split(" ", 1) for r in policy.split(";"))
+        for kind in ("default-src", "script-src", "style-src", "connect-src", "font-src"):
+            self.assertEqual("'self'", rules[kind], kind)
+        self.assertEqual("'none'", rules["frame-ancestors"])
+        for name, text in texts.items():
+            outside = [u for u in re.findall(r"(?:https?:)?//[A-Za-z0-9.-]+", text) if u != "http://www.w3.org" and not u.startswith("//")]
+            self.assertEqual([], outside, name + " names another origin")
+            for old in OLD_LABELS:
+                self.assertNotIn(old, text, name)
+            self.assertNotIn("@import", text)
+            self.assertNotIn("url(", text.replace("url(#dg)", "").replace("url(#dg2)", ""))
+        self.assertEqual(["style.css", "map.js", "app.js"], re.findall(r'(?:href|src)="([^"#/][^"]*)"', texts["index.html"]))
+        self.assertEqual(["/oauth/sign_in"], re.findall(r'href="(/[^"]*)"', texts["index.html"]), "the way to sign in again")
+        self.assertEqual({"/api/session", "/api/view", "/api/clock", "/api/reset", "/api/ask", "/api/assistant"}, set(re.findall(r"'(/api/[a-z]+)", texts["app.js"])))
+        for label in ("Sample scenario", "Risk rule v", "Numbers matched to tool results", "Recorded answer", "SAMPLE"):
+            self.assertIn(label, texts["app.js"] + texts["index.html"])
+        self.assertNotIn(' style="', texts["index.html"] + texts["app.js"], "the policy allows no inline style")
+
+    def test_the_numbers_are_those_of_the_tools(self):
+        """app.js reads a view as the page does (node), at four moments and on both rules."""
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "this test needs node")
+        scenario = http("advisor", "/api/session")[1]["scenario"]
+        cases = []
+        for at, rule in (("06:00", None), ("09:00", None), ("11:00", None), ("14:15", None), ("11:00", "1.1")):
+            status, view = http("advisor", "/api/view?at=%s%s" % (at, "&rule=" + rule if rule else ""))
+            self.assertEqual(200, status)
+            cases.append(view)
+        script = "globalThis.window = globalThis; require(process.argv[1]); const d = JSON.parse(require('fs').readFileSync(0));" \
+                 "process.stdout.write(JSON.stringify(d.views.map((v, i) => [Dust.read(v, d.scenario), i ? Dust.changes(Dust.read(d.views[i - 1], d.scenario), Dust.read(v, d.scenario)) : []])));"
+        got = json.loads(subprocess.run([node, "-e", script, str(ROOT / "apps/advisor/src/main/resources/META-INF/resources/app.js")], input=json.dumps({"views": cases, "scenario": scenario}),
+                                        stdout=subprocess.PIPE, universal_newlines=True, check=True, timeout=30).stdout)
+        for view, (m, alerts) in zip(cases, got):
+            values = {}
+            for c in view["calls"]:
+                for e in c["result"].get("evidence", []):
+                    values.setdefault((e["subject"]["id"], e["field"]), []).append(e["value"])
+            table = risk_table(view)
+            self.assertEqual(view["snapshot"]["replay_time"][11:16], m["clock"])
+            self.assertEqual(view["as_of"], m["asOf"])
+            self.assertEqual(sum(1 for r in table.values() if r.get("level") == "red"), m["kpis"][0][0])
+            self.assertEqual(sum(1 for (k, f), v in values.items() if f == "goes_below_sample_minimum" and v == [True]), m["kpis"][1][0])
+            for f in m["flights"]:
+                r = table[f["flight"]]
+                self.assertEqual((r.get("score"), r.get("level")), (f["score"], f["level"]), f["flight"])
+                self.assertEqual(r.get("reason") or (r["status"] if r["status"] == "landed" else None), f["missing"])
+            for a in m["airports"]:
+                self.assertEqual(values[(a["code"], "visibility")], [a["visibility"]])
+                self.assertEqual(values[(a["code"], "lowest_visibility")], [a["lowest"]])
+                self.assertEqual(sorted(values[(a["code"], "dust_index")]), sorted([a["dust"], a["forecastDust"]]))
+            lowest = min(a["lowest"] for a in m["airports"])
+            self.assertEqual("%.1f km" % lowest, m["kpis"][2][0])
+            ranks = [f["score"] for f in m["flights"] if f["score"] is not None]
+            self.assertEqual(sorted(ranks, reverse=True), ranks, "highest risk first")
+            for kind, clock, text in alerts:
+                self.assertEqual(m["clock"], clock)
+                self.assertRegex(text, r"^(SND \d+ now (high|medium) risk, score \d\.\d\d|\w+ (visibility down to|back above|forecast under) .*)$")
+        self.assertTrue(any("SND 214 now high risk" in t for _, (m, a) in zip(cases, got) for _, _, t in a), "the alert of the story")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dust and turbulence advisor</title>
+<link rel="stylesheet" href="style.css">
+<script src="map.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="banner hide" id="signin" role="alert">Your sign-in has ended. <a href="/oauth/sign_in">Sign in again</a></div>
+<div class="banner info hide" id="problem" role="status"></div>
+<nav aria-label="Views"><div class="scroll" id="tabs">
+<a href="#dashboard">Data portal</a>
+<a href="#assistant">Ask the advisor</a>
+</div></nav>
+
+<section class="view band" id="v-dashboard"><div class="wrap">
+<div class="console">
+<div class="top"><span class="brand">Sandline Air ops<small>Dust and turbulence advisor</small></span><span class="pill" id="ptime">Replay</span><span class="pill live" id="plive">Live replay</span><span class="pill" id="prule">Sample scenario</span><span class="asof" id="asof"></span></div>
+<div class="ticker" aria-label="Latest airport reports"><span id="tick"></span></div>
+<div class="kpis" id="kpis"></div>
+<div class="cbody">
+<div>
+<svg id="map" viewBox="0 0 780 600" role="img" aria-label="Schematic map with the sample airports at their real positions, flights and the sample dust"></svg>
+<div class="ctrl">
+<button class="btn hide" id="play" type="button">Play</button>
+<input type="range" id="t" min="0" max="48" step="1" value="0" aria-label="Replay time">
+<span class="clock" id="clock">06:00</span>
+<button class="btn ghost hide" id="live" type="button">Back to the replay</button>
+<button class="btn ghost hide" id="reset" type="button">Reset</button>
+</div>
+<div class="ctrl">
+<label><input type="checkbox" id="ldust" checked> Dust layer</label>
+<label><input type="checkbox" id="lroute" checked> Routes</label>
+<label><input type="checkbox" id="lpeak"> Highest dust ahead</label>
+</div>
+</div>
+<div>
+<h3>Alerts</h3>
+<ul class="feed" id="feed"></ul>
+<h3>Flights by risk</h3>
+<div class="scroll"><table class="ftab"><thead><tr><th>Flight</th><th>Route</th><th>Status</th><th>Risk</th></tr></thead><tbody id="flist"></tbody></table></div>
+<div class="detail" id="fdet"></div>
+<div class="vis">
+<h3>Visibility</h3>
+<div class="sel-ap" id="aps"></div>
+<div id="vbars"></div>
+<p class="small" id="vnote">White line: 1.5 km planning minimum (sample value)</p>
+</div>
+</div>
+</div>
+<div class="cnote" id="notice">Sample data: a fictional airline and a made-up storm on a schematic map. Airports are real; there is no coastline.</div>
+</div>
+</div></section>
+
+<section class="view band" id="v-assistant"><div class="wrap">
+<div class="console">
+<div class="top"><span class="brand">Ask the advisor<small id="model">Not ready</small></span><span class="pill" id="atime">Replay</span><span class="asof" id="asof2"></span></div>
+<div class="chat">
+<div>
+<div class="msgs" id="msgs" aria-live="polite"></div>
+<div class="chips" id="chips"></div>
+<p class="about hide" id="about">About <b id="aboutf"></b> <button type="button" id="unpick" aria-label="Ask without this flight">×</button></p>
+<form class="ask" id="askf"><input id="askq" maxlength="500" placeholder="Ask about a flight or airport" aria-label="Question" autocomplete="off"><button class="btn">Send</button></form>
+</div>
+<div class="ev" id="ev"></div>
+</div>
+<div class="cnote">Every number in an answer is matched to a tool result before it is shown. Options are illustrative, not a dispatch clearance.</div>
+</div>
+</div></section>
+</body>
+</html>

@@ -37,6 +37,15 @@ Both listen on this machine only. In the cluster (`gitops/apps/demo.yaml`) the s
 - The clock is in memory: run one copy. A restart starts at 06:00 with a new epoch, taken from the machine's clock in milliseconds. It is higher than the old one unless that clock was set back in between.
 - The active rule version is the setting `dust.rule-version` (`DUST_RULE_VERSION`).
 
+## The page
+
+The advisor serves the dispatcher's page at `/`, from `advisor/src/main/resources/META-INF/resources/`: the data portal (map, flights by risk, alerts, visibility) and the assistant, with the look of the concept mockup.
+
+- Every number on it is a tool result from `GET /api/view`. The page only counts, sorts, and draws a plane between its two airports by the time of the schedule. `app.js` has the reading (`Dust.read`), which the tests run on real views.
+- It asks only its own origin. The fonts are those of the system, and `map.js` draws a plain grid of latitude and longitude with the airports at their real positions: there is no coastline. A coastline from a source with known terms would replace one function there. The policy header (`Content-Security-Policy` in `application.properties`) allows nothing else.
+- Everybody can look at another time with the slider; that fixes the view and leaves the replay alone. The presenter also gets Play, which moves the clock a quarter of an hour every 1.25 seconds, and Reset.
+- When the sign-in has ended, a request comes back as a redirect or 401, and the page shows a link to `/oauth/sign_in`.
+
 ## Who may do what
 
 The sign-in proxy passes on the token of the person, in the header `X-Forwarded-Access-Token`. `SignIn` looks at every request on the port, also at one for a path that does not exist:

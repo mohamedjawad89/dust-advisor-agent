@@ -9,6 +9,7 @@
 #    call. The steps are those of the chart, exactly the ones listed here and in that order. Each must call its scripts, in
 #    that order, and a script that fails must show in the output. A script that cannot be executed stays so in the copy.
 #  4 execution: every script with a first line #! can be executed, here and in Git, except the one that Jobs give to python3.
+#  5 old labels: none of the mockup's words that part 10 of the plan changed comes back.
 # Usage: scripts/test/script-references-test.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -218,6 +219,14 @@ for s in $steps; do
   done <<<"$want"
 done
 step no-such-step ""; [ "$rc" = 2 ] && ok || bad "an unknown step ended with $rc"
+
+# ---- 5 old labels -----------------------------------------------------------------------------------------------
+# Words of the first mockup that claim what the demo does not do. None may come back, in any file of the repository.
+OLD='CAMS dust optical depth|granite-ttm-vis|dust-risk v1\.4|Checked by Granite Guardian|Replaying a past storm|1\.1 t more fuel|[Bb]umpy air'
+found="$(grep -v '^scripts/test/script-references-test.sh$' "$W/tracked" | while IFS= read -r f; do grep -IlE "$OLD" "$f" || true; done)"
+if [ -z "$found" ]; then ok; else bad "old labels of the mockup in: $found"; fi
+printf 'x\nChecked by Granite Guardian\n' > "$W/planted"
+if grep -qE "$OLD" "$W/planted"; then ok; else bad "the check of old labels finds nothing"; fi
 
 # ---- 4 execution ------------------------------------------------------------------------------------------------
 while IFS= read -r f; do
