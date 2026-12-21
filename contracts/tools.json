@@ -444,7 +444,7 @@
      "decimals": 1,
      "time": "arrival",
      "airport": "to",
-     "given": "when_scored"
+     "given": "always"
     },
     {
      "field": "arrival_below_sample_minimum",
@@ -462,7 +462,7 @@
      "source": "forecast",
      "decimals": 0,
      "time": "none",
-     "given": "as_needed"
+     "given": "with_delay"
     },
     {
      "field": "new_departure",
@@ -470,7 +470,7 @@
      "subject": "flight",
      "source": "forecast",
      "time": "none",
-     "given": "as_needed"
+     "given": "with_delay"
     },
     {
      "field": "new_arrival",
@@ -478,7 +478,7 @@
      "subject": "flight",
      "source": "forecast",
      "time": "none",
-     "given": "as_needed"
+     "given": "with_delay"
     },
     {
      "field": "new_departure_visibility",
@@ -488,7 +488,7 @@
      "decimals": 1,
      "time": "new_departure",
      "airport": "from",
-     "given": "as_needed"
+     "given": "with_delay"
     },
     {
      "field": "new_arrival_visibility",
@@ -498,7 +498,7 @@
      "decimals": 1,
      "time": "new_arrival",
      "airport": "to",
-     "given": "as_needed"
+     "given": "with_delay"
     },
     {
      "field": "alternate",
@@ -507,7 +507,7 @@
      "source": "schedule",
      "time": "none",
      "airport": "alternate",
-     "given": "as_needed"
+     "given": "with_alternate"
     },
     {
      "field": "alternate_visibility",
@@ -517,7 +517,7 @@
      "decimals": 1,
      "time": "arrival",
      "airport": "alternate",
-     "given": "as_needed"
+     "given": "with_alternate"
     }
    ],
    "options": [

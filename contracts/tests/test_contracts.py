@@ -204,10 +204,51 @@ class Contract(unittest.TestCase):
 
     def test_broken_examples_are_rejected_for_their_reason(self):
         files = sorted((FIX / "invalid").glob("*.json"))
-        self.assertGreaterEqual(len(files), 45)
+        self.assertGreaterEqual(len(files), 51)
         for p in files:
             d = read(p)
-            self.assertEqual({c for c, _ in check.check_calls(d["calls"])}, {d["expect"]}, p.name)
+            found = check.check_calls(d["calls"])
+            self.assertEqual({c for c, _ in found}, {d["expect"]}, p.name)
+            if p.stem == "unknown-field":
+                self.assertTrue(any("is not a field of this tool" in text for _, text in found))
+
+    def test_a_value_that_does_not_belong_in_the_result_is_rejected(self):
+        """Every example of every tool, with each field it does not have added: missing, made up, or as the sample day has it."""
+        tried = {}
+        for p in sorted((FIX / "tools").glob("*.json")):
+            good = read(p)
+            tool, evidence = check.TOOLS[good["request"]["tool"]], good["result"]["evidence"]
+            for f in tool["fields"]:
+                if not evidence or f["field"] in {e["field"] for e in evidence}:
+                    continue
+                snap, args = good["request"]["snapshot"], good["request"]["arguments"]
+                facts, subject = check.Facts(DAY, snap, tool["name"], args), evidence[0]["subject"]
+                src = {"type": f["source"]}
+                src.update({"issue": snap["forecast_issue"]} if f["source"] in ("forecast", "rule") else {}, **({"rule_version": snap["rule_version"]} if f["source"] == "rule" else {}))
+                e = {"evidence_id": "e%d" % (good["request"]["first_evidence_id"] + len(evidence)), "subject": subject, "field": f["field"], "unit": f["unit"], "source": src, "valid_time": None}
+                if "airport" in f and facts.airport(f["airport"]):
+                    e["airport"] = facts.airport(f["airport"])
+                made_up = {"flag": True, "text": "x", "time": at("12:00").isoformat(), "index": 0.5, "score": 0.5}.get(f["unit"], 99)
+                forms = [dict(e, value=None, missing_reason=r) for r in ("landed", "not_in_window", "no_sample_data", "arrival_beyond_forecast")] + [dict(e, value=made_up)]
+                if f["time"] != "asked":                             # the value the sample day would give, as far as it has one
+                    t, v = facts.expect(f, dict(e, value=None))
+                    if v is not None:
+                        v = v.isoformat() if hasattr(v, "isoformat") else v if isinstance(v, (bool, int, str)) else float(risk.half_up(v, 4))
+                        forms.append(dict(e, value=v, valid_time=t and t.isoformat()))
+                for x in forms:
+                    call = copy.deepcopy(good)
+                    call["result"]["evidence"].append(x)
+                    self.assertEqual(check.check_calls([call]), [("field", "call 1: %s %s was not asked for, or does not apply here" % (x["evidence_id"], f["field"]))], p.name)
+                    tried[tool["name"]] = tried.get(tool["name"], 0) + 1
+        self.assertEqual(set(tried), {"visibility_forecast", "flight_risk_score", "flight_options"})    # the other tools always return all their fields
+
+    def test_a_summary_without_a_time_is_complete(self):
+        call = read(FIX / "tools/visibility-forecast.json")
+        del call["request"]["arguments"]["time"]
+        rows = call["result"]["evidence"] = [e for e in call["result"]["evidence"] if e["field"] not in ("visibility", "below_sample_minimum")]
+        for i, e in enumerate(rows, call["request"]["first_evidence_id"]):
+            e["evidence_id"] = "e%d" % i
+        self.assertEqual((len(rows), check.check_calls([call])), (4, []))
 
     def test_tool_arguments_have_no_snapshot_field(self):
         snapshot = set(check.SCHEMA["$defs"]["snapshot"]["properties"])

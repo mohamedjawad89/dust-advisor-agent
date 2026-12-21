@@ -356,6 +356,22 @@ def broken(calls):
          lambda c: (c["result"]["evidence"].pop(0), c["request"].update(first_evidence_id=c["request"]["first_evidence_id"] + 1)), opt)
     case("field-left-out", "field", "The result leaves out whether visibility goes below the minimum.",
          lambda c: (c["result"]["evidence"].pop(3), [e.update(evidence_id="e%d" % i) for i, e in enumerate(c["result"]["evidence"], c["request"]["first_evidence_id"])]), vis)
+    case("reading-not-asked-for", "field", "The call asks for no time, and the result still gives a value for one: 99 km, without a time.",
+         lambda c: (c["request"]["arguments"].pop("time"), ev(c, "visibility").update(value=99, valid_time=None)), vis)
+
+    def extra(c, field, value, unit, source, **more):
+        """One more value at the end of a result."""
+        c["result"]["evidence"].append(dict({"evidence_id": "e%d" % (c["request"]["first_evidence_id"] + len(c["result"]["evidence"])), "subject": dict(c["result"]["evidence"][0]["subject"]),
+                                             "field": field, "value": value, "unit": unit, "valid_time": None, "source": dict({"type": source}, **more.pop("src", {}))}, **more))
+    issue = {"issue": "2026-04-15T12:00:00+03:00"}
+    case("delay-after-departure", "field", "In the air a delay is not offered, but the result still says 75 minutes.",
+         lambda c: extra(c, "delay", 75, "min", "forecast", src=issue), ("other-options-in-the-air",))
+    case("departure-after-departure", "field", "In the air the departure is behind, but the result still has its field.",
+         lambda c: extra(c, "departure_visibility", None, "km", "forecast", src=issue, airport="JED", missing_reason="landed"), ("other-options-in-the-air",))
+    case("contribution-without-a-score", "field", "The flight has no score, but the result still lists a contribution.",
+         lambda c: extra(c, "contribution_gust", None, "score", "rule", src={"issue": "2026-04-15T09:00:00+03:00", "rule_version": "1.0"}, missing_reason="arrival_beyond_forecast"), ("other-risk-not-scored",))
+    case("count-missing-for-another-reason", "value", "There is no sample count for this flight, but the reason says landed.",
+         lambda c: ev(c, "connections_at_risk").update(missing_reason="landed"), ("other-connections-no-data",))
     ids = lambda c, *names: [ev(c, n)["evidence_id"] for n in names]
     case("delay-with-hold-evidence", "options", "The delay cites only what the hold cites.", lambda c: c["result"]["options"][0].update(evidence_ids=list(c["result"]["options"][2]["evidence_ids"])), opt)
     case("delay-without-new-departure", "options", "The delay does not cite visibility at the new departure.",

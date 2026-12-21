@@ -23,7 +23,8 @@ Tool calls of one answer run one after another. Evidence ids count up through th
 
 * a result repeats the snapshot of its request, and all calls of one answer share it;
 * the pinned forecast is the newest one at the replay time;
-* every value has a field of that tool, in its unit, about the flight or airport asked for, and no field is left out;
+* every value has a field of that tool, in its unit, about the flight or airport asked for;
+* a result has exactly the fields its call asks for. None is left out, and none is added, not even as missing;
 * every value has the airport, the time and the number that the sample day gives for that field;
 * evidence ids count up from `first_evidence_id` and are never used twice in one answer;
 * each option cites its own evidence, and is offered or refused as the rules below say.
@@ -32,9 +33,9 @@ A running service must also check what one file cannot show: the first result ag
 
 ## Evidence
 
-Each value has an id, a subject, a field, a unit, a valid time and a source. A value about a flight that was read at an airport also names that `airport`. A missing value is `null` with a `missing_reason`, never zero. In its text the model writes `{{e12}}` where a value belongs.
+Each value has an id, a subject, a field, a unit, a valid time and a source. A value about a flight that was read at an airport also names that `airport`. A missing value is `null` with a `missing_reason`, never zero, and the reason must be the true one. In its text the model writes `{{e12}}` where a value belongs.
 
-`tools.json` says for each field which time it has (`time`), where it is read (`airport`), when it must be there (`given`) and how the backend prints it (`decimals`). Times print as HH:MM. The time is `null` only for values without one, such as a schedule entry.
+`tools.json` says for each field which time it has (`time`), where it is read (`airport`), when it is there, and only then (`given`) and how the backend prints it (`decimals`). Times print as HH:MM. The time is `null` only for values without one, such as a schedule entry.
 
 Comparisons such as "below the sample minimum" are fields of their own, so the model does not have to compare. When a printed score sits on a threshold, `level` decides, because it comes from the unrounded score.
 

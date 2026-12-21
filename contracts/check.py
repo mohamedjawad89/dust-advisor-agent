@@ -127,6 +127,12 @@ class Facts:
             return "arrival_not_affected"
         return "no_sample_alternate" if option == "depart_with_alternate" and not self.flight["alternate"] else None
 
+    def missing_reason(self):
+        """The only reason a missing value of this call may give."""
+        if self.tool in ("flight_risk_score", "flight_options"):
+            return self.result.get("reason", self.result["status"])
+        return {"connection_check": "no_sample_data", "dust_forecast": "not_in_window", "visibility_forecast": "not_in_window"}.get(self.tool)
+
     def airport(self, role):
         return self.result["worst"]["airport"] if role == "worst_end" and "worst" in self.result else self.flight.get(role) if self.flight else None
 
@@ -208,7 +214,7 @@ def check_evidence(facts, f, e, say, name):
             say("value", name + " is reported missing, but the sample day has it")
         elif given and given != t:
             say("time", name + " has the wrong time")
-        elif facts.flight and facts.result["status"] != "scored" and e["missing_reason"] != facts.result.get("reason", facts.result["status"]):
+        elif e["missing_reason"] != facts.missing_reason():
             say("value", name + " gives the wrong reason for the missing value")
     elif want is not None and given != t:
         say("time", "%s is for %s, not %s" % (name, e["valid_time"], t and t.isoformat()))
@@ -280,6 +286,10 @@ def check_calls(calls, day=None):
             continue
         wanted = [asked["flight"]] if "flight" in asked else asked.get("airports", [asked["airport"]] if "airport" in asked else [])
         fields, found = {f["field"]: f for f in tool["fields"]}, set()
+        scored = "flight" not in asked or facts.result["status"] == "scored"
+        offered = lambda option: "options" in tool and facts.option_reason(option) is None
+        given = {"always": True, "with_time": "time" in asked, "when_scored": scored, "before_departure": bool(scored and facts.flight and facts.now < facts.dep),
+                 "with_delay": offered("delay"), "with_alternate": offered("depart_with_alternate")}    # a field is there exactly when this says so
         for e in r["evidence"]:
             f, src, name = fields.get(e["field"]), e["source"], e["evidence_id"] + " " + e["field"]
             if not f:
@@ -297,10 +307,10 @@ def check_calls(calls, day=None):
                 say("subject", name + " is about something the call did not ask for")
             if src.get("issue", snap["forecast_issue"]) != snap["forecast_issue"] or src.get("rule_version", snap["rule_version"]) != snap["rule_version"]:
                 say("old_source", name + " comes from another forecast or rule version than the snapshot")
-            if len(out) == before and not (f["given"] == "with_time" and "time" not in asked):
+            if len(out) == before and not given[f["given"]]:
+                say("field", name + " was not asked for, or does not apply here")
+            elif len(out) == before:
                 check_evidence(facts, f, e, say, name)
-        scored = "flight" not in asked or facts.result["status"] == "scored"
-        given = {"always": True, "with_time": "time" in asked, "when_scored": scored, "before_departure": scored and facts.flight and facts.now < facts.dep, "as_needed": False}
         other = any(x not in wanted or f not in fields for x, f in found)    # already reported above
         for f in tool["fields"]:
             if given[f["given"]] and not other:
