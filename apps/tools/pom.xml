@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>dust</groupId>
+    <artifactId>dust-parent</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>dust-tools</artifactId>
+
+  <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <!-- One copy of the data in the repository; the build packs it. -->
+      <resource>
+        <directory>../../rules</directory>
+        <targetPath>data/rules</targetPath>
+      </resource>
+      <resource>
+        <directory>../../scenario</directory>
+        <targetPath>data</targetPath>
+      </resource>
+      <resource>
+        <directory>../../contracts</directory>
+        <targetPath>data</targetPath>
+        <includes>
+          <include>tools.json</include>
+        </includes>
+      </resource>
+      <resource>
+        <directory>../../contracts/fixtures</directory>
+        <targetPath>data</targetPath>
+        <includes>
+          <include>sample-day.json</include>
+        </includes>
+      </resource>
+    </resources>
+  </build>
+</project>
