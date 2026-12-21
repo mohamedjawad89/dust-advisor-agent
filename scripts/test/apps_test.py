@@ -220,7 +220,7 @@ class Session(unittest.TestCase):
         for t in threads:
             t.start()
         end, epoch, rounds = time.time() + 40, self.epoch, 0
-        while time.time() < end and (len(stale) < 3 or len(moments) < 20):
+        while time.time() < end and (len(stale) < 3 or len(moments) < 20 or min(views) < 10):
             for at in STEPS[1:]:
                 self.assertEqual(200, move(epoch, at)[0])
                 time.sleep(0.004)
