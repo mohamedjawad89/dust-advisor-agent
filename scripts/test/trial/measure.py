@@ -7,7 +7,8 @@
 "In use" is the light load of the trial, one call after another, and not that of an audience. The numbers come from the
 cluster's own metrics, which are averages from a little earlier. How much earlier is not known: only that the last ones were
 taken after those of the idle gateway. So they help to choose the workers and prove no limit. A number that is missing in any
-reading is unknown and never a zero, and so is the use of a namespace whose pods changed in between. Workers are counted in
+reading is unknown and never a zero, and so is the use of a namespace whose pods or containers changed in between, or whose
+numbers are not of exactly the containers that run. Workers are counted in
 the order of their names, which are not printed. The end is that of gateway_check.py: 0 only when all are there.
 Python 3.9 and oc. No other library.
 """
@@ -39,28 +40,39 @@ def items(run, *what):
 
 
 def active(pod):
-    """The containers of a pod that run now, also those that only prepare it."""
-    status = pod.get("status") or {}
-    return {c["name"] for kind in ("initContainerStatuses", "containerStatuses", "ephemeralContainerStatuses") for c in status.get(kind) or [] if "running" in (c.get("state") or {})}
+    """The names of the containers of a pod that run now, also those that only prepare it. ValueError when that is not clear for one of them."""
+    spec, status, out = pod["spec"], pod.get("status") or {}, []
+    for kind in ("initContainer", "container", "ephemeralContainer"):
+        declared, states = sorted(c["name"] for c in spec.get(kind + "s") or []), status.get(kind + "Statuses") or []
+        if not states and not spec.get("nodeName"):
+            continue   # it has no worker yet, so nothing of it runs
+        if declared != sorted(c["name"] for c in states) or [c for c in states if len(c.get("state") or {}) != 1]:
+            raise ValueError("a container without a state")
+        out += [c["name"] for c in states if "running" in c["state"]]
+    return sorted(out)
+
+
+def members(pods):
+    """Pod -> its containers that run now, for the pods where any does."""
+    return {p["metadata"]["name"]: active(p) for p in pods if active(p)}
 
 
 def used(run):
-    """Namespace -> processors, bytes, time and pod names. None when a number is missing."""
+    """Namespace -> processors, bytes, time and what was measured. None unless the numbers are of exactly the containers that run."""
     out = {}
     for ns in NAMESPACES:
         out[ns] = None
         try:
-            pods = [p for p in items(run, "pods", "-n", ns) if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")]
-            if [p for p in pods if p["status"]["phase"] == "Running" and not active(p)]:
-                continue   # it runs, and does not say what
+            now = members(p for p in items(run, "pods", "-n", ns) if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed"))
             code, text = run("get", "--raw", "/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods" % ns)
             if code:
                 continue
-            rows = {d["metadata"]["name"]: d for d in json.loads(text)["items"]}
-            if all(active(p) <= {c["name"] for c in (rows.get(p["metadata"]["name"]) or {}).get("containers", [])} for p in pods):
-                every = [c["usage"] for d in rows.values() for c in d["containers"]]
-                out[ns] = {"cpu": sum(number(u["cpu"]) for u in every), "memory": sum(number(u["memory"]) for u in every), "pods": sorted(p["metadata"]["name"] for p in pods),
-                           "first": min((d["timestamp"] for d in rows.values()), default=""), "last": max((d["timestamp"] for d in rows.values()), default="")}
+            rows = json.loads(text)["items"]
+            if sorted((d["metadata"]["name"], sorted(c["name"] for c in d["containers"])) for d in rows) != sorted(now.items()):
+                continue   # one is missing, or there is one too many, for example of a pod that is gone
+            every = [c["usage"] for d in rows for c in d["containers"]]
+            out[ns] = {"cpu": sum(number(u["cpu"]) for u in every), "memory": sum(number(u["memory"]) for u in every), "measured": now,
+                       "first": min((d["timestamp"] for d in rows), default=""), "last": max((d["timestamp"] for d in rows), default="")}
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
     return out
@@ -99,12 +111,17 @@ def report(idle, busy, run=oc):
         if not here:
             say("unknown" if ns in MUST else "seen", "%s: no pods" % ns)
             continue
-        want, names = [sum(x) for x in zip(*map(asked, here))], sorted(p["metadata"]["name"] for p in here)
+        want = [sum(x) for x in zip(*map(asked, here))]
+        try:
+            now = members(here)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            now = None
         readings = [x.get(ns) for x in idle + busy]
         whole = [x for x in readings[len(idle):] if x]
         top = [max((x[w] for x in whole), default=0) for w in ("cpu", "memory")]
         problem = "%d of %d readings are not complete" % (readings.count(None), len(readings)) if None in readings \
-            else "its pods changed meanwhile" if any(x["pods"] != names for x in readings) \
+            else "it is not clear which of its containers run" if now is None \
+            else "its pods or containers changed meanwhile" if any(x["measured"] != now for x in readings) \
             else "the numbers are not newer than those of the idle gateway" if not whole[-1]["first"] > readings[len(idle) - 1]["last"] else ""
         if problem:
             say("unknown", "%s: what it uses, because %s. %sIt reserves %s" % (ns, problem, "Seen in use: %s. " % size(*top) if whole else "", size(*want)))

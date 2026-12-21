@@ -231,34 +231,56 @@ class Measure(unittest.TestCase):
         whole = {"containers": [{"resources": {"requests": {"cpu": "1", "memory": "1Ki"}}}], **c("6")}
         self.assertEqual([6, 1024], measure.asked({"spec": whole}), "only what is asked for the pod as a whole")
 
-    def pod(self, name, phase="Running", kind="containerStatuses", state="running"):
-        return {"metadata": {"name": name, "namespace": "kuadrant-system"}, "spec": {"containers": [{}]}, "status": {"phase": phase, kind: [{"name": "c", "state": {state: {}}}]}}
+    def pod(self, name, phase="Running", worker="one", **states):
+        """states: the kind of container -> its state. None is a container that has no status."""
+        spec, status = {"containers": [], "nodeName": worker}, {"phase": phase}
+        for kind, state in (states or {"container": "running"}).items():
+            spec.setdefault(kind + "s", []).append({"name": kind[0]})
+            if state is not None:
+                status[kind + "Statuses"] = [{"name": kind[0], "state": {state: {}} if state else {}}]
+        return {"metadata": {"name": name, "namespace": "kuadrant-system"}, "spec": spec, "status": status}
 
-    def row(self, name, container="c", cpu="1m"):
-        return {"metadata": {"name": name}, "timestamp": "2030-01-01T00:00:00Z", "containers": [{"name": container, "usage": {"cpu": cpu, "memory": "1Mi"}}]}
+    def row(self, name, containers="c", cpu="1m"):
+        return {"metadata": {"name": name}, "timestamp": "2030-01-01T00:00:00Z", "containers": [{"name": c, "usage": {"cpu": cpu, "memory": "1Mi"}} for c in containers]}
 
     def test_a_number_that_is_missing(self):
         """It is never a zero."""
-        a, b, prepares, waits, silent = self.pod("a"), self.pod("b"), self.pod("b", "Pending", "initContainerStatuses"), self.pod("b", "Pending", state="waiting"), {**self.pod("b"), "status": {"phase": "Running"}}
-        for pods, rows, code, there in (([a, b], [self.row("a"), self.row("b")], 0, True), ([a, b], [self.row("a")], 0, False), ([a], [], 0, False), ([a], [self.row("a")], 1, False), ([a], [self.row("a", "other")], 0, False),
-                                        ([a], [self.row("a", cpu="?")], 0, False), ([a, prepares], [self.row("a")], 0, False), ([a, prepares], [self.row("a"), self.row("b")], 0, True), ([a, waits], [self.row("a")], 0, True),
-                                        ([a, silent], [self.row("a")], 0, False), ([prepares], [], 1, False), ([waits], [], 1, False)):
+        pod, row = self.pod, self.row
+        a, b, prepares, waits = pod("a"), pod("b"), pod("b", "Pending", initContainer="running", container="waiting"), pod("b", "Pending", container="waiting")
+        two = lambda **states: pod("b", container="running", **states)
+        silent = pod("b")   # two containers, of which only one has a status
+        silent["spec"]["containers"].append({"name": "d"})
+        for pods, rows, code, there in (([a, b], [row("a"), row("b")], 0, True), ([a, b], [row("a")], 0, False), ([a], [], 0, False), ([a], [row("a")], 1, False), ([a], [row("a", "x")], 0, False), ([a], [row("a", cpu="?")], 0, False),
+                                        ([a, prepares], [row("a")], 0, False), ([a, prepares], [row("a"), row("b", "i")], 0, True), ([a, prepares], [row("a"), row("b", "ic")], 0, False), ([a, waits], [row("a")], 0, True),
+                                        ([prepares], [], 1, False), ([waits], [], 1, False),
+                                        # a container without a status, next to others that are measured
+                                        ([a, pod("b", container=None)], [row("a")], 0, False), ([a, pod("b", container="")], [row("a")], 0, False), ([a, silent], [row("a"), row("b")], 0, False), ([a, silent], [row("a"), row("b", "cd")], 0, False),
+                                        ([a, two(initContainer=None)], [row("a"), row("b")], 0, False), ([a, two(ephemeralContainer=None)], [row("a"), row("b")], 0, False),
+                                        ([a, two(initContainer="terminated")], [row("a"), row("b")], 0, True), ([a, two(ephemeralContainer="running")], [row("a"), row("b", "ce")], 0, True), ([a, two(ephemeralContainer="running")], [row("a"), row("b")], 0, False),
+                                        ([a, pod("b", "Pending", None, container=None)], [row("a")], 0, True),   # no worker yet
+                                        # numbers of something that is not there
+                                        ([a], [row("a"), row("gone", cpu="100")], 0, False), ([a], [row("a", "cx")], 0, False), ([a], [row("a"), row("a")], 0, False), ([a, waits], [row("a"), row("b")], 0, False)):
             seen = measure.used(lambda *x: (code if x[1] == "--raw" else 0, json.dumps({"items": rows if x[1] == "--raw" else pods})))
             self.assertEqual(there, seen["kuadrant-system"] is not None, (pods, rows))
+            if there:
+                self.assertEqual({d["metadata"]["name"]: sorted(c["name"] for c in d["containers"]) for d in rows}, seen["kuadrant-system"]["measured"])
         self.assertEqual({None}, set(measure.used(lambda *a: (1, "")).values()))
         for idle, busy in (([], [{}, {}]), ([{}], [{}])):
             self.assertIn("too few", measure.report(idle, busy, None)[0])
 
     def test_readings_that_are_not_whole(self):
-        def one(n, cpu=1, pods=("a",)):
-            return {"kuadrant-system": {"cpu": cpu, "memory": 0, "pods": list(pods), "first": "2030-01-01T00:0%d:00Z" % n, "last": "2030-01-01T00:0%d:30Z" % n}}
+        def one(n, cpu=1, pods=("a",), containers="c"):
+            return {"kuadrant-system": {"cpu": cpu, "memory": 0, "measured": {p: list(containers) for p in pods}, "first": "2030-01-01T00:0%d:00Z" % n, "last": "2030-01-01T00:0%d:30Z" % n}}
         lost, idle = {"kuadrant-system": None}, [one(0)]
-        run = lambda *a: (0, json.dumps({"items": [self.pod("a")] if "pods" in a else []}))
+        here = [self.pod("a")]
+        run = lambda *a: (0, json.dumps({"items": here if "pods" in a else []}))
         said = lambda idle, busy: next(x for x in measure.report(idle, busy, run) if "kuadrant-system" in x)
         self.assertIn("seen: kuadrant-system, 1 pods: idle 1.00 processors, 0.0 GiB; in use at most 5.00 processors, 0.0 GiB in 3 readings", said(idle, [one(1), one(2, 5), one(3)]))
         for before, busy, why in ((idle, [one(1), lost, one(3)], "1 of 4 readings are not complete"), (idle, [one(1), {}, one(3)], "1 of 4"), ([lost], [one(1), one(2)], "1 of 3"), (idle, [lost, lost], "2 of 3"),
-                                  (idle, [one(1), one(2, pods=("a", "b")), one(3)], "its pods changed"), (idle, [one(1, pods=("b",))] * 2, "its pods changed"), (idle, [one(0), one(0)], "not newer")):
+                                  (idle, [one(1), one(2, pods=("a", "b")), one(3)], "its pods or containers changed"), (idle, [one(1, pods=("b",))] * 2, "its pods or containers changed"), (idle, [one(1), one(2, containers="cd"), one(3)], "its pods or containers changed"), (idle, [one(0), one(0)], "not newer")):
             self.assertRegex(said(before, busy), "^unknown: .*" + why)
+        here[0] = self.pod("a", container=None)
+        self.assertRegex(said(idle, [one(1), one(2)]), "^unknown: .*not clear which of its containers run")
 
     def test_a_line_that_was_cut_off(self):
         with tempfile.TemporaryDirectory() as d:
