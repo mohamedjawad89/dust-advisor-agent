@@ -37,6 +37,7 @@ class Endpoint(unittest.TestCase):
         with fake_endpoint.Kit("normal") as kit:
             asked = {"role": "assistant", "tool_calls": [{"id": "call_1"}]}
             for body in (dict(ASK, stream=True), dict(ASK, tools=[]), dict(ASK, messages=[]), {"messages": ASK["messages"], "tools": TOOLS}, "not json", "[]",
+                         dict(ASK, messages=[{"role": "user", "content": json.dumps({"session_epoch": 1})}]), dict(ASK, tools=[{"function": {"parameters": {"properties": {"forecast_issue": {}}}}}]),
                          dict(ASK, messages=ASK["messages"] + [asked]), dict(ASK, messages=ASK["messages"] + [asked, {"role": "tool", "tool_call_id": "other"}])):
                 self.assertEqual(send(kit, body)[0], 400, str(body)[:60])
             self.assertEqual(send(kit, ASK)[0], 200)                 # the refused ones did not use up the exchange

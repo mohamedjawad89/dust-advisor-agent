@@ -26,6 +26,6 @@ scripts/test/model-kit-test.sh                           # the tests
 
 `fake_endpoint.py` prints the settings under their `install.env` names, and the certificate the application must trust. A case plays once; start it again for the next run. On Ctrl-C it prints the requests it saw: which provider, which key by name, and the status.
 
-A request the case does not expect gets a 400 with the reason: streaming, a missing tool list, or a tool call without its tool message.
+A request the case does not expect gets a 400 with the reason: streaming, a missing tool list, a tool call without its tool message, or any part of the snapshot, which the model must not see.
 
 `run_case.py` holds a small test client that follows the failure rules. It is not the application. The tool results come from `contracts/fixtures/tools`.

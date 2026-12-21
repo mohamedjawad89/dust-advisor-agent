@@ -44,6 +44,8 @@ def fault(body, script, step):
         return "model and messages are required"
     if not body.get("tools"):
         return "the tool list is missing"
+    if any(w in json.dumps(body) for w in ("scenario_id", "forecast_issue", "session_epoch", "request_id", "first_evidence_id")):
+        return "the model must not see the snapshot"
     asked, answered = [], []
     for m in body["messages"]:
         asked += [c["id"] for c in m.get("tool_calls") or []]
