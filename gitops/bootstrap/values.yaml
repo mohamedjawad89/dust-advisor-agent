@@ -6,3 +6,4 @@ env: {}        # settings for the steps: REPO_URL, REPO_COMMIT, RUN, CLUSTER_DOM
 steps:
   - {part: base, name: operators, wave: 1, deadline: 2700}
   - {part: base, name: rhoai,     wave: 2, deadline: 3600}
+  - {part: gateway, name: gateway, wave: 1, deadline: 5400}

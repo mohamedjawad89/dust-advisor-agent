@@ -1,0 +1,7 @@
+# The model gateway of OpenShift AI (Models-as-a-Service). scripts/gateway-enable.sh merges this last, when everything it
+# needs is there. KServe stays off: all models are outside the cluster.
+spec:
+  components:
+    aigateway:
+      managementState: Managed
+      modelsAsAService: {managementState: Managed}

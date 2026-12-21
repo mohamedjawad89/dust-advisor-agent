@@ -1,0 +1,12 @@
+# The gateway takes routes only from namespaces with this label. Only cluster admins and Argo CD can set it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: models-as-a-service   # the models and the provider keys
+  labels: {maas.opendatahub.io/gateway-access-default-tenant: "true"}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: redhat-ai-gateway-infra   # the gateway's key service and its database
+  labels: {maas.opendatahub.io/gateway-access-default-tenant: "true"}

@@ -13,7 +13,7 @@ What exists so far:
 | `scenario/` | The sample manual. The sample day itself is in `contracts/fixtures/` |
 | `apps/tools/` | The tool server: seven read-only tools that apply the rule |
 | `apps/advisor/` | The advisor service. So far: the replay clock, the frozen snapshot and the view of one moment |
-| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, and the dashboard, model registry and MLflow parts of OpenShift AI. **Not run on a cluster yet** |
+| `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, the dashboard, model registry and MLflow parts of OpenShift AI, and its model gateway with what that needs (Connectivity Link, a database, monitoring of user workloads). The models and the gateway key are not there yet. **Not run on a cluster yet** |
 | `scripts/test/` | Offline tests |
 | `scripts/test/model-kit/` | A fake model provider with seventeen cases, for work without an account |
 

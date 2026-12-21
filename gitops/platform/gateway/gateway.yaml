@@ -1,0 +1,49 @@
+# The gateway in front of the models. OpenShift AI fixes its name and namespace and expects an admin to create it.
+# Inside the cluster only: a ClusterIP Service with a certificate of the cluster's service CA. No Route.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maas-default-gateway-config
+  namespace: openshift-ingress
+  labels: {app.kubernetes.io/managed-by: dust-install}
+data:
+  service: |
+    spec:
+      type: ClusterIP
+  deployment: |
+    spec:
+      template:
+        spec:
+          containers:
+            - name: istio-proxy
+              resources:
+                limits: {memory: 2Gi}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: maas-default-gateway
+  namespace: openshift-ingress
+  labels: {app.kubernetes.io/managed-by: dust-install}
+  annotations:
+    opendatahub.io/managed: "false"                            # Models-as-a-Service owns the policies of this gateway
+    security.opendatahub.io/authorino-tls-bootstrap: "true"    # the gateway speaks TLS to Authorino
+spec:
+  gatewayClassName: openshift-default
+  infrastructure:
+    parametersRef: {group: "", kind: ConfigMap, name: maas-default-gateway-config}
+    annotations:   # copied to the Service: the service CA then issues the certificate for its name
+      service.beta.openshift.io/serving-cert-secret-name: maas-default-gateway-tls
+  listeners:
+    - name: https
+      hostname: maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local   # <gateway>-<class>, the Service
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs: [{group: "", kind: Secret, name: maas-default-gateway-tls}]
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels: {maas.opendatahub.io/gateway-access-default-tenant: "true"}

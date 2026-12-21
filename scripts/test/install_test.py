@@ -1,5 +1,5 @@
 """Offline tests of install.sh, the bootstrap chart and the step scripts."""
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import base64, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 import yaml
@@ -33,7 +33,6 @@ READY = [
     ["^git ls-remote", 0, COMMIT + "\trefs/heads/main\n"],
     ["ingresses.config.openshift.io", 0, "apps.example.test"],
     ["get argocd openshift-gitops", 0, "4Gi"],
-    ["get application dust-gateway", 0, ""],
     ["get application", 0, "seen|Succeeded|@run|@commit|@run|@commit\noperation:\nmessage:"],
     ["get crd applications", 0, "crd/applications"],
     ["get route", 0, "gitops.example.test"],
@@ -103,7 +102,9 @@ class Installer(unittest.TestCase):
         self.assertTrue(all("--server-side" in c["args"] for c in self.calls if '"kind":"Secret"' in c["stdin"]),
                         "else oc keeps a second copy of the key in a note on the Secret")
         self.assertFalse(self.called("force-conflicts"))
-        app, = self.applications()
+        app, second = self.applications()
+        self.assertEqual(("dust-gateway", "gateway"), (second["metadata"]["name"], second["spec"]["source"]["helm"]["valuesObject"]["part"]))
+        self.assertTrue(self.called("delete clusterrolebinding dust-installer-gateway"))
         self.assertEqual(COMMIT, app["spec"]["source"]["targetRevision"])
         values = app["spec"]["source"]["helm"]["valuesObject"]
         self.assertEqual("base", values["part"])
@@ -295,7 +296,7 @@ class Chart(unittest.TestCase):
     def test_steps_and_rights(self):
         with open(os.path.join(ROOT, "scripts/install-step.sh")) as f:
             script = f.read()
-        listed = re.search(r"^# Steps, in order: (.*)$", script, re.M)[1].split()
+        listed = re.search(r"^# Steps, in order: ([a-z| -]*)", script, re.M)[1].replace("|", "").split()
         with open(os.path.join(ROOT, "gitops/bootstrap/values.yaml")) as f:
             steps = yaml.safe_load(f)["steps"]
         self.assertEqual(listed, [s["name"] for s in steps])
@@ -560,6 +561,178 @@ class OpenShiftAI(unittest.TestCase):
         r, _ = self.run_it([["conditions", 0, "True/2/1"], ["get datasciencecluster -o", 0, "mine"], self.SHOW])
         self.assertEqual(1, r.returncode)
         self.assertIn("DashboardReady: no pods", r.stdout)
+
+
+class Gateway(unittest.TestCase):
+    """scripts/gateway-enable.sh with a fake oc, and the files it applies."""
+    PASSWORD = "0123456789abcdef" * 3
+    DSC = json.dumps({"spec": {"components": {"aigateway": {"managementState": "Managed"}}}, "status": {"conditions": []}})
+    CA = "/etc/ssl/certs/openshift-service-ca"
+    WRITES = ("apply", "create", "replace", "patch", "delete", "annotate", "set ", "label")
+
+    def run_it(self, state=(), script="gateway-enable.sh", bash=(), secret=False):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name in ("oc", "sleep", "openssl"):
+            with open(d + "/" + name, "w") as f:
+                f.write(FAKE)
+        with open(d + "/python3", "w") as f:
+            f.write('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
+        for name in os.listdir(d):
+            os.chmod(d + "/" + name, 0o755)
+        with open(d + "/state.json", "w") as f:
+            json.dump(list(state) + [
+                ["openssl rand", 0, self.PASSWORD + "\n"],
+                ["get crd authorinos", 0, ""], ["get crd", 0, "v2"],
+                ["get secret maas-postgres .*data.password", 0, base64.b64encode(self.PASSWORD.encode()).decode() if secret else ""],
+                ["get secret maas-db-config -n .* -o name", 0, "secret/maas-db-config" if secret else ""],
+                ["get service maas-default-gateway-openshift-default", 0, "ClusterIP"],
+                ["get routes", 0, "console other-service\n"],
+                ["get kuadrant .*Ready", 0, "True"],
+                ["get deployment authorino .*mountPath", 0, "/tmp " + self.CA],
+                ["get deployment authorino .*SSL_CERT_FILE", 0, self.CA + "/service-ca-bundle.crt"],
+                ["get authorino .*tls.enabled", 0, "true"],
+                ["get dscinitialization", 0, "dsci/x"], ["get datasciencecluster .*ModelsAsAServiceReady", 0, "True"],
+                ["get datasciencecluster .*conditions", 0, "True/2/2"], ["get datasciencecluster .*-o json$", 0, self.DSC], ["get datasciencecluster -o", 0, "mine"]], f)
+        r = subprocess.run(["bash", *bash, os.path.join(ROOT, "scripts", script)], env={"PATH": d + ":" + os.environ["PATH"], "password": "from-outside"},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        with open(d + "/calls") as f:
+            self.calls = [json.loads(line) for line in f]
+        self.writes = [c for c in self.calls if c["name"] == "oc" and c["args"].startswith(self.WRITES)]
+        self.assertFalse(self.PASSWORD in r.stdout, "the password is in the output")
+        for c in self.calls:
+            self.assertFalse(self.PASSWORD in c["args"] or any(self.PASSWORD in v for v in c["env"].values()), "the password is in an argument or handed to a program")
+            self.assertFalse(self.PASSWORD in c["stdin"] and '"kind":"Secret"' not in c["stdin"], "the password is written to something that is not a Secret")
+        return r
+
+    def first(self, pattern):
+        return next(i for i, c in enumerate(self.calls) if re.search(pattern, c["args"]) and c["args"].startswith(self.WRITES))
+
+    def test_everything_in_its_order(self):
+        for bash in ((), ("-x",), ("-a",)):
+            r = self.run_it(bash=bash)
+            self.assertEqual(0, r.returncode, r.stdout)
+            order = [self.first(p) for p in ("namespaces.yaml", "gatewayclass.yaml", "create -f", "database.yaml", "gateway.yaml", "kuadrant.yaml",
+                                             "annotate service authorino", "patch authorino", "set env deployment/authorino", "patch datasciencecluster")]
+            self.assertEqual(sorted(order), order)
+            secrets = [json.loads(c["stdin"]) for c in self.writes if '"kind":"Secret"' in c["stdin"]]
+            self.assertEqual(["maas-postgres", "maas-db-config"], [s["metadata"]["name"] for s in secrets])
+            self.assertEqual({"user": "maas", "password": self.PASSWORD}, secrets[0]["stringData"])
+            self.assertEqual({"DB_CONNECTION_URL": "postgresql://maas:%s@maas-postgres.redhat-ai-gateway-infra.svc:5432/maas?sslmode=require" % self.PASSWORD}, secrets[1]["stringData"])
+            self.assertFalse(any(c["args"].startswith("delete") for c in self.writes))
+
+    def test_a_second_run_keeps_the_password(self):
+        r = self.run_it([["get gatewayclass", 0, "openshift.io/gateway-controller/v1"], ["get kuadrant -A", 0, "kuadrant-system"],
+                         ["get secret/maas-|get pvc/|get gateway.gateway|get deployment/maas|get service/maas|get configmap/", 0, "there dust-install"]], secret=True)
+        self.assertEqual(0, r.returncode, r.stdout)
+        self.assertFalse([c for c in self.writes if '"Secret"' in c["stdin"] or "gatewayclass.yaml" in c["args"] or "kuadrant.yaml" in c["args"]])
+        self.assertFalse([c for c in self.calls if c["name"] == "openssl"])
+
+    def test_an_install_that_stopped_between_the_two_secrets(self):
+        r = self.run_it([["get secret maas-db-config -n .* -o name", 0, ""]], secret=True)
+        self.assertEqual(0, r.returncode, r.stdout)
+        secret, = [json.loads(c["stdin"]) for c in self.writes if '"Secret"' in c["stdin"]]
+        self.assertIn(self.PASSWORD, secret["stringData"]["DB_CONNECTION_URL"])
+
+    def test_what_stops_before_any_change(self):
+        crd = ["get crd authorinos", 0, "crd/authorinos"]
+        for state, message in (([["get gateway.gateway", 0, "there "]], "gateway/maas-default-gateway in openshift-ingress was not made by this installer|gateway.gateway"),
+                               ([["get secret/maas-db-config", 0, "there somebody"]], "maas-db-config in redhat-ai-gateway-infra was not made"),
+                               ([["get deployment/maas-postgres", 1, "forbidden"]], "cannot read deployment/maas-postgres"),
+                               ([["get gatewayclass", 0, "example.com/other"]], "belongs to example.com/other"),
+                               ([["get kuadrant -A", 0, "elsewhere"]], "already in: elsewhere"),
+                               ([["get kuadrant -A", 0, "kuadrant-system kuadrant-system"]], "once"),
+                               ([crd, ["get authorino ", 0, "false"], ["get authpolicies", 0, "authpolicy/x"]], "use Authorino without TLS"),
+                               ([crd, ["get authorino ", 1, "forbidden"]], "cannot read Authorino")):
+            r = self.run_it(state)
+            self.assertEqual((1, []), (r.returncode, [c["args"] for c in self.writes]), message)
+            self.assertRegex(r.stdout, message)
+
+    def test_a_lost_password_is_not_replaced(self):
+        r = self.run_it([["get secret/maas-db-config pvc/maas-postgres", 0, "persistentvolumeclaim/maas-postgres"]])
+        self.assertEqual(1, r.returncode)
+        self.assertIn("password of the database is lost", r.stdout)
+        self.assertFalse([c for c in self.writes if "Secret" in c["stdin"]])
+
+    def test_a_gateway_that_can_be_reached_from_outside_is_an_error(self):
+        for state, message in ((["get service maas-default", 0, "LoadBalancer"], "its Service is LoadBalancer"),
+                               (["get routes", 0, "made-by-itself maas-default-gateway-openshift-default\n"], "through Route: made-by-itself"),
+                               (["get routes", 1, "forbidden"], "cannot read the Routes")):
+            r = self.run_it([state])
+            self.assertEqual(1, r.returncode, r.stdout)
+            self.assertIn(message, r.stdout)
+            self.assertFalse([c for c in self.writes if "datasciencecluster" in c["args"]], "no key service behind an open gateway")
+
+    def test_what_is_not_ready_is_an_error(self):
+        for state, message in ((["get datasciencecluster .*ModelsAsAServiceReady", 0, "False"], "Models-as-a-Service: not there"),
+                               (["get deployment authorino .*SSL_CERT_FILE", 0, ""], "TLS settings of Authorino did not stay"),
+                               (["wait gateway", 1, "timed out"], "timed out"), (["rollout status deployment/maas-postgres", 1, "timed out"], "timed out"),
+                               (["get secret authorino-server-cert", 1, "not found"], "the certificate of Authorino: not there")):
+            r = self.run_it([state])
+            self.assertEqual(1, r.returncode, r.stdout)
+            self.assertIn(message, r.stdout)
+            self.assertNotIn("the model gateway is ready", r.stdout)
+
+    def test_authorino_without_the_volume_of_the_guide(self):
+        file = "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
+        r = self.run_it([["get deployment authorino .*mountPath", 0, "/tmp"], ["get deployment authorino .*SSL_CERT_FILE", 0, file]])
+        self.assertEqual(0, r.returncode, r.stdout)
+        self.assertIn("SSL_CERT_FILE=" + file, self.calls[self.first("set env")]["args"])
+
+    def test_other_monitoring_settings_stay(self):
+        cm = lambda text: json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "cluster-monitoring-config", "resourceVersion": "7"}, "data": {"config.yaml": text}})
+        r = self.run_it([["get configmap cluster-monitoring-config", 0, cm("prometheusK8s:\n  retention: 9d\nenableUserWorkload: false\n")]])
+        self.assertEqual(0, r.returncode, r.stdout)
+        new, = [json.loads(c["stdin"]) for c in self.writes if c["args"].startswith("replace")]
+        self.assertEqual("7", new["metadata"]["resourceVersion"])
+        self.assertEqual({"prometheusK8s": {"retention": "9d"}, "enableUserWorkload": True}, yaml.safe_load(new["data"]["config.yaml"]))
+        self.run_it([["get configmap cluster-monitoring-config", 0, cm("enableUserWorkload: true\n")]])
+        self.assertFalse([c for c in self.writes if "cluster-monitoring-config" in c["stdin"]])
+        r = self.run_it([["get configmap cluster-monitoring-config", 0, cm("- not\n- settings\n")]])
+        self.assertEqual(1, r.returncode)
+        self.assertIn("left as they are", r.stdout)
+
+    def test_the_kuadrant_operator_restarts_only_when_it_is_not_ready(self):
+        self.assertEqual(0, self.run_it(script="kuadrant-ready.sh").returncode)
+        self.assertEqual([], self.writes)
+        down = ["get kuadrant .*Ready", 0, "False"]
+        r = self.run_it([down, ["get pods -A", 0, "openshift-operators kuadrant-operator-1\n"]], "kuadrant-ready.sh")
+        self.assertEqual((1, ["delete pod kuadrant-operator-1 -n openshift-operators --wait=false"]), (r.returncode, [c["args"] for c in self.writes]))
+        r = self.run_it([down, ["get pods -A", 0, ""]], "kuadrant-ready.sh")
+        self.assertIn("was not found", r.stdout)
+
+    def test_the_files(self):
+        docs = []
+        folder = os.path.join(ROOT, "gitops/platform/gateway")
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name)) as f:
+                docs += [d for d in yaml.safe_load_all(f) if d]
+        by = {(d["kind"], d["metadata"]["name"]): d for d in docs}
+        self.assertFalse({"Route", "Secret", "Ingress"} & {d["kind"] for d in docs})
+        listener, = by["Gateway", "maas-default-gateway"]["spec"]["listeners"]
+        allowed = listener["allowedRoutes"]["namespaces"]
+        self.assertEqual("Selector", allowed["from"])
+        for ns in ("models-as-a-service", "redhat-ai-gateway-infra"):
+            self.assertEqual(allowed["selector"]["matchLabels"], by["Namespace", ns]["metadata"]["labels"])
+        config = by["ConfigMap", "maas-default-gateway-config"]["data"]
+        self.assertEqual("ClusterIP", yaml.safe_load(config["service"])["spec"]["type"])
+        self.assertEqual("2Gi", yaml.safe_load(config["deployment"])["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"])
+        pod = by["Deployment", "maas-postgres"]["spec"]["template"]["spec"]
+        self.assertRegex(pod["containers"][0]["image"], "@sha256:[0-9a-f]{64}$")
+        self.assertEqual(0o440, next(v for v in pod["volumes"] if v["name"] == "tls")["secret"]["defaultMode"])
+        hba = [line.split() for line in by["ConfigMap", "maas-postgres-config"]["data"]["pg_hba"].splitlines()]
+        self.assertEqual([["local", "all", "all", "trust"], ["hostssl", "all", "all", "all", "scram-sha-256"]], hba)
+        policy = by["NetworkPolicy", "maas-postgres"]["spec"]
+        self.assertEqual([{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "maas-api"}}}], policy["ingress"][0]["from"])
+        # what the script checks before it starts must cover everything it could overwrite
+        with open(os.path.join(ROOT, "scripts/gateway-enable.sh")) as f:
+            script = f.read()
+        for d in docs:
+            if d["metadata"].get("labels", {}).get("app.kubernetes.io/managed-by") == "dust-install" and d["kind"] != "NetworkPolicy":
+                self.assertRegex(script, "[/.](%s|%s)" % (d["metadata"]["name"], d["metadata"]["name"].replace("maas-default-gateway", re.escape("$GW"))))
+        with open(os.path.join(ROOT, "gitops/bootstrap/operators/gateway/rhcl.yaml")) as f:
+            sub = next(d for d in yaml.safe_load_all(f) if d["kind"] == "Subscription")["spec"]
+        self.assertEqual(("Manual", "rhcl-operator.v1.5.2"), (sub["installPlanApproval"], sub["startingCSV"]))
 
 
 def each(suite):

@@ -1,0 +1,29 @@
+# Red Hat Connectivity Link (Kuadrant: the policies, Authorino: the keys, Limitador: the token counts), fixed at 1.5.2.
+# A trial: the guide of OpenShift AI 3.5 names 1.4. If the tests on the cluster fail with 1.5, use 1.4.4 (channel stable-1.4).
+# From 1.5 the operator deploys Authorino and Limitador itself, so they need no Subscriptions of their own.
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kuadrant
+  namespace: kuadrant-system
+spec:
+  upgradeStrategy: Default
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhcl-operator
+  namespace: kuadrant-system
+spec:
+  channel: stable-1.5
+  installPlanApproval: Manual
+  startingCSV: rhcl-operator.v1.5.2
+  name: rhcl-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  config:
+    env:
+      - {name: AUTH_SERVICE_TIMEOUT, value: 2s}   # how long a gateway waits for Authorino
+    resources:   # the operator also hands the gateways their policy plugin, and runs out of memory at its default of 500Mi
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {cpu: "1", memory: 1Gi}

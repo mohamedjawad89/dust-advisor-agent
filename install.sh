@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 NS=dust-install GNS=openshift-gitops KEYNS=models-as-a-service
-PARTS="base"
+PARTS="base gateway"
 ADMIN_S=14400   # seconds: how long this script watches, and the age at which install-guard removes the admin right (also in templates/installer.yaml)
 die() { echo "install.sh: $*" >&2; exit 1; }
 

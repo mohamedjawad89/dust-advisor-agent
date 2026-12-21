@@ -1,0 +1,98 @@
+# PostgreSQL for the gateway's key service, which keeps its record of the gateway keys here. OpenShift AI does not supply
+# a database. One pod without a backup: when it is lost, make a new gateway key.
+# scripts/gateway-enable.sh generates the password in the cluster (Secrets maas-postgres and maas-db-config).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: maas-postgres
+  namespace: redhat-ai-gateway-infra
+  labels: {app.kubernetes.io/managed-by: dust-install}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maas-postgres-config
+  namespace: redhat-ai-gateway-infra
+  labels: {app.kubernetes.io/managed-by: dust-install}
+data:
+  tls.conf: |   # the image adds every *.conf file of this folder to its settings
+    ssl = on
+    ssl_cert_file = '/etc/maas-postgres/tls/tls.crt'
+    ssl_key_file = '/etc/maas-postgres/tls/tls.key'
+    ssl_min_protocol_version = 'TLSv1.2'
+    password_encryption = 'scram-sha-256'
+    hba_file = '/opt/app-root/src/postgresql-cfg/pg_hba'
+  pg_hba: |   # local: only inside the pod, for the scripts of the image. From outside only with TLS and the password
+    local   all all     trust
+    hostssl all all all scram-sha-256
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: maas-postgres
+  namespace: redhat-ai-gateway-infra
+  labels: {app.kubernetes.io/managed-by: dust-install}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # one pod at a time can use the volume
+  selector:
+    matchLabels: {app: maas-postgres}
+  template:
+    metadata:
+      labels: {app: maas-postgres}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          # rhel9/postgresql-16, build 1-1797535824 of 17 December 2026
+          image: registry.access.redhat.com/rhel9/postgresql-16@sha256:3a347e55347ee31237675769c6dc2c4fd0a5b9c9272146055378eb5a7c37b75b
+          env:
+            - name: POSTGRESQL_USER
+              valueFrom: {secretKeyRef: {name: maas-postgres, key: user}}
+            - name: POSTGRESQL_PASSWORD
+              valueFrom: {secretKeyRef: {name: maas-postgres, key: password}}
+            - {name: POSTGRESQL_DATABASE, value: maas}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [/usr/libexec/check-container]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/pgsql/data}
+            - {name: config, mountPath: /opt/app-root/src/postgresql-cfg, readOnly: true}
+            - {name: tls, mountPath: /etc/maas-postgres/tls, readOnly: true}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: maas-postgres}}
+        - {name: config, configMap: {name: maas-postgres-config}}
+        - {name: tls, secret: {secretName: maas-postgres-tls, defaultMode: 0440}}   # PostgreSQL refuses a key that others can read
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: maas-postgres
+  namespace: redhat-ai-gateway-infra
+  labels: {app.kubernetes.io/managed-by: dust-install}
+  annotations: {service.beta.openshift.io/serving-cert-secret-name: maas-postgres-tls}
+spec:
+  selector: {app: maas-postgres}
+  ports: [{name: postgres, port: 5432, targetPort: 5432}]
+---
+# Only the key service of the gateway reaches the database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: maas-postgres
+  namespace: redhat-ai-gateway-infra
+  labels: {app.kubernetes.io/managed-by: dust-install}
+spec:
+  podSelector: {matchLabels: {app: maas-postgres}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: maas-api}}}]
+      ports: [{port: 5432}]
+  egress: []

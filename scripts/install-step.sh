@@ -3,7 +3,7 @@
 # commit (gitops/bootstrap/templates/jobs.yaml). Its settings are written in the Job, and it never gets a key.
 # A WARN names what to run again and the next steps still run, but install.sh ends with "not complete". Only a step that
 # the next ones need stops them.
-# Steps, in order: operators rhoai
+# Steps, in order: operators rhoai | gateway (its own application, so that a fault in it never holds up the dashboard)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 STEP="${1:?usage: $0 <step>}"
@@ -33,6 +33,13 @@ operators)
 rhoai)
   log "OpenShift AI: dashboard, model registry, MLflow"
   scripts/rhoai-enable.sh gitops/platform/rhoai/dsc-base.yaml || warn "OpenShift AI is not complete"
+  ;;
+gateway)
+  log "Operator of the gateway policies"
+  oc kustomize gitops/bootstrap/operators/gateway | scripts/ensure-operators.py \
+    || { echo "The operator is not ready, see FAILED above. Then run: ./install.sh --step gateway"; exit 1; }
+  log "Model gateway"
+  scripts/gateway-enable.sh || { echo "The model gateway is not complete, see FAILED above. Then run: ./install.sh --step gateway"; exit 1; }
   ;;
 *) echo "unknown step: $STEP" >&2; exit 2;;
 esac

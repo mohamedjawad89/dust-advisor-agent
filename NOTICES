@@ -7,3 +7,5 @@ Copied code
     scripts/ensure-operators.py
     scripts/install-step.sh
     scripts/rhoai-enable.sh
+    scripts/kuadrant-ready.sh
+    gitops/platform/gateway/ (gatewayclass.yaml, kuadrant.yaml, database.yaml)
