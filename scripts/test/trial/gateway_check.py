@@ -3,7 +3,8 @@
 Test keys only.
 
   gateway_check.py call <plan>             in a pod that may reach the gateway. Prints one JSON object for each call
-  gateway_check.py judge <plan> <calls> <log of the service> since=<n> [port=<port>] [dust-main=second]
+  gateway_check.py judge <plan> <calls> <log of the service> since=<n> [port=<port>]
+                                           [dust-main=second before=<calls of unchanged>]
                                            anywhere. since= is the number of lines the log had before the calls: everything
                                            from there on must fit them
 The gateway puts in the test key first for dust-main and second for dust-second. dust-main=second: after the change of it.
@@ -12,8 +13,9 @@ Plans:
   calls   the usual cases, with both models: what arrives, how often, with which key, and how errors look to the caller
   tls     dust-main leads to a port with a certificate that must be refused, dust-second is the control. port= names the port
   limit   each model may use fewer tokens than one answer has
-  key     the test key of dust-main was changed from first to second. It needs dust-main=second and a call with the old one
-          earlier in the log
+  unchanged  just before the test key of dust-main is changed: the gateway uses the first one
+  key     it was changed from first to second. It needs dust-main=second, and before= with the calls of unchanged from the same
+          attempt. They must be the last ones in the log before the change: an older call shows nothing about this change
 
 The verdict, one line each:
   ok        it is as it must be
@@ -40,6 +42,7 @@ PLANS = {
              + [(MAIN, "redirect"), (MAIN, "broken"), (MAIN, "no-usage"), (MAIN, "slow-20"), (NOBODY, "ok"), (MAIN, "ok")],
     "tls": [(SECOND, "ok"), (MAIN, "ok"), (SECOND, "ok")],
     "limit": [(MAIN, "ok")] * 6 + [(SECOND, "no-usage"), (SECOND, "ok")],   # the calls to dust-main end with the first 429
+    "unchanged": [(MAIN, "ok"), (MAIN, "ok")],
     "key": [(MAIN, "ok"), (MAIN, "ok")],
 }
 LARGE = 40000   # characters. Some versions of the gateway cut a request at 16 KB
@@ -129,9 +132,9 @@ def delivered(a, status):
     return at_home(a) and a.get("outcome", {}).get("status") == status and "reason" not in a["outcome"]
 
 
-def judge(plan, said, lines, since, keys=None, port=None):
+def judge(plan, said, lines, since, keys=None, port=None, before=None):
     """The verdict as a list of lines. said: what call() wrote. lines: the log of the service, from its start. since: how many
-    of them were there before the calls."""
+    of them were there before the calls. before: for the plan key, what call() wrote for unchanged."""
     out, keys = [], {MAIN: "first", SECOND: "second", **(keys or {})}
     say = lambda word, text: out.append("%s: %s" % (word, text))
     arrivals, wrong = merge(lines)
@@ -181,7 +184,10 @@ def judge(plan, said, lines, since, keys=None, port=None):
     if not good(calls[0]):
         say("unknown", "control: the first call must work and arrive once. It got status %d and arrived %d times. Nothing else is judged" % (calls[0]["status"], len(found[1])))
         return out
-    {"calls": judge_calls, "tls": judge_tls, "limit": judge_limit, "key": judge_key}[plan](say, calls, found, played, good, lines, since, port)
+    if plan == "key":
+        judge_key(say, calls, found, good, lines[:since], before)
+    else:
+        {"calls": judge_calls, "tls": judge_tls, "limit": judge_limit, "unchanged": judge_old_key}[plan](say, calls, found, played, good, lines, since, port)
     if not [x for x in out if x.startswith(("PROBLEM", "unknown"))]:
         say("ok", "key: every call came with the test key of its model, and the gateway key never went out")
     return out
@@ -272,10 +278,19 @@ def judge_limit(say, calls, found, played, good, lines, since, port):
         say("unknown", "after an answer without a token count the next call got status %d and arrived %d times" % (second[1]["status"], len(found[second[1]["n"]])))
 
 
-def judge_key(say, calls, found, played, good, lines, since, port):
-    before = merge(lines[:since])[0]
-    if not [a for a in before if a["key"] == "first" and delivered(a, 200)]:   # only dust-main ever had it
-        say("unknown", "changed key: the log shows no call that was answered with the old key, so a change is not shown")
+def judge_old_key(say, calls, found, played, good, lines, since, port):
+    if good(calls[1]):   # with which key they came is looked at for every plan
+        say("ok", "old key: both calls were answered")
+    else:
+        say("PROBLEM" if calls[1]["status"] else "unknown", "old key: the second call got status %d" % calls[1]["status"])
+
+
+def judge_key(say, calls, found, good, earlier, before):
+    old = [c.get("checksum") for c in before or [] if c.get("what") == "call"]
+    last = merge(earlier)[0][-len(PLANS["unchanged"]):]
+    whole = bool(before) and before[0] == {"what": "start", "plan": "unchanged"} and before[-1] == {"what": "end", "calls": len(PLANS["unchanged"])}
+    if not whole or [a.get("outcome", {}).get("checksum") for a in last] != old or not all(a["key"] == "first" and delivered(a, 200) for a in last):
+        say("unknown", "changed key: the last calls before the change were not those of unchanged, answered with the first key. So a change is not shown")
     if not good(calls[1]):
         say("PROBLEM" if calls[1]["status"] else "unknown", "changed key: the second call got status %d" % calls[1]["status"])
     elif found[1][0]["key"] == found[2][0]["key"] == "second":
@@ -291,12 +306,12 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "call" and argv[1] in PLANS:
         call(argv[1], lambda line: print(json.dumps(line), flush=True), pause=float(os.environ.get("PAUSE", "2")))
         return 0
-    more = dict(a.split("=", 1) for a in argv[4:] if re.fullmatch(r"since=\d{1,6}|port=(unknown-authority|other-name)|dust-main=second", a))
+    more = dict(a.split("=", 1) for a in argv[4:] if re.fullmatch(r"since=\d{1,6}|port=(unknown-authority|other-name)|dust-main=second|before=.+", a))
     if len(argv) >= 5 and argv[0] == "judge" and argv[1] in PLANS and len(more) == len(argv[4:]) and "since" in more and (argv[1] == "tls") == ("port" in more) \
-            and (argv[1] != "key" or MAIN in more):
-        since, port = int(more.pop("since")), more.pop("port", None)
+            and (argv[1] == "key") == (MAIN in more) == ("before" in more):
+        since, port, before = int(more.pop("since")), more.pop("port", None), more.pop("before", None)
         try:
-            out = judge(argv[1], read(argv[2]), read(argv[3]), since, more, port)
+            out = judge(argv[1], read(argv[2]), read(argv[3]), since, more, port, read(before) if before else None)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:   # its text could hold a line of the log
             out = ["unknown: the calls or the log cannot be read (%s)" % type(error).__name__]
         print("\n".join(out))

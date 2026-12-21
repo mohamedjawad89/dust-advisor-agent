@@ -32,6 +32,8 @@ def send(w, plan):
         provider = w["objects"]["externalprovider %s %s" % (KEYNS, ref)]
         port = {str(v): k for k, v in m.PORTS.items()}[model["metadata"]["annotations"]["maas.opendatahub.io/port"]]
         key = base64.b64decode(w["objects"]["secret %s %s" % (KEYNS, provider["spec"]["auth"]["secretRef"]["name"])]["data"]["api-key"]).decode()
+        if name == "dust-main" and w.get("stuck_key"):   # this gateway does not hear of a new key any more
+            key = {v: k for k, v in test_keys.items()}[w["stuck_key"]]
         limits = [r["tokenRateLimits"][0] for r in w["objects"]["maassubscription %s dust" % KEYNS]["spec"]["modelRefs"] if r["name"] == name]
         count = name + " " + limits[0]["window"]
         if used.get(count, 0) >= limits[0]["limit"]:
@@ -92,12 +94,14 @@ def oc(w, args, stdin):
                 if d["kind"] == "MaaSSubscription":
                     w["limits"].append(d["spec"]["modelRefs"][0]["tokenRateLimits"][0])
                 if d["metadata"]["name"] == "trial-calls":
-                    d["log"], d["state"] = send(w, d["spec"]["template"]["spec"]["containers"][0]["command"][-1]), "Complete" if w.get("fault") != "never ends" else ""
-                    if w.get("fault") == "settings change":
+                    plan = d["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+                    fault = w.get("fault") if plan != "unchanged" else ""   # it comes before any change, so there is nothing to put back
+                    d["log"], d["state"] = send(w, plan), "Complete" if fault != "never ends" else ""
+                    if fault == "settings change":
                         objects["maassubscription %s dust" % KEYNS]["metadata"]["generation"] = 0
-                    if w.get("fault") == "somebody else":
+                    if fault == "somebody else":
                         objects["secret %s maas-upstream-main-0123456789" % KEYNS] = {"metadata": {"name": "maas-upstream-main-0123456789"}}
-                    if w.get("fault") == "restart":
+                    if fault == "restart":
                         w["pod"] = "trial-model-2/0 "
                 if d["metadata"]["name"] == "trial-key":
                     env = {e["name"]: e["value"] for e in d["spec"]["template"]["spec"]["containers"][0]["env"]}

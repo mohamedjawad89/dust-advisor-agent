@@ -110,7 +110,7 @@ class Runner(unittest.TestCase):
         self.quick()
         code, out = self.run_it("run")
         self.assertEqual(0, code, out)
-        self.assertEqual(5, out.count("passed: /"), out)
+        self.assertEqual(6, out.count("passed: /"), out)
         self.assertIn("passed: calls tls limit key", out)
         self.assertIn("limit: dust-main is stopped after 1 calls", out)
         self.assertIn("changed key: the gateway uses the new one", out)
@@ -123,7 +123,7 @@ class Runner(unittest.TestCase):
         for name in os.listdir(self.env["RESULTS"]):
             with open(self.env["RESULTS"] + "/" + name) as f:
                 texts += f.read()
-        self.assertEqual(32, len(os.listdir(self.env["RESULTS"])), "four files for each of eight")
+        self.assertEqual(36, len(os.listdir(self.env["RESULTS"])), "four files for each of nine")
         self.assertNotIn("trial-key-", texts)
         self.assertIn("Window of the small limit: 61m", texts)
         code, out = self.run_it("down")
@@ -149,8 +149,8 @@ class Runner(unittest.TestCase):
         self.quick()
         self.up()
         for part in ("limit", "tls", "key"):
-            for fault, pod, text in (("", "trial-model-1/1 ", "is not one pod"), ("settings change", "trial-model-1/0 ", "were changed during the calls")):
-                if fault and part != "limit":
+            for fault, pod, text in (("restart", "trial-model-1/0 ", "was replaced during the calls"), ("settings change", "trial-model-1/0 ", "were changed during the calls")):
+                if fault != "restart" and part != "limit":
                     continue
                 self.world.update(fault=fault, pod=pod)
                 code, out = self.run_it(part)
@@ -174,7 +174,8 @@ class Runner(unittest.TestCase):
                 for _ in range(600):
                     time.sleep(0.1)
                     self.load()
-                    if "job dust-app trial-calls" in self.world["objects"]:
+                    job = self.world["objects"].get("job dust-app trial-calls")
+                    if job and job["spec"]["template"]["spec"]["containers"][0]["command"][-1] == part:
                         break
                 self.assertFalse(self.usual(), part)
                 p.send_signal(how)
@@ -183,6 +184,22 @@ class Runner(unittest.TestCase):
             self.assertEqual(code, p.returncode, out)
             self.assertIn("the usual settings are back", out)
             self.assertTrue(self.usual(), part)
+
+    def test_a_gateway_that_keeps_the_changed_key(self):
+        """A second attempt must not pass with what the first one left."""
+        self.quick()
+        self.up()
+        self.assertEqual(0, self.run_it("calls")[0])
+        self.assertEqual(0, self.run_it("key")[0])
+        self.world["stuck_key"] = "second"
+        code, out = self.run_it("key")
+        self.assertEqual(1, code, out)
+        self.assertIn("PROBLEM: key of dust-main: call 1 did not come with the key first", out)
+        self.assertNotIn("==> key", out, "no change is tried")
+        self.world["stuck_key"] = "first"
+        code, out = self.run_it("key")
+        self.assertEqual(1, code, out)
+        self.assertIn("PROBLEM: key of dust-main: call 1 did not come with the key second", out)
 
     def test_when_the_usual_settings_do_not_come_back(self):
         self.quick()
@@ -345,11 +362,7 @@ class Runner(unittest.TestCase):
         code, _ = self.run_it("up", bash=("-x",))
         self.assertEqual(0, code)
         self.quick()
-        code, out = self.run_it("key", bash=("-xv",))
-        self.assertEqual(1, code, "the log shows no call with the old key")
-        self.assertIn("unknown: changed key", out)
-        for part in ("calls", "key"):
-            self.assertEqual(0, self.run_it(part, bash=("-xv",))[0])
+        self.assertEqual(0, self.run_it("key", bash=("-xv",))[0])
 
 
 if __name__ == "__main__":

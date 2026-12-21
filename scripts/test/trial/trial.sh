@@ -184,6 +184,7 @@ J
     sleep "${WAIT_S:-5}"
   done
   case "$state" in *" Complete "*) ;; *) fail "the calls did not come to their end: ${state:-the Job cannot be read}. See: oc describe job trial-calls -n dust-app";; esac
+  CALLS="$name-calls.jsonl"
   oc logs job/trial-calls -n dust-app > "$name-calls.jsonl" || fail "cannot read what the calls got"
   sleep "$SETTLE"   # a repeat can come late
   service_log "$name-after.log"; end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -236,9 +237,12 @@ run_part() {
       part limit || rc=1
       back;;
     key)
-      owned all; RESTORE=yes
-      provider_key main 8443 second; sleep "$SETTLE"
-      part key dust-main=second || rc=1
+      # First the old key, in this same attempt: else a gateway that already has the second one from before looks changed
+      if part unchanged; then
+        owned all; RESTORE=yes
+        provider_key main 8443 second; sleep "$SETTLE"
+        part key dust-main=second "before=$CALLS" || rc=1
+      else rc=1; fi
       back;;
   esac
   return $rc

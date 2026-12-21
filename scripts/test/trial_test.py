@@ -504,25 +504,36 @@ class Trial(WithService):
 
     def test_a_changed_key(self):
         gateway, new = Gateway(self), {"dust-main": "second"}
+        nothing = "? changed key: the last calls before the change were not those of unchanged, answered with the first key. So a change is not shown"
+        self.assertEqual([], self.bad(self.trial("unchanged", gateway)))
+        before = self.said
+        self.assertIn("key of dust-main: call 1 did not come with the key second", self.bad(self.trial("key", gateway, keys=new, before=before)))
+        self.assertEqual([], self.bad(self.trial("unchanged", gateway)))
+        before = self.said
         gateway.keys["dust-main"] = "second"
-        self.assertEqual(["? changed key: the log shows no call that was answered with the old key, so a change is not shown"], self.bad(self.trial("key", gateway, keys=new)))
-        gateway.keys["dust-main"] = "first"
-        self.assertIn("key of dust-main: call 1 did not come with the key second", self.bad(self.trial("key", gateway, keys=new)))
-        gateway.keys["dust-main"] = "second"
-        out = self.trial("key", gateway, keys=new)
+        out = self.trial("key", gateway, keys=new, before=before)
         self.assertEqual([], self.bad(out))
         self.assertIn("changed key: the gateway uses the new one", self.verdicts(out, "ok"))
-        old = {x["id"] for x in self.now[:self.since] if x["what"] == "arrival" and x["key"] == "first"}
-        for what, more in (("arrival", {"path": "landed", "method": "GET"}), ("arrival", {"path": "other"}), ("arrival", {"method": "GET"}), ("arrival", {"port": "other-name"}),
-                           ("outcome", {"status": 503}), ("outcome", {"reason": "the answer could not be sent"})):
-            before = [{**x, **more} if x["what"] == what and x["id"] in old else x for x in self.now]
-            self.assertEqual(["? changed key: the log shows no call that was answered with the old key, so a change is not shown"], self.bad(g.judge("key", self.said, before, self.since, new)), more)
-        judge = lambda said: self.bad(g.judge("key", said, self.now, self.since, new))
-        self.assertIn("redirect: the gateway followed it", judge([*self.said[:2], {**self.said[2], "says": "landed"}, self.said[3]]))
-        self.assertIn("? changed key: the second call got status 0", judge([*self.said[:2], {**self.said[2], "status": 0}, self.said[3]]))
+        said, lines, since = self.said, self.now, self.since
+        judge = lambda said=said, lines=lines, before=before: self.bad(g.judge("key", said, lines, since, new, before=before))
+        old = [x["id"] for x in lines[:since] if x["what"] == "arrival" and x["key"] == "first"][-2:]
+        for which in old:
+            for what, more in (("arrival", {"path": "landed", "method": "GET"}), ("arrival", {"path": "other"}), ("arrival", {"method": "GET"}), ("arrival", {"port": "other-name"}), ("arrival", {"key": "second"}),
+                               ("outcome", {"status": 503}), ("outcome", {"reason": "the answer could not be sent"})):
+                self.assertEqual([nothing], judge(lines=[{**x, **more} if x["what"] == what and x["id"] == which else x for x in lines]), more)
+        for calls in (None, [], before[:-1], before[1:], before[:2] + before[3:], [{"what": "start", "plan": "key"}] + before[1:], said):
+            self.assertEqual([nothing], judge(before=calls))
+        self.assertIn("redirect: the gateway followed it", judge([*said[:2], {**said[2], "says": "landed"}, said[3]]))
+        self.assertIn("? changed key: the second call got status 0", judge([*said[:2], {**said[2], "status": 0}, said[3]]))
+        # again, with a gateway that stays with the second key: the calls of the first attempt show nothing any more
+        self.assertIn("key of dust-main: call 1 did not come with the key first", self.bad(self.trial("unchanged", gateway)))
+        self.assertEqual([nothing], self.bad(self.trial("key", gateway, keys=new, before=self.said)))
+        self.assertEqual([nothing], self.bad(self.trial("key", gateway, keys=new, before=before)))
+        later = Gateway(self, "down later")
+        self.assertIn("old key: the second call got status 503", self.bad(self.trial("unchanged", later)))
         later = Gateway(self, "down later")
         later.keys["dust-main"] = "second"
-        self.assertIn("changed key: the second call got status 503", self.bad(self.trial("key", later, keys=new)))
+        self.assertIn("changed key: the second call got status 503", self.bad(self.trial("key", later, keys=new, before=before)))
 
     def test_a_first_try_that_was_changed(self):
         """The gateway changes the first call, and sends it again as it was. Only the place in the log shows the first try."""
@@ -552,25 +563,25 @@ class Trial(WithService):
         """Straight to the service, as if it was the gateway: every call comes with the key of the caller."""
         env = {"GATEWAY": "https://localhost:%d" % self.service.servers["right"].server_address[1], "KEY": self.dir + "/keys/second", "CA": self.dir + "/right/tls.crt", "PATH": os.environ["PATH"], "PAUSE": "0"}
         run = lambda *a, **e: subprocess.run([sys.executable, "-I", HERE + "/trial/gateway_check.py", *a], env={**env, **e}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-        self.call("ok")
+        first = run("call", "unchanged", KEY=self.dir + "/keys/first")
         time.sleep(0.3)
-        since, new = "since=%d" % len(self.lines), "dust-main=second"
+        since, new, before = "since=%d" % len(self.lines), "dust-main=second", "before=" + self.dir + "/before"
         done = run("call", "key")
-        self.assertEqual(0, done.returncode, done.stdout)
+        self.assertEqual((0, 0), (first.returncode, done.returncode), first.stdout + done.stdout)
         time.sleep(0.3)
-        for name, text in (("calls", done.stdout), ("log", "".join(json.dumps(x) + "\n" for x in list(self.lines))), ("half", done.stdout[:-5])):
+        for name, text in (("calls", done.stdout), ("before", first.stdout), ("log", "".join(json.dumps(x) + "\n" for x in list(self.lines))), ("half", done.stdout[:-5])):
             with open(self.dir + "/" + name, "w") as f:
                 f.write(text)
         judge = lambda *a: (lambda r: (r.returncode, r.stdout.split(":")[0]))(run("judge", *a))
         calls, log = self.dir + "/calls", self.dir + "/log"
-        self.assertEqual((0, "ok"), judge("key", calls, log, since, new))
+        self.assertEqual((0, "ok"), judge("key", calls, log, since, new, before))
         with open(self.dir + "/old", "w") as f:
             f.write("".join(json.dumps({**x, "key": "first"} if "key" in x else x) + "\n" for x in list(self.lines)))
-        self.assertEqual((1, "PROBLEM"), judge("key", calls, self.dir + "/old", since, new))
+        self.assertEqual((1, "PROBLEM"), judge("key", calls, self.dir + "/old", since, new, before))
         self.assertEqual((2, "unknown"), judge("tls", calls, log, since, "port=other-name"))
-        self.assertEqual((2, "unknown"), judge("key", self.dir + "/half", log, since, new))
-        self.assertEqual((2, "unknown"), judge("key", calls, self.dir + "/missing", since, new))
-        for wrong in ((), ("call",), ("call", "x"), ("judge", "key", calls), ("judge", "key", calls, log), ("judge", "key", calls, log, since), ("judge", "key", calls, log, new), ("judge", "tls", calls, log, since),
+        self.assertEqual((2, "unknown"), judge("key", self.dir + "/half", log, since, new, before))
+        self.assertEqual((2, "unknown"), judge("key", calls, self.dir + "/missing", since, new, before))
+        for wrong in ((), ("call",), ("call", "x"), ("judge", "key", calls), ("judge", "key", calls, log), ("judge", "key", calls, log, since), ("judge", "key", calls, log, new, before), ("judge", "key", calls, log, since, new), ("judge", "key", calls, log, since, before), ("judge", "unchanged", calls, log, since, new, before), ("judge", "tls", calls, log, since),
                       ("judge", "limit", calls, log, since, "port=other-name"), ("judge", "tls", calls, log, since, "port=right"), ("judge", "key", calls, log, since, "dust-main=first")):
             self.assertEqual(3, run(*wrong).returncode, wrong)
         refused = run("call", "key", CA=self.dir + "/other-name/tls.crt")   # not the authority of this address
