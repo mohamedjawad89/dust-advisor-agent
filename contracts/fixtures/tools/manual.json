@@ -1,0 +1,48 @@
+{
+ "request": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "1.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "search_ops_manual",
+  "first_evidence_id": 26,
+  "arguments": {
+   "query": "delay dust arrival"
+  }
+ },
+ "result": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "1.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "search_ops_manual",
+  "status": "ok",
+  "evidence": [
+   {
+    "evidence_id": "e26",
+    "subject": {
+     "type": "manual",
+     "id": "4.2"
+    },
+    "field": "section_text",
+    "value": "Sample manual. When the destination forecast is below the sample minimum at the arrival time, consider a delay first.",
+    "unit": "text",
+    "valid_time": null,
+    "source": {
+     "type": "manual",
+     "section": "4.2"
+    }
+   }
+  ]
+ }
+}

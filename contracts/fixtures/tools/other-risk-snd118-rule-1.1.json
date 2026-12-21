@@ -1,0 +1,217 @@
+{
+ "request": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "1.1",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "flight_risk_score",
+  "first_evidence_id": 1,
+  "arguments": {
+   "flight": "SND 118"
+  }
+ },
+ "result": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "1",
+   "replay_time": "2026-04-15T11:00:00+03:00",
+   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "1.1",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "flight_risk_score",
+  "status": "ok",
+  "evidence": [
+   {
+    "evidence_id": "e1",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "departure",
+    "value": "2026-04-15T13:00:00+03:00",
+    "unit": "time",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    }
+   },
+   {
+    "evidence_id": "e2",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "arrival",
+    "value": "2026-04-15T14:36:00+03:00",
+    "unit": "time",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    }
+   },
+   {
+    "evidence_id": "e3",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "score",
+    "value": 0.637,
+    "unit": "score",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.1"
+    }
+   },
+   {
+    "evidence_id": "e4",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "level",
+    "value": "red",
+    "unit": "text",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.1"
+    }
+   },
+   {
+    "evidence_id": "e5",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "contribution_visibility",
+    "value": 0.4258,
+    "unit": "score",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.1"
+    }
+   },
+   {
+    "evidence_id": "e6",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "contribution_gust",
+    "value": 0.1463,
+    "unit": "score",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.1"
+    }
+   },
+   {
+    "evidence_id": "e7",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "contribution_route_dust",
+    "value": 0.065,
+    "unit": "score",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.1"
+    }
+   },
+   {
+    "evidence_id": "e8",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "worst_end",
+    "value": "arrival",
+    "unit": "text",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.1"
+    }
+   },
+   {
+    "evidence_id": "e9",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "worst_end_visibility",
+    "value": 3.9,
+    "unit": "km",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e10",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "worst_end_below_sample_minimum",
+    "value": false,
+    "unit": "flag",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e11",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "worst_end_gust",
+    "value": 28,
+    "unit": "kt",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e12",
+    "subject": {
+     "type": "flight",
+     "id": "SND 118"
+    },
+    "field": "highest_route_dust_index",
+    "value": 0.65,
+    "unit": "index",
+    "valid_time": "2026-04-15T14:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2026-04-15T09:00:00+03:00"
+    }
+   }
+  ]
+ }
+}

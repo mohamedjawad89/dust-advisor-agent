@@ -1,0 +1,1082 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:dust-advisor:contract:1",
+ "title": "Dust advisor contract, version 1",
+ "description": "Validate against one definition: #/$defs/toolRequest, toolResult, riskRule or sampleDay. Rules a schema cannot express are listed in README.md and enforced by check.py.",
+ "$defs": {
+  "time": {
+   "type": "string",
+   "pattern": "^\\d{4}-\\d\\d-\\d\\dT([01]\\d|2[0-3]):[0-5]\\d:00[+-]\\d\\d:\\d\\d$",
+   "description": "Local time of the scenario with its UTC offset, whole minutes."
+  },
+  "quarter": {
+   "type": "string",
+   "pattern": "^\\d{4}-\\d\\d-\\d\\dT([01]\\d|2[0-3]):(00|15|30|45):00[+-]\\d\\d:\\d\\d$",
+   "description": "A time on a 15-minute step."
+  },
+  "snapshot": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "scenario_id",
+    "scenario_version",
+    "replay_time",
+    "forecast_issue",
+    "rule_version",
+    "session_epoch",
+    "request_id"
+   ],
+   "properties": {
+    "scenario_id": {
+     "type": "string",
+     "minLength": 1
+    },
+    "scenario_version": {
+     "type": "string",
+     "minLength": 1
+    },
+    "replay_time": {
+     "$ref": "#/$defs/quarter"
+    },
+    "forecast_issue": {
+     "$ref": "#/$defs/quarter"
+    },
+    "rule_version": {
+     "type": "string",
+     "pattern": "^\\d+(\\.\\d+)*$"
+    },
+    "session_epoch": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "request_id": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "description": "Frozen by the backend when a question starts and sent with every tool call of that answer. The model neither sees nor sets it."
+  },
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "type",
+    "id"
+   ],
+   "properties": {
+    "type": {
+     "enum": [
+      "flight",
+      "airport",
+      "manual"
+     ]
+    },
+    "id": {
+     "type": "string",
+     "minLength": 1
+    }
+   }
+  },
+  "source": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "type": {
+     "enum": [
+      "observed",
+      "forecast",
+      "rule",
+      "schedule",
+      "sample_bookings",
+      "manual"
+     ]
+    },
+    "issue": {
+     "$ref": "#/$defs/quarter"
+    },
+    "rule_version": {
+     "type": "string",
+     "pattern": "^\\d+(\\.\\d+)*$"
+    },
+    "section": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "forecast"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "type",
+       "issue"
+      ]
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "rule"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "type",
+       "issue",
+       "rule_version"
+      ]
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "manual"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "type",
+       "section"
+      ]
+     }
+    }
+   ]
+  },
+  "evidenceId": {
+   "type": "string",
+   "pattern": "^e[1-9]\\d*$"
+  },
+  "evidenceReference": {
+   "type": "string",
+   "pattern": "^\\{\\{e[1-9]\\d*\\}\\}$",
+   "description": "How the model names an evidence item in its text, in place of a number."
+  },
+  "evidence": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "evidence_id",
+    "subject",
+    "field",
+    "value",
+    "unit",
+    "valid_time",
+    "source"
+   ],
+   "properties": {
+    "evidence_id": {
+     "$ref": "#/$defs/evidenceId"
+    },
+    "subject": {
+     "$ref": "#/$defs/subject"
+    },
+    "field": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "value": {
+     "type": [
+      "number",
+      "string",
+      "boolean",
+      "null"
+     ]
+    },
+    "unit": {
+     "enum": [
+      "km",
+      "kt",
+      "index",
+      "score",
+      "count",
+      "min",
+      "time",
+      "flag",
+      "text"
+     ]
+    },
+    "valid_time": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/time"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "null when the value has no single time, such as a schedule or manual entry."
+    },
+    "source": {
+     "$ref": "#/$defs/source"
+    },
+    "missing_reason": {
+     "enum": [
+      "arrival_beyond_forecast",
+      "missing_input",
+      "unit_mismatch",
+      "landed",
+      "not_in_window",
+      "no_sample_data",
+      "no_report_yet"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "value": {
+        "type": "null"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "missing_reason"
+      ]
+     },
+     "else": {
+      "properties": {
+       "missing_reason": false
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "km"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "minimum": 0
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "kt"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "minimum": 0
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "index"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "minimum": 0,
+        "maximum": 1
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "score"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "minimum": 0,
+        "maximum": 1
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "count"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "minimum": 0
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "min"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "minimum": 0
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "flag"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "boolean",
+         "null"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "text"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unit"
+      ],
+      "properties": {
+       "unit": {
+        "const": "time"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "pattern": "^\\d{4}-\\d\\d-\\d\\dT([01]\\d|2[0-3]):[0-5]\\d:00[+-]\\d\\d:\\d\\d$"
+       }
+      }
+     }
+    }
+   ]
+  },
+  "option": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "option",
+    "available",
+    "label",
+    "evidence_ids"
+   ],
+   "properties": {
+    "option": {
+     "enum": [
+      "delay",
+      "depart_with_alternate",
+      "hold"
+     ]
+    },
+    "available": {
+     "type": "boolean"
+    },
+    "reason": {
+     "enum": [
+      "none_in_forecast_window",
+      "no_sample_alternate",
+      "already_departed",
+      "landed",
+      "not_scored"
+     ]
+    },
+    "label": {
+     "const": "Illustrative option, not a dispatch clearance"
+    },
+    "evidence_ids": {
+     "type": "array",
+     "uniqueItems": true,
+     "items": {
+      "$ref": "#/$defs/evidenceId"
+     }
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "available": {
+        "const": false
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "reason"
+      ]
+     },
+     "else": {
+      "properties": {
+       "reason": false,
+       "evidence_ids": {
+        "minItems": 1
+       }
+      }
+     }
+    }
+   ]
+  },
+  "toolRequest": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "snapshot",
+    "tool",
+    "first_evidence_id",
+    "arguments"
+   ],
+   "properties": {
+    "snapshot": {
+     "$ref": "#/$defs/snapshot"
+    },
+    "tool": {
+     "type": "string",
+     "minLength": 1
+    },
+    "first_evidence_id": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Number of the first evidence item in the result, so that ids stay unique within one answer."
+    },
+    "arguments": {
+     "type": "object",
+     "description": "The only part the model writes. Its schema per tool is in tools.json."
+    }
+   }
+  },
+  "toolResult": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "snapshot",
+    "tool",
+    "status",
+    "evidence"
+   ],
+   "properties": {
+    "snapshot": {
+     "$ref": "#/$defs/snapshot"
+    },
+    "tool": {
+     "type": "string",
+     "minLength": 1
+    },
+    "status": {
+     "enum": [
+      "ok",
+      "error"
+     ]
+    },
+    "evidence": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/evidence"
+     }
+    },
+    "options": {
+     "type": "array",
+     "maxItems": 3,
+     "items": {
+      "$ref": "#/$defs/option"
+     }
+    },
+    "error": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "code",
+      "message"
+     ],
+     "properties": {
+      "code": {
+       "enum": [
+        "unknown_flight",
+        "unknown_airport",
+        "invalid_arguments",
+        "unknown_snapshot",
+        "stale_session"
+       ]
+      },
+      "message": {
+       "type": "string",
+       "minLength": 1
+      }
+     }
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "status": {
+        "const": "error"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "error"
+      ],
+      "properties": {
+       "evidence": {
+        "maxItems": 0
+       },
+       "options": false
+      }
+     },
+     "else": {
+      "properties": {
+       "error": false,
+       "evidence": {
+        "minItems": 1
+       }
+      }
+     }
+    }
+   ]
+  },
+  "riskRule": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "rule_id",
+    "version",
+    "title",
+    "change",
+    "sample",
+    "notice",
+    "sample_minimum_km",
+    "visibility",
+    "gust",
+    "score",
+    "levels",
+    "text"
+   ],
+   "properties": {
+    "rule_id": {
+     "const": "dust-risk"
+    },
+    "version": {
+     "type": "string",
+     "pattern": "^\\d+(\\.\\d+)*$"
+    },
+    "title": {
+     "type": "string",
+     "minLength": 1
+    },
+    "change": {
+     "type": "string",
+     "minLength": 1
+    },
+    "sample": {
+     "const": true
+    },
+    "notice": {
+     "type": "string",
+     "minLength": 1
+    },
+    "sample_minimum_km": {
+     "type": "number",
+     "minimum": 0
+    },
+    "visibility": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "starts_below_km",
+      "full_at_km",
+      "weight"
+     ],
+     "properties": {
+      "starts_below_km": {
+       "type": "number",
+       "minimum": 0
+      },
+      "full_at_km": {
+       "type": "number",
+       "minimum": 0
+      },
+      "weight": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      }
+     }
+    },
+    "gust": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "starts_above_kt",
+      "full_at_kt",
+      "weight"
+     ],
+     "properties": {
+      "starts_above_kt": {
+       "type": "number",
+       "minimum": 0
+      },
+      "full_at_kt": {
+       "type": "number",
+       "minimum": 0
+      },
+      "weight": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      }
+     }
+    },
+    "score": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "end_weight",
+      "route_weight"
+     ],
+     "properties": {
+      "end_weight": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "route_weight": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      }
+     }
+    },
+    "levels": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "amber_from",
+      "red_from"
+     ],
+     "properties": {
+      "amber_from": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "red_from": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      }
+     }
+    },
+    "text": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "string",
+      "minLength": 1
+     }
+    }
+   }
+  },
+  "weatherRow": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "valid_time",
+    "visibility",
+    "gust",
+    "dust_index"
+   ],
+   "properties": {
+    "valid_time": {
+     "$ref": "#/$defs/quarter"
+    },
+    "visibility": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0
+    },
+    "gust": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
+    },
+    "dust_index": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "maximum": 1
+    }
+   },
+   "description": "null means missing. A producer never writes 0 for a value it does not have."
+  },
+  "routeRow": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "valid_time",
+    "dust_index"
+   ],
+   "properties": {
+    "valid_time": {
+     "$ref": "#/$defs/quarter"
+    },
+    "dust_index": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "maximum": 1
+    }
+   }
+  },
+  "units": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "visibility",
+    "gust",
+    "dust_index"
+   ],
+   "properties": {
+    "visibility": {
+     "const": "km"
+    },
+    "gust": {
+     "const": "kt"
+    },
+    "dust_index": {
+     "const": "index"
+    }
+   }
+  },
+  "sampleDay": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "sample",
+    "notice",
+    "scenario_id",
+    "scenario_version",
+    "date",
+    "utc_offset",
+    "replay_from",
+    "replay_to",
+    "delay_visibility_km",
+    "airports",
+    "flights",
+    "observed",
+    "forecasts"
+   ],
+   "properties": {
+    "sample": {
+     "const": true
+    },
+    "notice": {
+     "type": "string",
+     "minLength": 1
+    },
+    "scenario_id": {
+     "type": "string",
+     "minLength": 1
+    },
+    "scenario_version": {
+     "type": "string",
+     "minLength": 1
+    },
+    "date": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d\\d-\\d\\d$"
+    },
+    "utc_offset": {
+     "type": "string",
+     "pattern": "^[+-]\\d\\d:\\d\\d$"
+    },
+    "replay_from": {
+     "$ref": "#/$defs/quarter"
+    },
+    "replay_to": {
+     "$ref": "#/$defs/quarter"
+    },
+    "delay_visibility_km": {
+     "type": "number",
+     "minimum": 0
+    },
+    "airports": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "code",
+       "name",
+       "lon",
+       "lat"
+      ],
+      "properties": {
+       "code": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+       },
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "lon": {
+        "type": "number"
+       },
+       "lat": {
+        "type": "number"
+       }
+      }
+     }
+    },
+    "flights": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "flight",
+       "from",
+       "to",
+       "departure",
+       "arrival",
+       "alternate",
+       "connections_at_risk"
+      ],
+      "properties": {
+       "flight": {
+        "type": "string",
+        "pattern": "^SND \\d{3}$"
+       },
+       "from": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+       },
+       "to": {
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+       },
+       "departure": {
+        "$ref": "#/$defs/time"
+       },
+       "arrival": {
+        "$ref": "#/$defs/time"
+       },
+       "alternate": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "connections_at_risk": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "minimum": 0
+       }
+      }
+     }
+    },
+    "observed": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "units",
+      "airports"
+     ],
+     "properties": {
+      "units": {
+       "$ref": "#/$defs/units"
+      },
+      "airports": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/weatherRow"
+        }
+       }
+      }
+     }
+    },
+    "forecasts": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "issued",
+       "valid_to",
+       "storm_late_minutes",
+       "units",
+       "airports",
+       "routes"
+      ],
+      "properties": {
+       "issued": {
+        "$ref": "#/$defs/quarter"
+       },
+       "valid_to": {
+        "$ref": "#/$defs/quarter"
+       },
+       "storm_late_minutes": {
+        "type": "integer"
+       },
+       "units": {
+        "$ref": "#/$defs/units"
+       },
+       "airports": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/weatherRow"
+         }
+        }
+       },
+       "routes": {
+        "type": "object",
+        "description": "Per flight and step: the highest dust index on the planned track during the quarter hour that ends at that step, taken from that step's forecast.",
+        "additionalProperties": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/routeRow"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

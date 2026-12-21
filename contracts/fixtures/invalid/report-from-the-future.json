@@ -1,0 +1,95 @@
+{
+ "why": "An observed value from after the replay time.",
+ "expect": "future_report",
+ "calls": [
+  {
+   "request": {
+    "snapshot": {
+     "scenario_id": "sample-dust-storm",
+     "scenario_version": "1",
+     "replay_time": "2026-04-15T11:00:00+03:00",
+     "forecast_issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.0",
+     "session_epoch": 1,
+     "request_id": "req-example-1"
+    },
+    "tool": "get_airport_report",
+    "first_evidence_id": 1,
+    "arguments": {
+     "airport": "RUH"
+    }
+   },
+   "result": {
+    "snapshot": {
+     "scenario_id": "sample-dust-storm",
+     "scenario_version": "1",
+     "replay_time": "2026-04-15T11:00:00+03:00",
+     "forecast_issue": "2026-04-15T09:00:00+03:00",
+     "rule_version": "1.0",
+     "session_epoch": 1,
+     "request_id": "req-example-1"
+    },
+    "tool": "get_airport_report",
+    "status": "ok",
+    "evidence": [
+     {
+      "evidence_id": "e1",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "visibility",
+      "value": 2.2,
+      "unit": "km",
+      "valid_time": "2026-04-15T13:15:00+03:00",
+      "source": {
+       "type": "observed"
+      }
+     },
+     {
+      "evidence_id": "e2",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "gust",
+      "value": 32,
+      "unit": "kt",
+      "valid_time": "2026-04-15T11:00:00+03:00",
+      "source": {
+       "type": "observed"
+      }
+     },
+     {
+      "evidence_id": "e3",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "dust_index",
+      "value": 0.82,
+      "unit": "index",
+      "valid_time": "2026-04-15T11:00:00+03:00",
+      "source": {
+       "type": "observed"
+      }
+     },
+     {
+      "evidence_id": "e4",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "below_sample_minimum",
+      "value": false,
+      "unit": "flag",
+      "valid_time": "2026-04-15T11:00:00+03:00",
+      "source": {
+       "type": "observed"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

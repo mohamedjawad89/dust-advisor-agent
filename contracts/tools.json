@@ -1,0 +1,420 @@
+{
+ "contract": "1",
+ "note": "name, description and arguments are what the model is given. fields lists every value a result may carry; decimals is how the backend prints it. Times print as HH:MM.",
+ "tools": [
+  {
+   "name": "get_airport_report",
+   "description": "Latest sample report for one airport at or before the replay time. Never a later one.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "airport"
+    ],
+    "properties": {
+     "airport": {
+      "enum": [
+       "RUH",
+       "JED",
+       "DMM",
+       "MED",
+       "AHB",
+       "TUU",
+       "ELQ",
+       "DXB"
+      ]
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "visibility",
+     "unit": "km",
+     "subject": "airport",
+     "source": "observed",
+     "decimals": 1
+    },
+    {
+     "field": "gust",
+     "unit": "kt",
+     "subject": "airport",
+     "source": "observed",
+     "decimals": 0
+    },
+    {
+     "field": "dust_index",
+     "unit": "index",
+     "subject": "airport",
+     "source": "observed",
+     "decimals": 2
+    },
+    {
+     "field": "below_sample_minimum",
+     "unit": "flag",
+     "subject": "airport",
+     "source": "observed"
+    }
+   ]
+  },
+  {
+   "name": "dust_forecast",
+   "description": "Sample dust forecast for up to eight airports: the value at one time, and the highest value from now to the end of the forecast.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "airports",
+     "time"
+    ],
+    "properties": {
+     "airports": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+       "enum": [
+        "RUH",
+        "JED",
+        "DMM",
+        "MED",
+        "AHB",
+        "TUU",
+        "ELQ",
+        "DXB"
+       ]
+      }
+     },
+     "time": {
+      "type": "string",
+      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+      "description": "Time of the sample day, HH:MM. A time between two forecast steps uses the next step."
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "dust_index",
+     "unit": "index",
+     "subject": "airport",
+     "source": "forecast",
+     "decimals": 2
+    },
+    {
+     "field": "highest_dust_index",
+     "unit": "index",
+     "subject": "airport",
+     "source": "forecast",
+     "decimals": 2
+    }
+   ]
+  },
+  {
+   "name": "visibility_forecast",
+   "description": "Sample visibility forecast for up to eight airports: the lowest value from now to the end of the forecast, when it is below the sample minimum, and the value at one time if a time is given.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "airports"
+    ],
+    "properties": {
+     "airports": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+       "enum": [
+        "RUH",
+        "JED",
+        "DMM",
+        "MED",
+        "AHB",
+        "TUU",
+        "ELQ",
+        "DXB"
+       ]
+      }
+     },
+     "time": {
+      "type": "string",
+      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+      "description": "Time of the sample day, HH:MM. A time between two forecast steps uses the next step."
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "visibility",
+     "unit": "km",
+     "subject": "airport",
+     "source": "forecast",
+     "decimals": 1
+    },
+    {
+     "field": "below_sample_minimum",
+     "unit": "flag",
+     "subject": "airport",
+     "source": "forecast"
+    },
+    {
+     "field": "lowest_visibility",
+     "unit": "km",
+     "subject": "airport",
+     "source": "forecast",
+     "decimals": 1
+    },
+    {
+     "field": "goes_below_sample_minimum",
+     "unit": "flag",
+     "subject": "airport",
+     "source": "forecast"
+    },
+    {
+     "field": "first_below_sample_minimum",
+     "unit": "time",
+     "subject": "airport",
+     "source": "forecast"
+    },
+    {
+     "field": "last_below_sample_minimum",
+     "unit": "time",
+     "subject": "airport",
+     "source": "forecast"
+    }
+   ]
+  },
+  {
+   "name": "flight_risk_score",
+   "description": "Risk score of one flight from the written rule, with its level, its three contributions and the inputs of the worse end.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "flight"
+    ],
+    "properties": {
+     "flight": {
+      "type": "string",
+      "pattern": "^SND \\d{3}$",
+      "description": "Flight name as in the schedule, for example SND 214."
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "departure",
+     "unit": "time",
+     "subject": "flight",
+     "source": "schedule"
+    },
+    {
+     "field": "arrival",
+     "unit": "time",
+     "subject": "flight",
+     "source": "schedule"
+    },
+    {
+     "field": "score",
+     "unit": "score",
+     "subject": "flight",
+     "source": "rule",
+     "decimals": 2
+    },
+    {
+     "field": "level",
+     "unit": "text",
+     "subject": "flight",
+     "source": "rule"
+    },
+    {
+     "field": "contribution_visibility",
+     "unit": "score",
+     "subject": "flight",
+     "source": "rule",
+     "decimals": 2
+    },
+    {
+     "field": "contribution_gust",
+     "unit": "score",
+     "subject": "flight",
+     "source": "rule",
+     "decimals": 2
+    },
+    {
+     "field": "contribution_route_dust",
+     "unit": "score",
+     "subject": "flight",
+     "source": "rule",
+     "decimals": 2
+    },
+    {
+     "field": "worst_end",
+     "unit": "text",
+     "subject": "flight",
+     "source": "rule"
+    },
+    {
+     "field": "worst_end_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1
+    },
+    {
+     "field": "worst_end_below_sample_minimum",
+     "unit": "flag",
+     "subject": "flight",
+     "source": "forecast"
+    },
+    {
+     "field": "worst_end_gust",
+     "unit": "kt",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 0
+    },
+    {
+     "field": "highest_route_dust_index",
+     "unit": "index",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 2
+    }
+   ]
+  },
+  {
+   "name": "connection_check",
+   "description": "Sample count of onward connections at risk if one flight is late.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "flight"
+    ],
+    "properties": {
+     "flight": {
+      "type": "string",
+      "pattern": "^SND \\d{3}$",
+      "description": "Flight name as in the schedule, for example SND 214."
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "connections_at_risk",
+     "unit": "count",
+     "subject": "flight",
+     "source": "sample_bookings",
+     "decimals": 0
+    }
+   ]
+  },
+  {
+   "name": "search_ops_manual",
+   "description": "Sections of the short sample operations manual that match some words.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "query"
+    ],
+    "properties": {
+     "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "section_text",
+     "unit": "text",
+     "subject": "manual",
+     "source": "manual"
+    }
+   ]
+  },
+  {
+   "name": "flight_options",
+   "description": "At most three illustrative options for one flight: delay, depart with the sample alternate, hold. Not a dispatch clearance.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "flight"
+    ],
+    "properties": {
+     "flight": {
+      "type": "string",
+      "pattern": "^SND \\d{3}$",
+      "description": "Flight name as in the schedule, for example SND 214."
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "delay",
+     "unit": "min",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 0
+    },
+    {
+     "field": "new_departure",
+     "unit": "time",
+     "subject": "flight",
+     "source": "forecast"
+    },
+    {
+     "field": "new_arrival",
+     "unit": "time",
+     "subject": "flight",
+     "source": "forecast"
+    },
+    {
+     "field": "new_arrival_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1
+    },
+    {
+     "field": "alternate",
+     "unit": "text",
+     "subject": "flight",
+     "source": "schedule"
+    },
+    {
+     "field": "alternate_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1
+    },
+    {
+     "field": "arrival_visibility",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1
+    },
+    {
+     "field": "arrival_below_sample_minimum",
+     "unit": "flag",
+     "subject": "flight",
+     "source": "forecast"
+    }
+   ]
+  }
+ ]
+}
