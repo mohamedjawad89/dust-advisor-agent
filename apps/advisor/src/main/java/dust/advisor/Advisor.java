@@ -39,8 +39,23 @@ public class Advisor {
 
     @Inject
     public Advisor(ObjectMapper json, @ConfigProperty(name = "dust.tools-url") String toolsUrl, @ConfigProperty(name = "dust.rule-version") String ruleVersion,
-            Assistant assistant, @ConfigProperty(name = "advisor.recorded-file") Optional<String> recordedFile) {
-        this(json, new HttpToolServer(json, toolsUrl), ruleVersion, assistant, Recorded.read(json, recordedFile), t -> TRACES.info(t));
+            Assistant assistant, @ConfigProperty(name = "advisor.recorded-file") Optional<String> recordedFile,
+            @ConfigProperty(name = "dust.trace.url") Optional<String> traceUrl, @ConfigProperty(name = "dust.trace.experiment") String traceExperiment,
+            @ConfigProperty(name = "dust.trace.token-file") Optional<String> traceToken) {
+        this(json, new HttpToolServer(json, toolsUrl), ruleVersion, assistant, Recorded.read(json, recordedFile), traces(json, traceUrl, traceExperiment, traceToken));
+    }
+
+    /** Every trace goes to the log. With an address of MLflow it also goes there, through the queue of TraceStore. */
+    static Consumer<ObjectNode> traces(ObjectMapper json, Optional<String> url, String experiment, Optional<String> tokenFile) {
+        if (url.isEmpty() || url.get().isBlank()) {
+            LOG.info("traces go to the log only: no address of the trace store is set");
+            return t -> TRACES.info(t);
+        }
+        TraceStore store = new TraceStore(json, url.get(), experiment, tokenFile.map(java.nio.file.Path::of), java.time.Duration.ofSeconds(5), TraceStore.QUEUE);
+        return t -> {
+            TRACES.info(t);
+            store.accept(t);
+        };
     }
 
     /** traces gets what happened during each question. It must not wait for anything. */

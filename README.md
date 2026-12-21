@@ -19,7 +19,7 @@ What exists so far:
 | `scripts/test/model-kit/` | A fake model provider with seventeen cases, for work without an account |
 
 Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` and `scripts/test/model-kit-test.sh` (Python 3.9 or later and openssl, no network). `scripts/test/apps-test.sh` builds and tests the two services (Java 21 and Maven; the first build downloads libraries). `apps/README.md` says how they work.
-`scripts/test/install-test.sh` checks the installer without a cluster (Python with PyYAML, helm). `scripts/test/trial-test.sh` checks the made-up model service that a trial of the model gateway on a cluster uses (`scripts/test/trial/`); that trial has not been run. `scripts/test/script-references-test.sh` checks that every script that is called or named exists.
+`scripts/test/install-test.sh` checks the installer without a cluster (Python with PyYAML, helm). `scripts/test/trial-test.sh` checks the made-up model service that a trial of the model gateway on a cluster uses (`scripts/test/trial/`); that trial has not been run. `scripts/test/script-references-test.sh` checks that every script that is called or named exists. `scripts/registry-record.py` writes the record of the model in the model registry (model, version, the provider's host name); `scripts/test/registry_record_test.py` tests it against a fake registry. It is not part of the install yet.
 
 Before every push: `scripts/test/public-test.py`. It looks through all files and the whole history for keys, tokens, addresses and local paths, and for commits by anybody but the expected author.
 

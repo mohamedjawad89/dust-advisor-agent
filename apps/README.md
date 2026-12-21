@@ -94,6 +94,8 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 
 **Trace.** One line of JSON in the log for each question that the limits let in, from the logger `dust.trace`. A model can repeat the question, or a name in it, wherever it writes, so only a fixed list gets in: the request id and snapshot, our names of the models and tools, the sample flights and airports of a tool call, the ids of the evidence, fixed words for each result and check, times, and what came out. It holds no key, no name of a person, no question, no other argument, and no text of a model or its provider.
 
+**Trace store.** With `DUST_TRACE_URL` set to the address of MLflow, each trace also goes there, as one OpenTelemetry span over HTTP (`POST <url>/v1/traces`, JSON, header `x-mlflow-experiment-id` from `DUST_TRACE_EXPERIMENT`, default `0`), with a bearer token read from `DUST_TRACE_TOKEN_FILE` if set. The span holds the trace line as it is, so the list above still decides what is in it. A question only puts its trace into a queue of 200 and never waits: a full queue drops the new trace, and a slow (5 seconds), stopped or refusing MLflow loses it; both are counted and logged. Without `DUST_TRACE_URL` traces go to the log only. Not yet run against the MLflow of OpenShift AI, and the network policy of the advisor does not let it reach MLflow yet: its address is known only on a cluster.
+
 ## The check of an answer
 
 `AnswerCheck` reads the text of the model before anybody sees it. The model writes `{{e12}}` where a value belongs, and the backend puts in the value, its rounding and its unit. The text is refused when it
