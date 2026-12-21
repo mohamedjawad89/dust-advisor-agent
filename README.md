@@ -1,0 +1,15 @@
+# Dust advisor
+
+A demo: an assistant for airline dispatchers that shows its evidence. A sample dust storm drifts over Riyadh, a written rule scores the flights, and the dispatcher asks why a flight is red.
+
+Everything is invented sample data: the airline (Sandline Air), flights, storm, reports and forecasts. Only airport names, codes and positions are real. It is not a safety system and not for real flight decisions.
+
+What exists so far:
+
+| Folder | What it holds |
+|---|---|
+| `rules/` | The risk rule, versions 1.0 and 1.1 |
+| `contracts/` | The snapshot, tool and evidence contract, with examples and a calculator |
+| `scripts/test/` | Offline tests |
+
+Start with `contracts/README.md`. Test with `scripts/test/contracts-test.sh` (Python 3.9 or later, no network).
