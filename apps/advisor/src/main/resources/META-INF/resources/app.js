@@ -86,8 +86,8 @@
       kpis: [
         [flights.filter(f => f.level === 'red').length, 'flights at high risk' + (unscored ? ' (' + unscored + ' without a score)' : '')],
         [airports.filter(a => a.goesBelow === true).length, 'airports forecast under minimum' + short(unknown)],
-        [ahead ? ahead.lowest.toFixed(1) + ' km' : 'No forecast', (ahead ? 'lowest visibility ahead, ' + ahead.name : 'lowest visibility ahead') + short(noLowest)],
-        [ahead ? ahead.lowestAt : 'No forecast', 'when it is lowest']
+        [ahead ? ahead.lowestAt : 'No forecast', ahead ? 'worst ' + ahead.name + ' visibility ahead' : 'worst visibility ahead'],
+        [ahead ? ahead.lowest.toFixed(1) + ' km' : 'No forecast', (ahead ? 'lowest ' + ahead.name + ' visibility ahead' : 'lowest visibility ahead') + short(noLowest)]
       ]
     };
   }
@@ -178,12 +178,31 @@
     };
   }
 
-  window.Dust = {read, changes, viewer, atStep, SET, REFUSED};
+  /* The text of an answer: parts of text and references. A line break, also one that comes as a part of its own, starts a new
+     paragraph. */
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  function answerBody(a) {
+    if (!['answer', 'recorded'].includes(a.outcome)) return '<p>' + esc(a.message || REFUSED.other) + '</p>';
+    let html = '', paragraph = '', broken = false;
+    const flush = () => { if (paragraph.trim()) html += '<p>' + paragraph.trim() + '</p>'; paragraph = ''; };
+    for (const part of a.text || []) {
+      String(part.text).split('\n').forEach((bit, i) => {
+        if (i > 0) broken = true;
+        if (!bit) return;
+        if (broken) { flush(); broken = false; }
+        paragraph += esc(bit);
+      });
+      if (part.evidence_id) paragraph += '<span class="ref" data-e="' + esc(part.evidence_id) + '" title="Show the tool result">' + esc(part.evidence_id) + '</span>';
+    }
+    flush();
+    return html;
+  }
+
+  window.Dust = {read, changes, viewer, atStep, answerBody, SET, REFUSED};
   if (typeof document === 'undefined' || !document.getElementById('map')) return;
 
   /* ---------- the page ---------- */
   const $ = id => document.getElementById(id);
-  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   let scenario = null, model = null, playing = null, update = null;
   let selF = 'SND 214', selA = 'RUH', events = [], asking = false, pickedFlight = null;
   const problems = {session: '', view: '', replay: ''};
@@ -368,9 +387,14 @@
     for (const c of calls) {
       const args = Object.values(c.request.arguments || {}).map(x => Array.isArray(x) ? x.join(', ') : x).join(' · ');
       const ev = (c.result && c.result.evidence) || [];
-      html += '<div class="tool done' + (ev.some(e => cited.has(e.evidence_id)) ? ' hit' : '') + '"><span class="st">' + esc((c.result && c.result.status) || '') + '</span><b>' + esc(c.request.tool) + '</b> · ' + esc(args) + '<ul>' +
-        ev.map(e => '<li data-e="' + esc(e.evidence_id) + '" class="' + (cited.has(e.evidence_id) ? 'hit' : '') + '">' + esc(e.evidence_id) + ' ' + esc(e.subject.id) + ' ' + esc(e.field.replace(/_/g, ' ')) + ': ' +
-          esc(e.value === null ? 'none (' + (e.missing_reason || 'missing') + ')' : e.value) + (e.unit && !['flag', 'text', 'time', 'count'].includes(e.unit) ? ' ' + esc(e.unit) : '') + '</li>').join('') + '</ul></div>';
+      const status = (c.result && c.result.status) || '';
+      const line = e => '<li data-e="' + esc(e.evidence_id) + '" class="' + (cited.has(e.evidence_id) ? 'hit' : '') + '">' + esc(e.evidence_id) + ' ' + esc(e.subject.id) + ' ' + esc(e.field.replace(/_/g, ' ')) + ': ' +
+        esc(e.value === null ? 'none (' + String(e.missing_reason || 'missing').replace(/_/g, ' ') + ')' : e.unit === 'time' && /^\d{4}-\d\d-\d\dT/.test(e.value) ? hhmm(e.value) : e.value) +
+        (e.unit && !['flag', 'text', 'time', 'count'].includes(e.unit) ? ' ' + esc(e.unit) : '') + '</li>';
+      const used = ev.filter(e => cited.has(e.evidence_id)), rest = ev.filter(e => !cited.has(e.evidence_id));
+      html += '<div class="tool done' + (used.length ? ' hit' : '') + '"><span class="st">' + esc(status === 'ok' ? 'Done' : status) + '</span><b>' + esc(c.request.tool) + '</b> · ' + esc(args) +
+        (used.length ? '<ul>' + used.map(line).join('') + '</ul>' : '') +
+        (rest.length ? '<details' + (used.length ? '' : ' open') + '><summary>' + rest.length + (used.length ? ' more results' : ' results') + '</summary><ul>' + rest.map(line).join('') + '</ul></details>' : '') + '</div>';
     }
     const drivers = [];
     for (const c of calls) {
@@ -387,21 +411,6 @@
     if (asked > 1) html = '<p class="small">Answer ' + esc(number) + ' of ' + asked + ': ' + esc(answer.question) + '</p>' + html;
     $('ev').innerHTML = html;
     $('ev').querySelectorAll('.drv i').forEach((i, k) => { i.style.width = Math.min(100, drivers[k][1] * 100) + '%'; });
-  }
-
-  function answerBody(a) {
-    if (!['answer', 'recorded'].includes(a.outcome)) return '<p>' + esc(a.message || REFUSED.other) + '</p>';
-    let html = '', paragraph = '';
-    for (const part of a.text || []) {
-      const pieces = String(part.text).split(/\n\n+/);
-      pieces.forEach((p, i) => {
-        if (i > 0) { html += '<p>' + paragraph + '</p>'; paragraph = ''; }
-        paragraph += esc(p);
-      });
-      if (part.evidence_id) paragraph += '<span class="ref" data-e="' + esc(part.evidence_id) + '" title="Show the tool result">' + esc(part.evidence_id) + '</span>';
-    }
-    if (paragraph) html += '<p>' + paragraph + '</p>';
-    return html;
   }
 
   async function ask(question) {
@@ -442,7 +451,7 @@
     showEvidence(+bubble.dataset.n);
     const ref = e.target.closest('.ref');
     const li = ref && $('ev').querySelector('li[data-e="' + CSS.escape(ref.dataset.e) + '"]');
-    if (li) li.scrollIntoView({block: 'nearest'});
+    if (li) { const folded = li.closest('details'); if (folded) folded.open = true; li.scrollIntoView({block: 'nearest'}); }
   });
 
   /* ---------- views ---------- */

@@ -182,12 +182,23 @@ const tests = {
     assert.strictEqual(ruh.below, null);
     assert.strictEqual(ruh.forecastMissing, 'missing_input');
     assert.deepStrictEqual([m.kpis[1][0], m.kpis[1][1]], [0, 'airports forecast under minimum (1 of 2 without a forecast)']);
-    assert.match(m.kpis[2][1], /Dammam \(1 of 2 without a forecast\)/);
+    assert.match(m.kpis[3][1], /Dammam visibility ahead \(1 of 2 without a forecast\)/);
     // nothing to compare is no change: no "back above" for an airport whose report went missing
     const before = ctx.Dust.read(view('10:45', 'one', {RUH: {below: ev('airport', 'RUH', 'below_sample_minimum', true)}}), SCENARIO);
     assert.deepStrictEqual(plain(ctx.Dust.changes(before, m).filter(a => /Riyadh/.test(a[2]))), []);
     const none = ctx.Dust.read(view('11:00', 'one', {RUH: {lowest: gone('airport', 'RUH', 'lowest_visibility')}, DMM: {lowest: gone('airport', 'DMM', 'lowest_visibility')}}), SCENARIO);
     assert.deepStrictEqual([none.kpis[2][0], none.kpis[3][0]], ['No forecast', 'No forecast']);
+  },
+
+  async 'a line break in an answer starts a paragraph, also when it comes as a part of its own'() {
+    const ctx = {console};
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(APP, ctx);
+    const html = ctx.Dust.answerBody({outcome: 'answer', text: [{text: 'SND 214 is '}, {text: 'red', evidence_id: 'e4'}, {text: '.'}, {text: '\n'}, {text: '\n'},
+      {text: 'The parts <of> the score.\n\nThe end.'}]});
+    assert.strictEqual(html, '<p>SND 214 is red<span class="ref" data-e="e4" title="Show the tool result">e4</span>.</p><p>The parts &lt;of&gt; the score.</p><p>The end.</p>');
+    assert.strictEqual(ctx.Dust.answerBody({outcome: 'withheld', message: 'No <b>'}), '<p>No &lt;b&gt;</p>');
   },
 
   async 'the page shows what is missing as missing'() {

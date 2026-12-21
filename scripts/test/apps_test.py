@@ -340,7 +340,7 @@ class Page(unittest.TestCase):
                 self.assertEqual(values[(a["code"], "lowest_visibility")], [a["lowest"]])
                 self.assertEqual(sorted(values[(a["code"], "dust_index")]), sorted([a["dust"], a["forecastDust"]]))
             lowest = min(a["lowest"] for a in m["airports"])
-            self.assertEqual("%.1f km" % lowest, m["kpis"][2][0])
+            self.assertEqual("%.1f km" % lowest, m["kpis"][3][0])
             ranks = [f["score"] for f in m["flights"] if f["score"] is not None]
             self.assertEqual(sorted(ranks, reverse=True), ranks, "highest risk first")
             for kind, clock, text in alerts:
