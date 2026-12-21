@@ -1,5 +1,5 @@
 """Offline tests of the made-up model service of the gateway's trial, over real TLS on 127.0.0.1."""
-import base64, contextlib, http.client, io, json, os, socket, ssl, subprocess, sys, tempfile, time, unittest
+import base64, contextlib, http.client, io, json, os, re, socket, ssl, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 import yaml
@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(HERE, "trial"))
 import client  # noqa: E402
 import gateway_check as g  # noqa: E402
 import key_search  # noqa: E402
+import measure  # noqa: E402
 import model_service as m  # noqa: E402
 import refused_check as r  # noqa: E402
 
@@ -211,6 +212,34 @@ class Client(unittest.TestCase):
         self.assertEqual(["works", "still works"], self.watch([good, broken]), "an error is not a refusal")
         for never in ([no], [broken], [(200, False)]):
             self.assertEqual(["unclear"], self.watch(never))
+
+
+class Measure(unittest.TestCase):
+    def test_quantities(self):
+        self.assertEqual([0.25, 2, 2**29, 1e9, 0], [measure.number(x) for x in ("250m", "2", "512Mi", "1G", 0)])
+        for bad in ("", "x", "1Xi", "-1", None):
+            self.assertRaises(ValueError, measure.number, bad)
+
+    def test_what_a_pod_reserves(self):
+        c = lambda cpu, **more: {"resources": {"requests": {"cpu": cpu}}, **more}
+        for want, spec in ((3, {"containers": [c("1"), c("2")]}), (5, {"containers": [c("1")], "initContainers": [c("5")]}), (3, {"containers": [c("1")], "initContainers": [c("2", restartPolicy="Always")]}), (0, {"containers": [{}]})):
+            self.assertEqual([want, 0], measure.asked({"spec": spec}))
+
+    def test_a_number_that_is_missing(self):
+        """It is never a zero."""
+        pod = lambda name: {"metadata": {"name": name}, "status": {"phase": "Running"}}
+        for rows, there in (("a 1m 1Mi\nb 2m 1Mi", True), ("a 1m 1Mi", False), ("", False), ("a 1m 1Mi\nb ? 1Mi", False)):
+            seen = measure.used(lambda *a: (0, rows) if a[0] == "adm" else (0, json.dumps({"items": [pod("a"), pod("b")]})))
+            self.assertEqual(there, "kuadrant-system" in seen, rows)
+        self.assertEqual({}, measure.used(lambda *a: (1, "")))
+        for idle, busy in (([], [{}, {}]), ([{}], [{}])):
+            self.assertIn("too few", measure.report(idle, busy, None)[0])
+
+    def test_a_line_that_was_cut_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/x", "w") as f:
+                f.write('{"a": 1}\n{"a"')
+            self.assertEqual([{"a": 1}], measure.read(d + "/x"))
 
 
 class KeySearch(unittest.TestCase):
@@ -817,6 +846,18 @@ class Trial(WithService):
         later = Gateway(self, "down later")
         later.keys["dust-main"] = "second"
         self.assertIn("changed key: the second call got status 503", self.bad(self.trial("key", later, keys=new, before=before)))
+
+    def test_delay(self):
+        with mock.patch.dict(g.PLANS, delay=g.PLANS["delay"][:6]):
+            gateway = Gateway(self)
+            slow = iter([0.3, 0, 0, 0, 0.2, 0])
+            out = self.trial("delay", lambda body: (time.sleep(next(slow)), gateway(body))[1])
+            self.assertEqual([], self.bad(out))
+            seen, = [x for x in out if x.startswith("seen: delay")]
+            middle, _, slowest, first = map(int, re.findall(r"(\d+) ms", seen)[:4])
+            self.assertTrue(first >= 300 > slowest >= 200 > middle, seen)
+            answers = iter([True] * 5 + [False])
+            self.assertIn("? delay: 1 of 6 calls did not work, so the times say little", self.bad(self.trial("delay", lambda body: gateway(body) if next(answers) else (0, "", b""))))
 
     def test_a_first_try_that_was_changed(self):
         """The gateway changes the first call, and sends it again as it was. Only the place in the log shows the first try."""

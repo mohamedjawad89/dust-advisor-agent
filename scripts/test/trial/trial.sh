@@ -10,6 +10,8 @@
 #                     search for keys, and the new key revoked. client.py is in place of the backend. Takes about 10 minutes
 #   trial.sh search   looks for keys in arguments, settings, events and logs, see key_search.py. renew does it too, while
 #                     both gateway keys are there
+#   trial.sh measure  what the parts of the gateway use, idle and in use, and how long a call takes. See measure.py. Not in run:
+#                     its numbers are for choosing the workers, and stop nothing
 #                     Each part ends with 0 only when all of it passed
 #   trial.sh run      closed, calls, tls, limit, key and renew. Stops at the first one that did not pass
 #   trial.sh restore  puts the usual settings back, if a part could not do that itself
@@ -467,6 +469,26 @@ J
   part unchanged || rc=1   # and the key in use still works: else the gateway refuses everybody
   [ $rc = 0 ] && echo "passed: $name-verdict.txt" || { echo "NOT PASSED: $name-verdict.txt"; return 1; }
 }
+measure() {
+  local name rc=0
+  owned all
+  name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-measure"
+  echo "waiting $((SETTLE * 3)) seconds without a call, so that the numbers are those of an idle gateway"
+  sleep $((SETTLE * 3))
+  measure_for "$name-idle.jsonl" sleep "$((SETTLE + 5 * ${WAIT_S:-5}))"
+  measure_for "$name-in-use.jsonl" part delay || rc=1
+  "$PY" -I $HERE/measure.py report "$name-idle.jsonl" "$name-in-use.jsonl" > "$name-verdict.txt" || rc=1
+  cat "$name-verdict.txt"
+  [ $rc = 0 ] && echo "all measured: $name-verdict.txt" || { echo "NOT ALL MEASURED: $name-verdict.txt"; return 1; }
+}
+measure_for() {   # $1 file, the rest: what is done meanwhile
+  local file="$1" rc=0 i; shift
+  "$PY" -I $HERE/measure.py watch > "$file" & OBSERVER=$!
+  "$@" || rc=1
+  for i in $(seq 1 60); do [ "$(wc -l < "$file")" -lt 2 ] || break; sleep 1; done   # two readings. Each asks for many things
+  observed
+  return $rc
+}
 search() {
   local name rc=0
   name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-search-verdict.txt"
@@ -506,6 +528,7 @@ run_part() {
     calls) part calls || rc=1;;
     renew) renew || rc=1;;
     search) search || rc=1;;
+    measure) measure || rc=1;;
     tls)
       RESTORE=yes
       for port in unknown-authority:8444 other-name:8445; do models "${port#*:}"; part tls "port=${port%:*}" || rc=1; done
@@ -598,7 +621,7 @@ down() {
 }
 
 COMMAND="${1:-}"
-case "$COMMAND ${2:-}" in "up "|"closed "|"calls "|"tls "|"limit "|"key "|"renew "|"search "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
+case "$COMMAND ${2:-}" in "up "|"closed "|"calls "|"tls "|"limit "|"key "|"renew "|"search "|"measure "|"run "|"restore "|"down "|"down leave-keys") ;; *) echo "usage: see the top of this file" >&2; exit 3;; esac
 right_cluster
 case "$COMMAND" in
   up) up;;
@@ -611,6 +634,7 @@ case "$COMMAND" in
     ours || fail "there is no trial. Start it with: trial.sh up"
     owned all
     [ "$COMMAND" != run ] || COMMAND="closed calls tls limit key renew"
+    [ "$COMMAND" != measure ] || { run_part measure || fail "not all numbers are there. The verdicts of the other parts stay as they are"; exit 0; }
     for p in $COMMAND; do run_part "$p" || fail "$p did not pass, so the trial stops here. No real key goes into the cluster"; done
     echo "passed: $COMMAND";;
 esac

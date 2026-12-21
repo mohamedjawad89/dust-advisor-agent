@@ -244,6 +244,14 @@ def oc(w, args, stdin):
         return (1 if w.get("fault") == "no notes" else 0), ""
     if words[0] == "make-key":
         return make_key(w, objects, words[1:])
+    if a.startswith("adm top pods"):
+        rows = ["%s 250m 512Mi" % k.split(" ")[2] for k in objects if k.split(" ")[:2] == ["pod", ns]]
+        return 0, "" if w.get("fault") == "no numbers" else "\n".join(rows)
+    if a.startswith("get --raw"):
+        return 0, json.dumps({"pods": [{"volume": [{"name": "x", "usedBytes": 2**28, "pvcRef": {"namespace": "redhat-ai-gateway-infra", "name": "data"}}]}]})
+    if a in ("get pods --all-namespaces -o json", "get nodes -l node-role.kubernetes.io/worker -o json"):
+        kind = words[1].rstrip("s")
+        return 0, json.dumps({"items": [{**d, "metadata": {**d["metadata"], "namespace": k.split(" ")[1]}} for k, d in objects.items() if k.split(" ")[0] == kind]})
     if words[0] == "api-resources":
         return (1 if w.get("fault") == "no kinds" else 0), "pods\nevents\nsecrets\nconfigmaps\njobs.batch\npackagemanifests.packages.operators.coreos.com\n"
     if words[0] == "get" and "," in words[1]:   # key_search.py
@@ -278,7 +286,7 @@ def oc(w, args, stdin):
         return 0, w.get("leak", "") if "gateway" in words[1] else "".join(json.dumps(x) + "\n" for x in w["log"])
     if a.startswith("logs job/"):
         return 0, objects["job %s %s" % (ns, words[1][4:])]["log"]
-    if a.startswith("get pods"):
+    if a.startswith("get pods") and "-l" in args:
         return 0, w["pod"]
     if words[0] == "delete":
         kind = kind_of(words[1])

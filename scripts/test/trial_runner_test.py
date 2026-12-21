@@ -55,7 +55,7 @@ class Runner(unittest.TestCase):
         places["pod openshift-ingress gateway-1"] = {"kind": "Pod", "metadata": {"name": "gateway-1"}, "spec": {"containers": [{"name": "istio-proxy"}]}, "status": {"containerStatuses": [{"name": "istio-proxy", "state": {"running": {}}, "restartCount": 0}]}}
         self.world = {"objects": {"gateway openshift-ingress maas-default-gateway": gateway, **places}, "log": [{"n": 0, "what": "ready"}], "arrivals": 0, "pod": "trial-model-1/0 ", "gateway_keys": [], "limits": [], "used": {}, "order": [], "count": 0, "calls": []}
         self.env = {"PATH": self.dir + "/bin:" + os.environ["PATH"], "HOME": self.dir, "TMPDIR": self.dir, "PYTHON": sys.executable, "WORLD": self.dir + "/world",
-                    "CLUSTER": API, "RESULTS": self.dir + "/results", "SETTLE": "0", "WAIT_S": "0", "PYTHONDONTWRITEBYTECODE": "1",
+                    "CLUSTER": API, "RESULTS": self.dir + "/results", "SETTLE": "0", "WAIT_S": "0", "INTERVAL": "0", "PYTHONDONTWRITEBYTECODE": "1",
                     "PYYAML": os.path.dirname(os.path.dirname(yaml.__file__))}
 
     def save(self):
@@ -176,6 +176,25 @@ class Runner(unittest.TestCase):
             self.assertEqual(1, code, change)
             self.assertIn(text, out)
             self.assertIn("NOT PASSED", out)
+
+    def test_what_is_used(self):
+        self.quick()
+        pod = lambda name: {"metadata": {"name": name}, "spec": {"nodeName": "one", "containers": [{"name": "c", "resources": {"requests": {"cpu": "500m", "memory": "1Gi"}}}]}, "status": {"phase": "Running"}}
+        self.world["objects"].update({"pod openshift-ingress gateway-1": pod("gateway-1"), "pod kuadrant-system limits": pod("limits"), "pod redhat-ai-gateway-infra keys": pod("keys"),
+                                      "node  one": {"metadata": {"name": "one"}, "status": {"allocatable": {"cpu": "7500m", "memory": "30Gi"}}},
+                                      "persistentvolumeclaim redhat-ai-gateway-infra data": {"metadata": {"name": "data"}, "spec": {"storageClassName": "fast"}, "status": {"capacity": {"storage": "1Gi"}}}})
+        self.up()
+        code, out = self.run_it("measure")
+        self.assertEqual(0, code, out)
+        for text in ("ok: delay: all 40 calls worked", "seen: openshift-ingress, 1 pods: idle 0.25 processors, 0.5 GiB; in use at most 0.25 processors, 0.5 GiB; reserved 0.50 processors, 1.0 GiB",
+                     "seen: worker: 1.50 processors, 3.0 GiB of 7.50 processors, 30.0 GiB are reserved", "seen: volume redhat-ai-gateway-infra/data: 0.25 of 1.0 GiB, storage class fast"):
+            self.assertIn(text, out)
+        self.world["fault"] = "no numbers"
+        code, out = self.run_it("measure")
+        self.assertEqual(1, code)
+        self.assertIn("unknown: openshift-ingress: what it uses", out)
+        self.assertIn("NOT ALL MEASURED", out)
+        self.assertNotIn("No real key", out)
 
     def test_who_has_no_right(self):
         self.quick()

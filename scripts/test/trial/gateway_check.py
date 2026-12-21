@@ -16,6 +16,7 @@ Plans:
   unchanged  just before the test key of dust-main is changed: the gateway uses the first one
   key     it was changed from first to second. It needs dust-main=second, and before= with the calls of unchanged from the same
           attempt. They must be the last ones in the log before the change: an older call shows nothing about this change
+  delay   the same short call 40 times. How long they take is measured and not judged
 
 The verdict, one line each:
   ok        it is as it must be
@@ -44,6 +45,7 @@ PLANS = {
     "limit": [(MAIN, "ok")] * 6 + [(SECOND, "no-usage"), (SECOND, "ok")],   # the calls to dust-main end with the first 429
     "unchanged": [(MAIN, "ok"), (MAIN, "ok")],
     "key": [(MAIN, "ok"), (MAIN, "ok")],
+    "delay": [(MAIN, "ok")] * 40,
 }
 LARGE = 40000   # characters. Some versions of the gateway cut a request at 16 KB
 REFUSED = re.compile(r"ALERT_(UNKNOWN_CA|BAD_CERTIFICATE|CERTIFICATE_UNKNOWN)$")   # what a client says that does not like a certificate
@@ -107,7 +109,8 @@ def call(plan, write, send=post, pause=2.0):
         n += 1
         body, begin = request(run, n, model, case), time.monotonic()
         status, headers, data = send(body)
-        write({"what": "call", "n": n, "model": model, "case": case, "checksum": checksum(body), "status": status, "seconds": round(time.monotonic() - begin, 1), **look(headers, data)})
+        took = time.monotonic() - begin
+        write({"what": "call", "n": n, "model": model, "case": case, "checksum": checksum(body), "status": status, "seconds": round(took, 1), "ms": round(took * 1000), **look(headers, data)})
         if plan == "limit" and model == MAIN and status == 429:
             stopped.add(model)
     write({"what": "end", "calls": n})
@@ -188,7 +191,7 @@ def judge(plan, said, lines, since, keys=None, port=None, before=None):
     if plan == "key":
         judge_key(say, calls, found, good, lines[:since], before)
     else:
-        {"calls": judge_calls, "tls": judge_tls, "limit": judge_limit, "unchanged": judge_old_key}[plan](say, calls, found, played, good, lines, since, port)
+        {"calls": judge_calls, "tls": judge_tls, "limit": judge_limit, "unchanged": judge_old_key, "delay": judge_delay}[plan](say, calls, found, played, good, lines, since, port)
     if not [x for x in out if x.startswith(("PROBLEM", "unknown"))]:
         say("ok", "key: every call came with the test key of its model, and the gateway key never went out")
     return out
@@ -277,6 +280,18 @@ def judge_limit(say, calls, found, played, good, lines, since, port):
         say("seen", "after an answer without a token count the next call was refused")
     else:
         say("unknown", "after an answer without a token count the next call got status %d and arrived %d times" % (second[1]["status"], len(found[second[1]["n"]])))
+
+
+def judge_delay(say, calls, found, played, good, lines, since, port):
+    bad = [c for c in calls if not good(c)]
+    if bad:
+        say("unknown", "delay: %d of %d calls did not work, so the times say little" % (len(bad), len(calls)))
+        return
+    first, times = calls[0]["ms"], sorted(c["ms"] for c in calls[1:])
+    say("ok", "delay: all %d calls worked" % len(calls))
+    # The made-up service answers at once and each call opens a new connection, so this is close to what the gateway adds
+    say("seen", "delay: a call takes %d ms (the middle one), 9 of 10 at most %d ms, the slowest %d ms. The first took %d ms. That is with a new connection each time, and with the few ms of the made-up service" % (
+        times[len(times) // 2], times[int(len(times) * 0.9)], times[-1], first))
 
 
 def judge_old_key(say, calls, found, played, good, lines, since, port):
