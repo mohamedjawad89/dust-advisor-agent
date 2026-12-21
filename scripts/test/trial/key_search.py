@@ -10,7 +10,8 @@ Printed is only where something was found, never the text itself. The keys stay 
 argument, no file and no variable of the environment.
 
 Not looked at, so not shown: the audit log of the cluster, logs on the nodes, the database of the gateway, metrics, logs of
-pods that are gone, and events older than the cluster keeps. So run it while the pods of the trial are still there.
+pods that are gone, logs from before the last restart but one, and events older than the cluster keeps. It shows what is there
+now, not that a key was never there. So run it while the pods of the trial are still there.
 Python 3.9 and oc. No other library.
 """
 import base64, json, re, subprocess, sys
@@ -101,12 +102,21 @@ def search(run=oc):
         for d in objects:
             if d["kind"] != "Pod":
                 continue
-            status = d.get("status") or {}
-            for c in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or []) + (status.get("ephemeralContainerStatuses") or []):
-                state, times = c.get("state") or {}, c.get("restartCount", 0)
-                for previous in ([] if "waiting" in state and not times else [False]) + ([True] if times else []):
-                    where = "log of %s/%s, %s%s" % (ns, d["metadata"]["name"], c["name"], ", before its restart" if previous else "")
-                    code, text = run("logs", "pod/" + d["metadata"]["name"], "-n", ns, "-c", c["name"], *(["--previous"] if previous else []))
+            status, spec = d.get("status") or {}, d.get("spec") or {}
+            states = {c["name"]: c for kind in ("initContainerStatuses", "containerStatuses", "ephemeralContainerStatuses") for c in status.get(kind) or []}
+            declared = [c["name"] for kind in ("initContainers", "containers", "ephemeralContainers") for c in spec.get(kind) or []]
+            if not declared:
+                missed.append("the containers of pod %s/%s" % (ns, d["metadata"]["name"]))
+            for name in dict.fromkeys(declared + list(states)):
+                c = states.get(name, {})
+                state, times = c.get("state") or {}, c.get("restartCount", 0) or int(bool(c.get("lastState")))
+                if not state:   # its log is read all the same: a key in it counts
+                    missed.append("the state of container %s/%s, %s" % (ns, d["metadata"]["name"], name))
+                if times > 1:
+                    say("seen", "%s/%s, %s: %d restarts. Only the last two logs can be read" % (ns, d["metadata"]["name"], name, times))
+                for previous in ([] if "waiting" in state and not times else [False]) + ([True] if times else []):   # one that never ran has no log
+                    where = "log of %s/%s, %s%s" % (ns, d["metadata"]["name"], name, ", before its restart" if previous else "")
+                    code, text = run("logs", "pod/" + d["metadata"]["name"], "-n", ns, "-c", name, *(["--previous"] if previous else []))
                     if code:
                         missed.append("the " + where)
                     else:

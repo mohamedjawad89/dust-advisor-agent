@@ -50,13 +50,14 @@ REFUSED = re.compile(r"ALERT_(UNKNOWN_CA|BAD_CERTIFICATE|CERTIFICATE_UNKNOWN)$")
 
 
 # ---- call --------------------------------------------------------------------------------------------------------
-def post(body, timeout=60):
-    """Status, headers as one text, and body of the answer. Status 0: none. Redirects are not followed."""
+def post(body, timeout=60, key=None):
+    """Status, headers as one text, and body of the answer. Status 0: none. Redirects are not followed. key: else that in KEY."""
     url = urllib.parse.urlsplit(os.environ["GATEWAY"])
     if url.scheme != "https":
         raise ValueError("only https")
-    with open(os.environ["KEY"]) as f:
-        key = f.read().strip()
+    if key is None:
+        with open(os.environ["KEY"]) as f:
+            key = f.read().strip()
     c = http.client.HTTPSConnection(url.hostname, url.port or 443, context=ssl.create_default_context(cafile=os.environ["CA"]), timeout=timeout)
     try:
         c.request("POST", "/v1/chat/completions", json.dumps(body), {"Authorization": "Bearer " + key, "Content-Type": "application/json"})

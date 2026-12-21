@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A small program in place of the backend, for the renewal of the gateway key in the trial. It reads the key once, at its
-start, as the backend will. One JSON object on each line. Runs in the cluster only.
+start, as the backend will: the file can change or be emptied later, and that says nothing about this key. One JSON object on each line. Runs in the cluster only.
 
   client.py serve    calls a model until it is answered, and is then ready. With ONLY=<mark> it is never ready with a key that
                      has another mark: so a restart with a new key fails, as a backend that is broken by it would
@@ -20,26 +20,25 @@ from gateway_check import MAIN, look, post, request  # noqa: E402
 READY = "/tmp/ready"
 
 
-def mark():
-    with open(os.environ["KEY"]) as f:
-        return hashlib.sha256(f.read().strip().encode()).hexdigest()[:12]
+def mark(key):
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
-def call(n):
+def call(n, key):
     """Status, and whether it is the answer of the made-up service."""
-    status, headers, data = post(request(uuid.uuid4().hex, n, MAIN, "ok"), 20)
+    status, headers, data = post(request(uuid.uuid4().hex, n, MAIN, "ok"), 20, key)
     return status, status == 200 and look(headers, data)["says"] == "OK."
 
 
-def serve(write, call=call, pause=5.0):
+def serve(write, key, call=call, pause=5.0):
     """True when the program may be ready."""
-    here, only, n, last = mark(), os.environ.get("ONLY", ""), 0, None
+    here, only, n, last = mark(key), os.environ.get("ONLY", ""), 0, None
     if only and here != only:
         write({"what": "client", "mark": here, "is": "not the key it wants"})
         return False
     while True:
         n += 1
-        status, good = call(n)
+        status, good = call(n, key)
         if status != last or good:
             write({"what": "client", "mark": here, "is": "answered" if good else "not answered", "status": status})
         if good:
@@ -48,12 +47,12 @@ def serve(write, call=call, pause=5.0):
         time.sleep(pause)
 
 
-def watch(write, call=call, pause=3.0, patience=900.0, clock=time.monotonic):
+def watch(write, key, call=call, pause=3.0, patience=900.0, clock=time.monotonic):
     """The key must work first. Then the first of three refusals in a row counts, so that one hiccup is not a refusal."""
-    here, begin, n, worked, refused = mark(), clock(), 0, None, []
+    here, begin, n, worked, refused = mark(key), clock(), 0, None, []
     while clock() - begin < patience:
         n += 1
-        status, good = call(n)
+        status, good = call(n, key)
         if good:
             if worked is None:
                 write({"what": "watch", "mark": here, "is": "works"})
@@ -73,15 +72,21 @@ def main(argv):
     write = lambda line: print(json.dumps(line), flush=True)
     if argv == ["--ready"]:
         return 0 if os.path.exists(READY) else 1
+    if argv in (["serve"], ["watch"]):
+        with open(os.environ["KEY"]) as f:
+            mine = f.read().strip()
+        if not mine:
+            write({"what": argv[0] if argv == ["watch"] else "client", "is": "no key"})
+            return 1
     if argv == ["serve"]:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # the first program of a container does not end by itself
-        if serve(write):
+        if serve(write, mine):
             with open(READY, "w"):
                 pass
         while True:
             time.sleep(60)
     if argv == ["watch"]:
-        watch(write, pause=float(os.environ.get("PAUSE", "3")), patience=float(os.environ.get("PATIENCE", "900")))
+        watch(write, mine, pause=float(os.environ.get("PAUSE", "3")), patience=float(os.environ.get("PATIENCE", "900")))
         return 0
     print("usage: see the top of this file", file=sys.stderr)
     return 3

@@ -1,6 +1,6 @@
 """A small cluster in a file, for the tests of scripts/test/trial/trial.sh. Run as `oc` it does what that script asks for. The
 gateway sends each call where the objects in the cluster say, and the model service is a line in a log."""
-import json, os, sys
+import fcntl, json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 API, KEYNS = "https://api.example.com:6443", "models-as-a-service"
@@ -118,11 +118,16 @@ def make_key(w, objects, args):
         w["order"].append("key")
         return w["gateway_keys"][-1]
 
+    if args == ["seen"]:   # the pod with the new key goes when the restart is given up
+        return (0 if (w.get("looked") or 0) > 1 else 1), ""   # twice: what was read the first time is then written down
+    if args == ["gone"]:
+        w["refusing"], w["looked"] = "", 0
+        return 0, ""
     names = ("advisor-model", "advisor-model-next", "advisor-model-previous")
     for name in names:
         if "secret dust-app " + name not in objects:
             put(name)
-    objects.setdefault("pod dust-trial trial-model-1", {"metadata": {"name": "trial-model-1"}, "status": {"containerStatuses": [{"name": "service", "state": {"running": {}}, "restartCount": 0}]}})
+    objects.setdefault("pod dust-trial trial-model-1", {"metadata": {"name": "trial-model-1"}, "spec": {"containers": [{"name": "service"}]}, "status": {"containerStatuses": [{"name": "service", "state": {"running": {}}, "restartCount": 0}]}})
     now, after, old = (note_of(objects, n, "key-id") for n in names)
     backend = objects.get("deployment dust-app advisor")
     if not now:
@@ -140,6 +145,8 @@ def make_key(w, objects, args):
         if w.get("fault") == "old key is lost":
             put(names[0], key_id, "yes")
         put(names[1], key_id)
+        if w.get("fault") != "no restart":   # "no restart": the cluster did not take it, and everything else is the same
+            w["refusing"] = "mark-of-" + ("another" if w.get("fault") == "another key" else now if w.get("fault") == "the old key is refused" else key_id)
         return 1, "  switch: done\n  restore: done\nFAILED: the older key is in use again, but it is not proven\n"
     if backend:
         return 1, "FAILED: not proven\n"
@@ -247,7 +254,10 @@ def oc(w, args, stdin):
         return 0, ""
     if a.startswith("get pods") and "app=advisor" in a:
         d = objects.get("deployment dust-app advisor")
-        return 0, "pod/advisor-1\n" if d and d["spec"]["replicas"] else ""
+        return 0, ("pod/advisor-1\n" if d and d["spec"]["replicas"] else "") + ("pod/advisor-2\n" if w.get("refusing") else "")
+    if a.startswith("logs pod/advisor-2"):
+        w["looked"] = (w.get("looked") or 0) + 1
+        return 0, json.dumps({"what": "client", "mark": w["refusing"], "is": "not the key it wants"}) + "\n" if w.get("refusing") else ""
     if a.startswith("logs pod/advisor-"):
         used = note_of(objects, "advisor-model", "key-id")
         good = used in w["gateway_keys"] and w.get("fault") != "cold start fails"
@@ -259,7 +269,7 @@ def oc(w, args, stdin):
         if w.get("fault") == "new key does not work":
             return 0, json.dumps({"what": "watch", "is": "unclear"}) + "\n"
         end = [] if d["holds"] in w["gateway_keys"] else ["still works" if w.get("fault") == "revoked key works on" else "refused"]
-        return 0, "".join(json.dumps({"what": "watch", "is": x}) + "\n" for x in ["works"] + end)
+        return 0, "".join(json.dumps({"what": "watch", "mark": "mark-of-" + d["holds"], "is": x}) + "\n" for x in ["works"] + end)
     if words[0] == "start-build":
         return (1 if w.get("fault") == "build" else 0), ""
     if words[0] == "rollout":
@@ -320,6 +330,8 @@ def oc(w, args, stdin):
 
 if __name__ == "__main__":
     given = sys.stdin.read() if "-" in sys.argv else ""   # first: the programs of one pipe run at the same time
+    lock = open(os.environ["WORLD"] + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)   # one at a time, also when the script does two things at once
     with open(os.environ["WORLD"]) as f:
         world = json.load(f)
     world["calls"].append(" ".join(sys.argv[1:]))

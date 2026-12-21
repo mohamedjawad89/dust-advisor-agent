@@ -153,29 +153,54 @@ class Client(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        with open(folder.name + "/key", "w") as f:
-            f.write("sk-oai-SECRET\n")
-        patch = mock.patch.dict(os.environ, KEY=folder.name + "/key")
+        self.file = folder.name + "/key"
+        self.put("sk-oai-SECRET\n")
+        patch = mock.patch.dict(os.environ, KEY=self.file)
         patch.start()
         self.addCleanup(patch.stop)
         os.environ.pop("ONLY", None)
 
+    def put(self, text):
+        with open(self.file, "w") as f:
+            f.write(text)
+
+    def test_the_key_in_the_file_changes(self):
+        """The gateway takes the first key all the time. What the file holds later must not look like a refusal."""
+        for later in ("", "sk-oai-OTHER"):
+            self.put("sk-oai-SECRET\n")
+            sent, out = [], io.StringIO()
+
+            def post(body, timeout, key=None):
+                sent.append(key)
+                self.put(later)
+                return (200, "", json.dumps(m.play("ok", "")[1]).encode()) if key == "sk-oai-SECRET" else (401, "", b"")
+
+            with mock.patch.object(client, "post", post), mock.patch.dict(os.environ, PAUSE="0", PATIENCE="0.2"), contextlib.redirect_stdout(out):
+                self.assertEqual(0, client.main(["watch"]))
+            self.assertEqual(["works", "still works"], [json.loads(x)["is"] for x in out.getvalue().splitlines()])
+            self.assertEqual({"sk-oai-SECRET"}, set(sent))
+            self.assertLess(1, len(sent))
+        self.put("\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual([1, 1], [client.main([x]) for x in ("serve", "watch")])
+        self.assertNotIn("works", out.getvalue())
+
     def serve(self, *answers, **env):
         out, answers = [], iter(answers)
         with mock.patch.dict(os.environ, **env):
-            ready = client.serve(out.append, lambda n: next(answers), 0)
+            ready = client.serve(out.append, "sk-oai-SECRET", lambda n, key: next(answers), 0)
         self.assertNotIn("SECRET", json.dumps(out))
         return ready, [x["is"] for x in out]
 
     def watch(self, answers, patience=100):
         out, time = [], iter(range(1000))
-        client.watch(out.append, lambda n: answers[min(n, len(answers)) - 1], 0, patience, lambda: next(time))
+        client.watch(out.append, "sk-oai-SECRET", lambda n, key: answers[min(n, len(answers)) - 1], 0, patience, lambda: next(time))
         return [x["is"] for x in out]
 
     def test_serve(self):
         self.assertEqual((True, ["answered"]), self.serve((200, True)))
         self.assertEqual((True, ["not answered", "not answered", "answered"]), self.serve((401, False), (401, False), (200, False), (200, True)))
-        self.assertEqual((True, ["answered"]), self.serve((200, True), ONLY=client.mark()))
+        self.assertEqual((True, ["answered"]), self.serve((200, True), ONLY=client.mark("sk-oai-SECRET")))
         self.assertEqual((False, ["not the key it wants"]), self.serve(ONLY="other"))
 
     def test_watch(self):
@@ -194,7 +219,7 @@ class KeySearch(unittest.TestCase):
     def setUp(self):
         code = lambda text: base64.b64encode(text.encode()).decode()
         secret = lambda ns, name, **data: (ns, {"kind": "Secret", "metadata": {"name": name}, "data": {k.replace("_", "-"): code(v) for k, v in data.items()}})
-        pod = lambda ns, name, **more: (ns, {"kind": "Pod", "metadata": {"name": name}, "status": {"containerStatuses": [{"name": "c", "restartCount": 0, "state": {"running": {}}, **more}]}})
+        pod = lambda ns, name, **more: (ns, {"kind": "Pod", "metadata": {"name": name}, "spec": {"containers": [{"name": "c"}]}, "status": {"containerStatuses": [{"name": "c", "restartCount": 0, "state": {"running": {}}, **more}]}})
         self.objects = [secret("dust-trial", "trial-keys", first=self.FIRST, second=self.SECOND), secret("dust-app", "advisor-model", key=self.MINE), secret("dust-app", "advisor-model-next", key=""),
                         secret("models-as-a-service", "maas-upstream-main-0123456789", api_key=self.FIRST), secret("models-as-a-service", "maas-upstream-second-0123456789", api_key=self.SECOND),
                         pod("dust-trial", "service"), pod("openshift-ingress", "gateway"), pod("dust-app", "starting", state={"waiting": {}})]
@@ -237,6 +262,21 @@ class KeySearch(unittest.TestCase):
         self.objects[5][1]["status"]["containerStatuses"][0]["restartCount"] = 1
         self.logs = {"service previous": self.FIRST}
         self.assertEqual(["PROBLEM: log of dust-trial/service, c, before its restart: the key of dust-trial/trial-keys, first"], self.found())
+
+    def test_a_container_without_a_state(self):
+        """Next to other pods whose logs are read. A key in its log is found, and without one it is still not a pass."""
+        there = {"name": "c", "restartCount": 0, "state": {"running": {}}}
+        for kind, status in (("containers", {}), ("containers", {"containerStatuses": [there]}), ("initContainers", {"containerStatuses": [there]}), ("ephemeralContainers", {"containerStatuses": [there]}), ("containers", {"containerStatuses": [there, {"name": "quiet", "restartCount": 0}]})):
+            spec = {"containers": [{"name": "c"}]}
+            spec[kind] = spec.get(kind, []) + [{"name": "quiet"}]
+            self.objects.append(("dust-trial", {"kind": "Pod", "metadata": {"name": "p"}, "spec": spec, "status": status}))
+            self.logs = {}
+            self.assertIn("unknown: not read: the state of container dust-trial/p, quiet", self.found())
+            self.logs = {"p": self.MINE}
+            self.assertIn("PROBLEM: log of dust-trial/p, quiet: the key of dust-app/advisor-model, key", self.found())
+            self.objects.pop()
+        self.objects.append(("dust-trial", {"kind": "Pod", "metadata": {"name": "p"}}))
+        self.assertEqual(["unknown: not read: the containers of pod dust-trial/p"], self.found())
 
     def test_what_cannot_be_read(self):
         for fails, text in ((("logs pod/gateway",), "the log of openshift-ingress/gateway, c"), (("events",), "the objects in dust-trial"), (("api-resources",), "cannot be listed"), (("get secrets -n dust-app",), "not all in their Secrets")):

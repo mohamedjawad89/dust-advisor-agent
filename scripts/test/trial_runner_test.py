@@ -19,7 +19,13 @@ printf '{"kind": "CronJob", "metadata": {"name": "model-key", "namespace": "dust
 python3 scripts/model-objects.py | oc apply -f -
 """
 STUB_KEY = """#!/usr/bin/env bash
-oc make-key "$@"
+rc=0
+oc make-key "$@" || rc=$?
+if [ "${1:-}" = renew ]; then
+  for i in 1 2 3 4 5 6 7 8 9 10; do ! oc make-key seen || break; sleep 0.3; done
+  oc make-key gone
+fi
+exit $rc
 """
 
 
@@ -46,7 +52,7 @@ class Runner(unittest.TestCase):
             os.chmod(path, 0o755)
         gateway = {"kind": "Gateway", "metadata": {"name": "maas-default-gateway"}}
         places = {"namespace  " + n: {"kind": "Namespace", "metadata": {"name": n}} for n in ("models-as-a-service", "openshift-ingress", "redhat-ai-gateway-infra", "kuadrant-system")}
-        places["pod openshift-ingress gateway-1"] = {"kind": "Pod", "metadata": {"name": "gateway-1"}, "status": {"containerStatuses": [{"name": "istio-proxy", "state": {"running": {}}, "restartCount": 0}]}}
+        places["pod openshift-ingress gateway-1"] = {"kind": "Pod", "metadata": {"name": "gateway-1"}, "spec": {"containers": [{"name": "istio-proxy"}]}, "status": {"containerStatuses": [{"name": "istio-proxy", "state": {"running": {}}, "restartCount": 0}]}}
         self.world = {"objects": {"gateway openshift-ingress maas-default-gateway": gateway, **places}, "log": [{"n": 0, "what": "ready"}], "arrivals": 0, "pod": "trial-model-1/0 ", "gateway_keys": [], "limits": [], "used": {}, "order": [], "count": 0, "calls": []}
         self.env = {"PATH": self.dir + "/bin:" + os.environ["PATH"], "HOME": self.dir, "TMPDIR": self.dir, "PYTHON": sys.executable, "WORLD": self.dir + "/world",
                     "CLUSTER": API, "RESULTS": self.dir + "/results", "SETTLE": "0", "WAIT_S": "0", "PYTHONDONTWRITEBYTECODE": "1",
@@ -125,7 +131,7 @@ class Runner(unittest.TestCase):
         for name in os.listdir(self.env["RESULTS"]):
             with open(self.env["RESULTS"] + "/" + name) as f:
                 texts += f.read()
-        self.assertEqual(61, len(os.listdir(self.env["RESULTS"])), "four files for each of fourteen, and five of renew")
+        self.assertEqual(62, len(os.listdir(self.env["RESULTS"])), "four files for each of fourteen, and six of renew")
         self.assertNotIn("trial-key-", texts)
         self.assertIn("Window of the small limit: 61m", texts)
         code, out = self.run_it("down")
@@ -142,7 +148,7 @@ class Runner(unittest.TestCase):
         code, out = self.run_it("renew")
         self.assertEqual(0, code, out)
         self.assertEqual(["note dust/keys=possible", "key"], self.world["order"], "written down before there is a key")
-        for text in ("ok: renewal: the restart failed with the new key", "ok: cold restart: a model answers the old key", "ok: new key: a model answers it", "ok: no key in arguments",
+        for text in ("ok: renewal: a pod started with another key and refused it", "ok: cold restart: a model answers the old key", "ok: new key: a model answers it", "ok: no key in arguments",
                      "ok: run again, twice: the key in use is the same", "ok: revoked key: it is refused"):
             self.assertIn(text, out)
         self.assertEqual(["old-1", "id-11"], self.world["gateway_keys"])
@@ -153,6 +159,8 @@ class Runner(unittest.TestCase):
         self.quick()
         self.up()
         for change, text in (({"fault": "no new key"}, "unknown: renewal: it did not fail at the restart"), ({"fault": "renewal goes well"}, "unknown: renewal: it did not fail at the restart"),
+                             ({"fault": "no restart"}, "unknown: renewal: no pod was seen that started with the new key"), ({"fault": "the old key is refused"}, "unknown: renewal: no pod was seen"),
+                             ({"fault": "another key"}, "unknown: new key: it is not the one that the pod refused"),
                              ({"fault": "old key is lost"}, "PROBLEM: renewal: the restart failed, but the old key is not in place"),
                              ({"fault": "new key does not work"}, "unknown: new key: it is not shown that it worked"), ({"fault": "a key too many"}, "PROBLEM: run again"),
                              ({"fault": "revoked key works on"}, "PROBLEM: revoked key: five minutes later it is not refused (still works)"),

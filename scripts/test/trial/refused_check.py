@@ -165,7 +165,7 @@ def clean(account, token, write, send=send, pause=1.0):
     for key_id in ids or []:
         write({"what": "revoking", "id": key_id})
         revoke(key_id, token, send)
-    time.sleep(pause * 5)   # also for one that was still being made
+    time.sleep(pause * 5)   # a chance for one that is still being made. No proof that there is none
     write({"what": "clean", "revoked": len(ids)} if ids is not None and left(token, send) == [] else {"what": "unclear"})
 
 

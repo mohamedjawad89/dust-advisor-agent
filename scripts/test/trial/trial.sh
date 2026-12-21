@@ -384,14 +384,25 @@ client_says() {   # MARK: of the key it was answered with. Only for one pod, els
   MARK="$(jq -r 'select(.what == "client" and .is == "answered" and .status == 200) | .mark' <<<"$last" 2>/dev/null)" || MARK=""
 }
 sorted() { local ids; ids="$(listed)" && echo $(tr ' ' '\n' <<<"$ids" | sort); }   # the order of the list says nothing
-watch_says() { oc logs job/trial-watch -n dust-app 2>/dev/null | jq -r 'select(.what == "watch") | .is' 2>/dev/null | tail -n 1; }
+watch_says() { oc logs job/trial-watch -n dust-app 2>/dev/null | jq -r --arg what "${1:-is}" 'select(.what == "watch") | .[$what]' 2>/dev/null | tail -n 1; }   # is or mark
+OBSERVER=""
+observe() {   # which pods of the backend refuse their key while a renewal runs: afterwards they are gone, with their logs
+  local i pod
+  for i in $(seq 1 400); do
+    for pod in $(oc get pods -n dust-app -l app=advisor -o name 2>/dev/null); do
+      oc logs "$pod" -n dust-app 2>/dev/null | jq -c --arg pod "$pod" 'select(.what == "client" and .is == "not the key it wants") | {pod: $pod, mark: .mark}' 2>/dev/null
+    done
+    sleep "${WAIT_S:-5}"
+  done
+}
+observed() { [ -z "$OBSERVER" ] || { kill "$OBSERVER" 2>/dev/null; wait "$OBSERVER" 2>/dev/null; } || true; OBSERVER=""; }
 renewal_end() {   # what an earlier try left. Without a backend model-key.sh brings it to its end by itself
   oc delete job trial-watch -n dust-app --ignore-not-found --cascade=foreground --wait --timeout=60s >/dev/null || fail "cannot remove Job trial-watch"
   oc delete deployment advisor -n dust-app --ignore-not-found --cascade=foreground --wait --timeout=120s >/dev/null || fail "cannot remove the program in place of the backend"
   scripts/model-key.sh >> "$1" 2>&1 || fail "the gateway key is not in order. See $1"
 }
 renew() {
-  local name now marked all new i is="" rc=0
+  local name now marked all new refusing i is="" rc=0
   part unchanged || return 1
   owned all
   name="$RESULT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-renew"
@@ -409,11 +420,17 @@ renew() {
   say() { echo "$1: $2" | tee -a "$name-verdict.txt"; case "$1" in PROBLEM|unknown) rc=1;; esac; }
   echo "==> renew" | tee "$name-verdict.txt"
   # 1. The restart with the new key fails. It takes the five minutes that model-key.sh waits
-  if scripts/model-key.sh renew > "$name-renewal.txt" 2>&1; then say PROBLEM "renewal: it ended well, although the backend does not start with the new key"; fi
+  observe > "$name-refusing.jsonl" & OBSERVER=$!
+  if scripts/model-key.sh renew > "$name-renewal.txt" 2>&1; then is=well; fi
+  observed
+  refusing="$(jq -r .mark "$name-refusing.jsonl" 2>/dev/null | sort -u)" || refusing=""   # of this attempt: before it there was no such pod
+  if [ "$is" = well ]; then say PROBLEM "renewal: it ended well, although the backend does not start with the new key"; fi
   key_notes; new="$NEXT"
   if ! grep -q '^  restore: done' "$name-renewal.txt" || grep -q 'so the old one is used again' "$name-renewal.txt" || [ -z "$new" ] || [ "$new" = "$now" ]; then
     say unknown "renewal: it did not fail at the restart, so this case did not take place. See $name-renewal.txt"
-  elif [ "$NOW" = "$now" ]; then say ok "renewal: the restart failed with the new key, and the old one is in place again"
+  elif ! [[ "$refusing" =~ ^[a-zA-Z0-9-]+$ ]] || [ "$refusing" = "$marked" ]; then
+    say unknown "renewal: no pod was seen that started with the new key and refused it, so it can have failed for another reason. See $name-renewal.txt"
+  elif [ "$NOW" = "$now" ]; then say ok "renewal: a pod started with another key and refused it, the restart failed, and the old key is in place again"
   else say PROBLEM "renewal: the restart failed, but the old key is not in place"; fi
   # 2. A cold start, when nothing of before is running
   if [ $rc = 0 ]; then
@@ -429,8 +446,9 @@ renew() {
  "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 1200, "template": {"metadata": {"labels": {"dust/job": "model-key"}}, "spec": {"restartPolicy": "Never", $(pod_with_key watch advisor-model-next)}}}}
 J
     for i in $(seq 1 24); do is="$(watch_says)" || is=""; [ -z "$is" ] || break; sleep "${WAIT_S:-5}"; done
-    if [ "$is" = works ]; then
-      say ok "new key: a model answers it"
+    if [ "$is" = works ] && [ "$(watch_says mark)" != "$refusing" ]; then say unknown "new key: it is not the one that the pod refused at the restart"
+    elif [ "$is" = works ]; then
+      say ok "new key: a model answers it, and it is the one that the pod refused at the restart"
       "$PY" -I $HERE/key_search.py > "$name-search.txt" || rc=1   # now: both gateway keys, all pods and their logs are there
       tee -a "$name-verdict.txt" < "$name-search.txt"; rm -f "$name-search.txt"
       oc delete deployment advisor -n dust-app --cascade=foreground --wait --timeout=120s >/dev/null || fail "cannot remove the program in place of the backend"
@@ -460,6 +478,7 @@ search() {
 RESTORE=""
 at_exit() {   # whatever happened: a changed port, key or limit does not stay
   local rc=$?
+  observed
   [ -n "$RESTORE" ] || exit $rc
   trap '' INT TERM HUP
   echo "==> The usual settings again"
