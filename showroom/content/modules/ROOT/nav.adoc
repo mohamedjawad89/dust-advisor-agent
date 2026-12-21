@@ -1,1 +1,11 @@
 * xref:index.adoc[Start here]
+* xref:before.adoc[Before the demo]
+* The demo
+** xref:calm.adoc[Calm]
+** xref:data.adoc[Data]
+** xref:rule.adoc[Rule and model]
+** xref:storm.adoc[Storm]
+** xref:assistant.adoc[Assistant]
+** xref:under-the-hood.adoc[Under the hood]
+** xref:next.adoc[Next]
+* xref:say.adoc[What to say]

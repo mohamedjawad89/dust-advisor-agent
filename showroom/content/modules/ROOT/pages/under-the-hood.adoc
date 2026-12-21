@@ -1,0 +1,19 @@
+= Under the hood (2 minutes)
+
+*Show:*
+
+. *The trace of the answer.* One line of JSON for each question, in the log of the advisor:
++
+[source,bash]
+----
+oc logs deployment/advisor -n dust-app -c advisor | grep dust.trace | tail -1
+----
++
+It names the model, each tool call, the evidence used, the result of the check and the times. It holds no key, no name of a person and no text of the question.
+. *The tool calls*: the evidence panel of the answer.
+. *The check*: a number the model writes itself, a comparison no tool states, or "safe" or "cleared" about a flight is refused. After one retry the screen shows the tool results with "Explanation withheld".
+. *GitOps*: Argo CD, applications `dust` and `dust-gateway`, all synced.
+
+*Say:* "The check matches numbers. It does not prove the reasoning right. That is why the evidence is on screen."
+
+NOTE: Not run by us. Traces go to the log only; storing them in MLflow is not built yet.

@@ -12,9 +12,9 @@ What exists so far:
 | `contracts/` | The snapshot, tool and evidence contract, with examples and a calculator |
 | `scenario/` | The sample manual. The sample day itself is in `contracts/fixtures/` |
 | `apps/tools/` | The tool server: seven read-only tools that apply the rule |
-| `apps/advisor/` | The advisor service: the replay clock, the view of one moment, the assistant with the check of its answers, its limits, and who may do what. Its page is not built yet |
+| `apps/advisor/` | The advisor service: the replay clock, the view of one moment, the assistant with the check of its answers, its limits, and who may do what, and its page: the dashboard and the assistant |
 | `install.sh`, `gitops/`, `scripts/` | The installer for OpenShift. So far: operators, the dashboard, model registry and MLflow parts of OpenShift AI, the images of the two services, the services themselves behind an OpenShift sign-in, the two groups of people, a guide behind an OpenShift sign-in, and OpenShift AI's model gateway with what that needs (Connectivity Link, a database, monitoring of user workloads). It puts up to two models behind that gateway and makes the gateway key, which works for 30 days. **Not run on a cluster yet** |
-| `showroom/` | The guide. So far only its first page |
+| `showroom/` | The guide for the presenter: before the demo, the 15 minutes step by step, and what to say. Not run on a cluster yet |
 | `scripts/test/` | Offline tests |
 | `scripts/test/model-kit/` | A fake model provider with seventeen cases, for work without an account |
 

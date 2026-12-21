@@ -1,0 +1,8 @@
+= Next (1 minute)
+
+*Say:*
+
+* "Next: trained models for the forecast and the score, with public data: airport reports and dust forecasts."
+* "Then Granite inside the cluster, so the model runs next to the data."
+
+Do not show the next steps as built.

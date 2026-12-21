@@ -13,10 +13,22 @@ antora:
   dir: antora
   modules:
     - name: index
+    - name: before
+    - name: calm
+    - name: data
+    - name: rule
+    - name: storm
+    - name: assistant
+    - name: under-the-hood
+    - name: next
+    - name: say
 
 # The consoles do not allow a page around them, so each opens in a browser tab of its own. That setting of the cluster
-# stays as it is. The dashboard gets its tab when it is deployed.
+# stays as it is. The dashboard does not allow it either (frame-ancestors 'none').
 tabs:
+  - name: Dashboard
+    url: 'https://advisor-dust-app.apps.cluster.example.com'
+    external: true
   - name: OpenShift AI
     url: 'https://rh-ai.apps.cluster.example.com'
     external: true

@@ -1,0 +1,11 @@
+= Calm: 06:00 (1 minute)
+
+*Do:* show the *Data portal* tab after a reset. The clock on the map reads 06:00.
+
+*Show:*
+
+* The four figures at the top: no flight at high risk, no airport forecast under the minimum.
+* *Flights by risk*: five flights scored low, nine read "Not scored yet". They land after the end of the newest forecast, so the rule does not score them; a flight without a score is never shown green.
+* The banner line at the bottom and "SAMPLE" in the ticker: the data is invented.
+
+*Say:* "This is a dispatcher's screen for a fictional airline on a spring morning. The storm, flights and reports are a made-up sample. Only the assistant uses a model; the scores come from a written rule."

@@ -1,15 +1,33 @@
 = Dust advisor
 
-A sample dust storm drifts over Riyadh. A written rule scores the flights, and an assistant explains the scores and shows its evidence.
+A sample dust storm drifts over Riyadh. A written rule scores the flights, and an assistant explains the scores and shows its evidence. The story is "an assistant that shows its evidence, run on OpenShift". It is not a story about weather prediction.
 
-IMPORTANT: Everything here is invented sample data: the airline, flights, storm, reports and forecasts. Only airport names, codes and positions are real. This is not a safety system and not for real flight decisions.
+IMPORTANT: Everything here is invented sample data: the airline (Sandline Air), flights, storm, reports and forecasts. Only airport names, codes and positions are real. This is not a safety system and not for real flight decisions.
 
-== What is here so far
+== The demo in 15 minutes
 
-This guide is not written yet. The dashboard and the assistant are not part of the install yet either.
+[cols="1,1,4"]
+|===
+|Part |Minutes |What the audience sees
 
-The tabs on the right open the consoles of this cluster in browser tabs of their own:
+|xref:calm.adoc[Calm] |1 |06:00. No flight is amber or red.
+|xref:data.adoc[Data] |2 |The sample reports beside the sample forecast, and where they differ.
+|xref:rule.adoc[Rule and model] |3 |The risk rule in Git; SND 118 under rule 1.0 and the trial rule 1.1; what the assistant may and may not do.
+|xref:storm.adoc[Storm] |3 |The replay. At 09:00 a new forecast arrives and SND 214 turns red. Pause at 11:00.
+|xref:assistant.adoc[Assistant] |3 |"Why is SND 214 red?", then "Should I delay or divert SND 214?". The dispatcher decides.
+|xref:under-the-hood.adoc[Under the hood] |2 |The trace of that answer, the tool calls, the check, the GitOps status.
+|xref:next.adoc[Next] |1 |Trained models, then Granite inside the cluster.
+|===
 
-* https://rh-ai.{domain}[OpenShift AI]: the model registry of the demo is `dust-model-registry`
-* https://console-openshift-console.{domain}[OpenShift Console]
-* https://openshift-gitops-server-openshift-gitops.{domain}[Argo CD]: the applications `dust` and `dust-gateway` are the install
+Before you present, go through xref:before.adoc[Before the demo]. xref:say.adoc[What to say and what not to claim] holds the sentences that are safe on stage.
+
+== Where things are
+
+* The dashboard and the assistant: https://advisor-dust-app.{domain}[advisor-dust-app.{domain}]. It asks for an OpenShift sign-in. People in the group `dust-viewers` may look and ask; people in `dust-presenters` may also play and reset the replay, for everybody at once.
+* https://rh-ai.{domain}[OpenShift AI]: the model registry of the demo is `dust-model-registry`.
+* https://console-openshift-console.{domain}[OpenShift Console].
+* https://openshift-gitops-server-openshift-gitops.{domain}[Argo CD]: the applications `dust` and `dust-gateway` are the install.
+
+Each opens in a browser tab of its own.
+
+NOTE: Not run by us. Nothing in this guide has run on a cluster yet. Where a step depends on the cluster, it says so.

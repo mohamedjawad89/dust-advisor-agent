@@ -1,0 +1,17 @@
+= Rule and model (3 minutes)
+
+*Do:*
+
+. Show the rule in Git: `rules/` in the repository, versions 1.0 and 1.1. The score is 0.9 × the worse end (visibility and gusts at departure or arrival) + 0.1 × the dust along the route. Green below 0.3, amber from 0.3, red from 0.6.
+. Move the slider to 11:00. The view is fixed at that time; the replay for everybody stays where it is. SND 118 (Madinah to Riyadh) is amber, 0.42.
+. Tick *Trial rule v1.1*. The same moment under the trial rule: SND 118 turns red, 0.64. SND 214 stays 0.98.
+. Press *Back to the replay*.
+. Open OpenShift AI and show the model registry `dust-model-registry`.
+
+*Say:*
+
+* "Rule 1.0 is the active one. 1.1 is a stricter trial rule, for comparison: visibility starts to count below 8 km instead of 5 km. The options for a flight do not depend on the rule version."
+* "Amber means keep watching. Visibility, gusts and dust on the route raise the score, but visibility stays above the 3 km sample limit of the options, so there is nothing to change yet."
+* "The assistant may call seven read-only tools and explain what they return. It never decides, never changes data, and every number it writes is matched to a tool result."
+
+NOTE: Not run by us. The registry record of the model is not built yet. Until it is, skip that step.
