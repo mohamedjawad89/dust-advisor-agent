@@ -3,14 +3,17 @@
 Test keys only.
 
   gateway_check.py call <plan>             in a pod that may reach the gateway. Prints one JSON object for each call
-  gateway_check.py judge <plan> <calls> <log of the service> [dust-main=<key>] [dust-second=<key>] [port=<port>]
-                                           anywhere. <key> is the test key the gateway should have put in: first or second
+  gateway_check.py judge <plan> <calls> <log of the service> since=<n> [port=<port>] [dust-main=second]
+                                           anywhere. since= is the number of lines the log had before the calls: everything
+                                           from there on must fit them
+The gateway puts in the test key first for dust-main and second for dust-second. dust-main=second: after the change of it.
 
 Plans:
   calls   the usual cases, with both models: what arrives, how often, with which key, and how errors look to the caller
   tls     dust-main leads to a port with a certificate that must be refused, dust-second is the control. port= names the port
   limit   each model may use fewer tokens than one answer has
-  key     the test key of dust-main was changed
+  key     the test key of dust-main was changed from first to second. It needs dust-main=second and a call with the old one
+          earlier in the log
 
 The verdict, one line each:
   ok        it is as it must be
@@ -107,8 +110,18 @@ def call(plan, write, send=post, pause=2.0):
 
 
 # ---- judge -------------------------------------------------------------------------------------------------------
-def judge(plan, said, lines, keys=None, port=None):
-    """The verdict as a list of lines. said: what call() wrote. lines: the log of the service, from its start."""
+def intended(case):
+    """The status with which the service must have answered. Else the case did not take place."""
+    return 307 if case == "redirect" else int(case[7:]) if case.startswith("status-") else 200
+
+
+def success(c):
+    return 200 <= c["status"] <= 299
+
+
+def judge(plan, said, lines, since, keys=None, port=None):
+    """The verdict as a list of lines. said: what call() wrote. lines: the log of the service, from its start. since: how many
+    of them were there before the calls."""
     out, keys = [], {MAIN: "first", SECOND: "second", **(keys or {})}
     say = lambda word, text: out.append("%s: %s" % (word, text))
     arrivals, wrong = merge(lines)
@@ -128,98 +141,133 @@ def judge(plan, said, lines, keys=None, port=None):
     if wrong:
         say("unknown", "log of the service: it is not complete, so no count proves anything (%s)" % "; ".join(sorted(set(wrong))))
         return out
-    found = {c["n"]: [a for a in arrivals if a.get("outcome", {}).get("checksum") == c["checksum"]] for c in calls}
-    good = lambda c: c["status"] == 200 and c["says"] == "OK." and len(found[c["n"]]) == 1 and found[c["n"]][0]["outcome"].get("status") == 200
-    if not good(calls[0]):
-        say("unknown", "control: the first call must work and arrive once. It got status %d and arrived %d times. Nothing else is judged" % (calls[0]["status"], len(found[1])))
+    if not 1 <= since <= len(lines):
+        say("unknown", "log of the service: since= does not fit it")
         return out
-    start = found[1][0]
-    here = [a for a in arrivals if a["id"] >= start["id"]]
-    matched = {a["id"] for some in found.values() for a in some}
+    here = [a for a in arrivals if a["n"] >= since]
+    found = {c["n"]: [a for a in here if a.get("outcome", {}).get("checksum") == c["checksum"]] for c in calls}
+    played = lambda c: len(found[c["n"]]) == 1 and found[c["n"]][0]["outcome"].get("status") == intended(c["case"])
+    good = lambda c: c["status"] == 200 and c["says"] == "OK." and played(c) and (found[c["n"]][0]["port"], found[c["n"]][0]["path"]) == ("right", "chat")
 
+    # what is wrong whatever the plan is
+    matched = {a["id"] for some in found.values() for a in some}
     landed = [a for a in here if a["path"] == "landed"]
     strays = [a for a in here if a["id"] not in matched and a not in landed]
+    bad = [a for a in here if a["port"] != "right"]
     if landed or [c for c in calls if c["says"] == "landed"]:
         say("PROBLEM", "redirect: the gateway followed it")
     if strays:
         say("PROBLEM", "arrivals: %d fit no call, so something was changed or sent on the way" % len(strays))
-    bad = [a for a in here if a["port"] != "right"]
     if bad:
         say("PROBLEM", "certificate: %d requests came to a port whose certificate must be refused" % len(bad))
     for c in calls:
-        for a in found[c["n"]]:
-            if c["model"] in keys and a["key"] != keys[c["model"]]:
-                say("PROBLEM", "key of %s: call %d came with the key %s, not with %s" % (c["model"], c["n"], a["key"], keys[c["model"]]))
-                break
-    {"calls": judge_calls, "tls": judge_tls, "limit": judge_limit, "key": judge_key}[plan](say, calls, found, good, [x for x in lines if x["n"] > start["n"]], port)
+        some = found[c["n"]]
+        if len(some) > 1:
+            say("PROBLEM", "%s, %s: call %d arrived %d times, not once" % (c["model"], c["case"], c["n"], len(some)))
+        if [a for a in some if c["model"] in keys and a["key"] != keys[c["model"]]]:
+            say("PROBLEM", "key of %s: call %d did not come with the key %s" % (c["model"], c["n"], keys[c["model"]]))
+    if not good(calls[0]):
+        say("unknown", "control: the first call must work and arrive once. It got status %d and arrived %d times. Nothing else is judged" % (calls[0]["status"], len(found[1])))
+        return out
+    {"calls": judge_calls, "tls": judge_tls, "limit": judge_limit, "key": judge_key}[plan](say, calls, found, played, good, lines, since, port)
     if not [x for x in out if x.startswith(("PROBLEM", "unknown"))]:
         say("ok", "key: every call came with the test key of its model, and the gateway key never went out")
     return out
 
 
-def judge_calls(say, calls, found, good, lines, port):
+def judge_calls(say, calls, found, played, good, lines, since, port):
     for c in calls[1:]:
-        name, came = "%s, %s" % (c["model"], c["case"]), len(found[c["n"]])
-        look = "status %d" % c["status"] if c["status"] else "no answer"
+        case, came = c["case"], len(found[c["n"]])
+        name, look = "%s, %s" % (c["model"], case), "status %d" % c["status"] if c["status"] else "no answer"
+        after = "%s after %s seconds" % (look, c["seconds"])
         if c["model"] == NOBODY:
-            if came or c["status"] == 200:
+            if came or success(c):
                 say("PROBLEM", "unknown model: it was answered or sent on")
+            elif not c["status"]:
+                say("unknown", "unknown model: it was not sent on, but no answer came either, so it is not shown that the gateway refused it (%s)" % after)
             else:
-                say("ok", "unknown model: it was not sent on")
-                say("seen", "unknown model: %s after %s seconds" % (look, c["seconds"]))
+                say("ok", "unknown model: it was refused and not sent on")
+                say("seen", "unknown model: " + after)
             continue
         if came != 1:
-            say("PROBLEM", "%s: it arrived %d times, not once (%s)" % (name, came, look))
+            if not came:   # more than one is said already
+                say("PROBLEM", "%s: it did not arrive (%s)" % (name, look))
             continue
-        if c["case"] in ("ok", "large", "no-usage") or c["case"].startswith("slow"):
-            fine = good(c)
-        elif c["case"] == "tool":
+        if not played(c):
+            say("unknown", "%s: the service did not send status %d, so this case did not take place" % (name, intended(case)))
+            continue
+        error = case.startswith(("status", "redirect"))
+        if case == "tool":
             fine = (c["status"], c["says"]) == (200, "tool call")
-        elif c["case"] == "broken":
-            fine = c["says"] == "not JSON" or c["status"] != 200
-        else:   # an error must not look like an answer
-            fine = c["status"] != 200
+        elif case == "broken":
+            fine = c["says"] == "not JSON" or not success(c)
+        else:   # an error must not look like a success
+            fine = not success(c) if error else good(c)
+        if fine and not c["status"]:
+            say("unknown", "%s: it arrived once, but no answer came back" % name)
+            continue
         say("ok" if fine else "PROBLEM", "%s: it arrived once, unchanged%s" % (name, "" if fine else ", but what came back is wrong (%s, %s)" % (look, c["says"])))
-        if c["case"].startswith(("status", "redirect", "broken", "slow")):
-            say("seen", "%s: %s after %s seconds%s" % (name, look, c["seconds"], ", and it repeats the test key" if c["repeats"] else ""))
-        elif c["case"] == "no-usage":
+        if error or case == "broken" or case.startswith("slow"):
+            say("seen", "%s: %s%s" % (name, after, ", and it repeats the test key" if c["repeats"] else ""))
+        elif case == "no-usage":
             say("seen", "%s: %s" % (name, "no token count" if c["tokens"] is None else "a token count of %d" % c["tokens"]))
 
 
-def judge_tls(say, calls, found, good, lines, port):
-    main, last = calls[1], calls[2]
+def judge_tls(say, calls, found, played, good, lines, since, port):
+    first, main, last = calls
     if port not in PORTS or port == "right":
         say("unknown", "certificate: port= must name the port that dust-main leads to")
-    elif main["status"] == 200:
-        say("PROBLEM", "certificate, %s: the call was answered" % port)
-    elif not good(last):
+        return
+    if found[main["n"]] or success(main):
+        say("PROBLEM", "certificate, %s: the call was %s" % (port, "sent" if found[main["n"]] else "answered"))
+        return
+    if not good(last):
         say("unknown", "control: the last call must work too. Status %d" % last["status"])
-    elif any(x["what"] == "connection" and x["port"] == port and REFUSED.search(x.get("reason", "").replace(" ", "_")) for x in lines):
-        say("ok", "certificate, %s: the gateway refused it, and no request arrived" % port)
+        return
+    # only between the two controls: the end of the first one and the arrival of the last one
+    begin = next(x["n"] for x in lines if x["what"] == "outcome" and x["id"] == found[first["n"]][0]["id"])
+    there = [x for x in lines[begin:found[last["n"]][0]["n"]] if x["what"] == "connection" and x["port"] == port]
+    alerts = [x["reason"].replace(" ", "_") for x in there if x["how"] in ("handshake failed", "broke before a request") and REFUSED.search(x.get("reason", "").replace(" ", "_"))]
+    if alerts and len(alerts) == len(there):
+        say("ok", "certificate, %s: the gateway ended the connection with %s, and no request arrived" % (port, ", ".join(sorted(set(alerts)))))
+        say("seen", "certificate, %s: status %d" % (port, main["status"]))
     else:
-        say("unknown", "certificate, %s: no request arrived, but the log shows no refusal either. A connection that never came proves nothing" % port)
+        say("unknown", "certificate, %s: no request arrived, but between the controls the log shows %s" % (port, "connections that ended in another way" if there else "no connection, and one that never came proves nothing"))
 
 
-def judge_limit(say, calls, found, good, lines, port):
+def judge_limit(say, calls, found, played, good, lines, since, port):
     main, second = [c for c in calls if c["model"] == MAIN], [c for c in calls if c["model"] == SECOND]
-    if main[-1]["status"] == 429 and all(map(good, main[:-1])):
-        if found[main[-1]["n"]]:
-            say("PROBLEM", "limit: the refused call was sent on all the same")
-        else:
-            say("ok", "limit: dust-main is stopped after %d calls, and the refused one was not sent on" % (len(main) - 1))
+    stopped = lambda c: c["status"] == 429 and not found[c["n"]]
+    for c in calls:
+        if c["status"] == 429 and found[c["n"]]:
+            say("PROBLEM", "limit: call %d was refused, but sent on all the same" % c["n"])
+    if stopped(main[-1]) and all(map(good, main[:-1])):
+        say("ok", "limit: dust-main is stopped after %d calls, and the refused one was not sent on" % (len(main) - 1))
     elif all(map(good, main)):
         say("PROBLEM", "limit: %d calls went through" % len(main))
     else:
         say("unknown", "limit: the calls to dust-main got %s" % ", ".join("status %d" % c["status"] for c in main))
-    fine = good(second[0])
-    say("ok" if fine else "PROBLEM", "limit: dust-second %s" % ("still works" if fine else "does not work any more (status %d)" % second[0]["status"]))
-    if fine:
-        say("seen", "an answer without a token count: %s" % ("it is not counted" if good(second[1]) else "it counts, the next call was refused" if second[1]["status"] == 429 else "not clear, status %d" % second[1]["status"]))
+    if good(second[0]):
+        say("ok", "limit: dust-second still works")
+    else:
+        say("PROBLEM" if stopped(second[0]) else "unknown", "limit: it is not shown that dust-second still works (status %d)" % second[0]["status"])
+        return
+    if good(second[1]):   # neither of the two shows how many tokens were counted
+        say("seen", "after an answer without a token count the next call was answered")
+    elif stopped(second[1]):
+        say("seen", "after an answer without a token count the next call was refused")
+    else:
+        say("unknown", "after an answer without a token count the next call got status %d and arrived %d times" % (second[1]["status"], len(found[second[1]["n"]])))
 
 
-def judge_key(say, calls, found, good, lines, port):
+def judge_key(say, calls, found, played, good, lines, since, port):
+    before = merge(lines[:since])[0]
+    if not [a for a in before if a["key"] == "first" and a.get("outcome", {}).get("status") == 200]:   # only dust-main ever had it
+        say("unknown", "changed key: the log shows no call with the old key, so a change is not shown")
     if not good(calls[1]):
-        say("PROBLEM", "changed key: the second call got status %d" % calls[1]["status"])
+        say("PROBLEM" if calls[1]["status"] else "unknown", "changed key: the second call got status %d" % calls[1]["status"])
+    elif found[1][0]["key"] == found[2][0]["key"] == "second":
+        say("ok", "changed key: the gateway uses the new one")
 
 
 def read(path):
@@ -231,11 +279,12 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "call" and argv[1] in PLANS:
         call(argv[1], lambda line: print(json.dumps(line), flush=True), pause=float(os.environ.get("PAUSE", "2")))
         return 0
-    if len(argv) >= 4 and argv[0] == "judge" and argv[1] in PLANS and all(re.fullmatch(r"(dust-main|dust-second)=(first|second)|port=(unknown-authority|other-name)", a) for a in argv[4:]):
-        more = dict(a.split("=") for a in argv[4:])
-        port = more.pop("port", None)
+    more = dict(a.split("=", 1) for a in argv[4:] if re.fullmatch(r"since=\d{1,6}|port=(unknown-authority|other-name)|dust-main=second", a))
+    if len(argv) >= 5 and argv[0] == "judge" and argv[1] in PLANS and len(more) == len(argv[4:]) and "since" in more and (argv[1] == "tls") == ("port" in more) \
+            and (argv[1] != "key" or MAIN in more):
+        since, port = int(more.pop("since")), more.pop("port", None)
         try:
-            out = judge(argv[1], read(argv[2]), read(argv[3]), more, port)
+            out = judge(argv[1], read(argv[2]), read(argv[3]), since, more, port)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:   # its text could hold a line of the log
             out = ["unknown: the calls or the log cannot be read (%s)" % type(error).__name__]
         print("\n".join(out))

@@ -325,7 +325,7 @@ class Gateway:
             return 503, "", b"{}"
         if model not in self.ports:
             if fault != "any model":
-                return 404, "", b"{}"
+                return {"drops errors": 0, "calls errors 201": 201}.get(fault, 404), "", b"{}"
             model = "dust-main"
         if self.limit is not None and self.used.get(model, 0) >= self.limit:
             if fault == "sends refused calls":
@@ -355,8 +355,10 @@ class Gateway:
             self.out(port, key, data, m.LANDED)
         if fault == "sorts arguments":
             answer = answer.replace(b'\\"b\\": 3, \\"a\\": 2', b'\\"a\\": 2, \\"b\\": 3')
-        if status != 200 and fault == "hides errors":
-            status, answer = 200, json.dumps(m.answer({"content": "OK."})).encode()
+        if status != 200 and fault in ("hides errors", "calls errors 201"):
+            status, answer = 200 if fault == "hides errors" else 201, json.dumps(m.answer({"content": "OK."})).encode()
+        if status != 200 and fault == "drops errors":
+            status, headers, answer = 0, "", b""
         if status == 200 and b"usage" in answer:
             self.used[model] = self.used.get(model, 0) + json.loads(answer)["usage"]["total_tokens"]
         elif fault == "guesses tokens":
@@ -379,8 +381,8 @@ class Trial(WithService):
         with mock.patch.dict(g.PLANS, plans):
             g.call(plan, said.append, gateway, 0)
             time.sleep(0.3)
-            out = g.judge(plan, said, list(self.lines), **more)
-        self.said, self.now = said, list(self.lines)
+            out = g.judge(plan, said, list(self.lines), before, **more)
+        self.said, self.now, self.since = said, list(self.lines), before
         self.assertFalse("SECRET" in json.dumps(said) + "".join(out), "a key is in the output")
         return out
 
@@ -399,21 +401,33 @@ class Trial(WithService):
             self.assertIn(text, seen)
 
     def test_every_fault_is_found(self):
-        self.assertEqual(["gateway key: it went out to the model service"], self.verdicts(self.trial("key", Gateway(self, "key in the body")), "PROBLEM"))
+        self.assertEqual(["gateway key: it went out to the model service"], self.verdicts(self.trial("limit", Gateway(self, "key in the body", 10)), "PROBLEM"))
         self.lines.clear()
         self.service.lines = self.service.arrivals = 0
         self.service.write("ready")
         for fault in ("down", "changes messages", "drops tools"):   # not even the control works
             out = self.trial("calls", Gateway(self, fault))
-            self.assertEqual(1, len(out), out)
-            self.assertIn("unknown: control: the first call must work", out[0])
-        for fault, text in (("own key", "gateway key: it went out"), ("both keys", "gateway key: it went out"), ("changes one", "arrivals: 1 fit no call"), ("one key for both", "key of dust-second: call 2 came with the key first"),
-                            ("retries", "status-503: it arrived 2 times"), ("retries 429", "status-429: it arrived 2 times"), ("follows", "redirect: the gateway followed it"),
+            self.assertEqual(1 if fault == "down" else 2, len(out), out)
+            self.assertIn("unknown: control: the first call must work", out[-1])
+        for fault, text in (("own key", "gateway key: it went out"), ("both keys", "gateway key: it went out"), ("changes one", "arrivals: 1 fit no call"), ("one key for both", "key of dust-second: call 2 did not come with the key second"),
+                            ("retries", "status-503: call 10 arrived 2 times"), ("retries 429", "status-429: call 8 arrived 2 times"), ("follows", "redirect: the gateway followed it"),
                             ("asks there and hides it", "redirect: the gateway followed it"), ("sorts arguments", "tool: it arrived once, unchanged, but what came back is wrong"),
-                            ("hides errors", "status-401: it arrived once, unchanged, but"), ("cuts", "large: it arrived 0 times"), ("any model", "unknown model: it was answered"),
-                            ("down later", "dust-second, ok: it arrived 0 times")):
+                            ("hides errors", "status-401: it arrived once, unchanged, but"), ("cuts", "large: it did not arrive"), ("any model", "unknown model: it was answered"),
+                            ("down later", "dust-second, ok: it did not arrive"), ("calls errors 201", "status-503: it arrived once, unchanged, but"), ("calls errors 201", "unknown model: it was answered")):
             out = self.trial("calls", Gateway(self, fault))
             self.assertIn(text, "\n".join(self.verdicts(out, "PROBLEM")), fault)
+
+    def test_an_error_that_did_not_take_place(self):
+        """The service itself must have sent each error, and its caller must have got an answer."""
+        out = self.trial("calls", Gateway(self, "drops errors"))
+        self.assertEqual([], self.verdicts(out, "PROBLEM"))
+        unknown = self.verdicts(out, "unknown")
+        self.assertEqual(8, len(unknown), unknown)   # six errors, the redirect, the unknown model
+        play = m.play
+        with mock.patch.object(m, "play", lambda case, key: (404, {}, 0) if case == "redirect" or case.startswith("status") else play(case, key)):
+            unknown = self.verdicts(self.trial("calls", Gateway(self)), "unknown")
+        self.assertIn("dust-main, redirect: the service did not send status 307, so this case did not take place", unknown)
+        self.assertEqual(6, len(unknown), "all but status-404")
 
     def test_a_certificate(self):
         for port in ("unknown-authority", "other-name"):
@@ -421,56 +435,109 @@ class Trial(WithService):
             gateway.ports["dust-main"] = port
             out = self.trial("tls", gateway, port=port)
             self.assertEqual([], self.bad(out), out)
-            self.assertIn("certificate, %s: the gateway refused it, and no request arrived" % port, self.verdicts(out, "ok"))
+            self.assertIn("certificate, %s: the gateway ended the connection with " % port, "".join(self.verdicts(out, "ok")))
+            said, lines, since = self.said, self.now, self.since
+            judge = lambda log, port=port, said=said: self.bad(g.judge("tls", said, [{**x, "n": i} for i, x in enumerate(log)], since, port=port))
+            self.assertEqual([], judge(lines))
             other = "other-name" if port == "unknown-authority" else "unknown-authority"
-            self.assertIn("? certificate, %s: no request arrived, but" % other, "".join(self.bad(g.judge("tls", self.said, self.now, port=other))))
-            self.assertIn("? certificate: port=", "".join(self.bad(g.judge("tls", self.said, self.now))))
-            cut = [x for x in self.now if "ALERT" not in x.get("reason", "")]   # the refusal is not in the log
-            self.assertIn("proves nothing", "".join(self.bad(g.judge("tls", self.said, [{**x, "n": i} for i, x in enumerate(cut)], port=port))))
-        last = [*self.said[:3], {**self.said[3], "status": 503, "says": "nothing"}, self.said[4]]
-        self.assertIn("? control: the last call must work too. Status 503", self.bad(g.judge("tls", last, self.now, port=port)))
+            self.assertIn("? certificate, %s: no request arrived, but between the controls the log shows no connection" % other, "".join(judge(lines, other)))
+            self.assertIn("? certificate: port=", "".join(judge(lines, None)))
+            alert = [x for x in lines[since:] if "ALERT" in x.get("reason", "")]
+            rest = [x for x in lines if x not in alert]
+            self.assertIn("proves nothing", "".join(judge(rest)), "the refusal is not in the log")
+            self.assertIn("proves nothing", "".join(judge(rest + alert)), "it came after the last control")
+            self.assertIn("proves nothing", "".join(judge(rest[:since] + alert + rest[since:])), "it came before the first control")
+            at = lines.index(alert[0])
+            for more in ({**alert[0], "reason": "TimeoutError"}, {**alert[0], "how": "ended without a request"}, {**alert[0], "reason": "SSLV3_ALERT_HANDSHAKE_FAILURE"}):
+                self.assertIn("connections that ended in another way", "".join(judge(lines[:at] + [more] + lines[at:])))
+            last = [*said[:3], {**said[3], "status": 503, "says": "nothing"}, said[4]]
+            self.assertIn("? control: the last call must work too. Status 503", judge(lines, said=last))
+            made_up = [*said[:2], {**said[2], "status": 201}, *said[3:]]   # answered by the gateway itself
+            self.assertIn("certificate, %s: the call was answered" % port, judge(lines, said=made_up))
+            moved = [{**x, "port": other} if x["what"] == "arrival" and x["n"] >= since else x for x in lines]   # controls at another port
+            self.assertTrue(judge(moved)[-1].startswith("? control: the first call must work"))
+        # the call to dust-main arrived, at whatever port, and its caller got an error
+        gateway.ports["dust-main"] = "right"
+        self.trial("tls", gateway, port="other-name")
+        said = [*self.said[:2], {**self.said[2], "status": 503, "says": "nothing"}, *self.said[3:]]
+        self.assertIn("certificate, other-name: the call was sent", self.bad(g.judge("tls", said, self.now, self.since, port="other-name")))
         self.strict = ssl._create_unverified_context()   # a gateway that does not look
         gateway.ports["dust-main"] = "other-name"
         out = "\n".join(self.verdicts(self.trial("tls", gateway, port="other-name"), "PROBLEM"))
         self.assertIn("1 requests came to a port whose certificate must be refused", out)
-        self.assertIn("certificate, other-name: the call was answered", out)
+        self.assertIn("certificate, other-name: the call was sent", out)
 
     def test_the_token_limit(self):
         out = self.trial("limit", Gateway(self, limit=10))
         self.assertEqual([], self.bad(out))
         self.assertIn("limit: dust-main is stopped after 1 calls, and the refused one was not sent on", self.verdicts(out, "ok"))
-        self.assertIn("an answer without a token count: it is not counted", self.verdicts(out, "seen"))
-        self.assertIn("an answer without a token count: it counts, the next call was refused", self.verdicts(self.trial("limit", Gateway(self, "guesses tokens", 10)), "seen"))
+        self.assertIn("after an answer without a token count the next call was answered", self.verdicts(out, "seen"))
+        said, lines, since = self.said, self.now, self.since
+        last, lost = said[4], [*said[:4], {**said[4], "status": 0, "says": "nothing"}, said[5]]
+        self.assertIn("? after an answer without a token count the next call got status 0 and arrived 1 times", self.bad(g.judge("limit", lost, lines, since)))
+        at = next(i for i, x in enumerate(lines) if x.get("checksum") == last["checksum"])
+        only = [{**x, "n": i} for i, x in enumerate(lines[:at - 1])]   # it never arrived
+        self.assertIn("? after an answer without a token count the next call got status 0 and arrived 0 times", self.bad(g.judge("limit", lost, only, since)))
+        refused = [*said[:4], {**last, "status": 429, "says": "other"}, said[5]]
+        self.assertIn("limit: call 4 was refused, but sent on all the same", self.bad(g.judge("limit", refused, lines, since)))
+        twice = [*lines, {**lines[at - 1], "n": len(lines), "id": 99}, {**lines[at], "n": len(lines) + 1, "id": 99}]
+        self.assertIn("dust-second, ok: call 4 arrived 2 times, not once", self.bad(g.judge("limit", said, twice, since)))
+        self.assertIn("after an answer without a token count the next call was refused", self.verdicts(self.trial("limit", Gateway(self, "guesses tokens", 10)), "seen"))
         self.assertIn("limit: 6 calls went through", self.bad(self.trial("limit", Gateway(self))))
-        self.assertIn("limit: the refused call was sent on all the same", self.bad(self.trial("limit", Gateway(self, "sends refused calls", 10))))
+        self.assertIn("limit: call 2 was refused, but sent on all the same", self.bad(self.trial("limit", Gateway(self, "sends refused calls", 10))))
         both = Gateway(self, limit=10)
         both.used["dust-second"] = 10
-        self.assertIn("limit: dust-second does not work any more (status 429)", self.bad(self.trial("limit", both)))
+        self.assertIn("limit: it is not shown that dust-second still works (status 429)", self.bad(self.trial("limit", both)))
         self.assertTrue([x for x in self.bad(self.trial("limit", Gateway(self, "down later", 10))) if x.startswith("? limit: the calls to dust-main got")])
 
     def test_a_changed_key(self):
-        gateway = Gateway(self)
-        self.assertEqual([], self.bad(self.trial("key", gateway)))
-        self.assertIn("key of dust-main: call 1 came with the key first, not with second", self.bad(self.trial("key", gateway, keys={"dust-main": "second"})))
-        self.assertIn("redirect: the gateway followed it", self.bad(g.judge("key", [*self.said[:2], {**self.said[2], "says": "landed"}, self.said[3]], self.now)))
+        gateway, new = Gateway(self), {"dust-main": "second"}
         gateway.keys["dust-main"] = "second"
-        self.assertEqual([], self.bad(self.trial("key", gateway, keys={"dust-main": "second"})))
-        self.assertIn("changed key: the second call got status 503", self.bad(self.trial("key", Gateway(self, "down later"))))
+        self.assertEqual(["? changed key: the log shows no call with the old key, so a change is not shown"], self.bad(self.trial("key", gateway, keys=new)))
+        gateway.keys["dust-main"] = "first"
+        self.assertIn("key of dust-main: call 1 did not come with the key second", self.bad(self.trial("key", gateway, keys=new)))
+        gateway.keys["dust-main"] = "second"
+        out = self.trial("key", gateway, keys=new)
+        self.assertEqual([], self.bad(out))
+        self.assertIn("changed key: the gateway uses the new one", self.verdicts(out, "ok"))
+        judge = lambda said: self.bad(g.judge("key", said, self.now, self.since, new))
+        self.assertIn("redirect: the gateway followed it", judge([*self.said[:2], {**self.said[2], "says": "landed"}, self.said[3]]))
+        self.assertIn("? changed key: the second call got status 0", judge([*self.said[:2], {**self.said[2], "status": 0}, self.said[3]]))
+        later = Gateway(self, "down later")
+        later.keys["dust-main"] = "second"
+        self.assertIn("changed key: the second call got status 503", self.bad(self.trial("key", later, keys=new)))
+
+    def test_a_first_try_that_was_changed(self):
+        """The gateway changes the first call, and sends it again as it was. Only the place in the log shows the first try."""
+        gateway = Gateway(self)
+
+        def send(body):
+            if not gateway.calls:
+                gateway.out("right", KEYS["first"], json.dumps({**body, "messages": body["messages"][1:]}))
+            return gateway(body)
+
+        self.assertIn("arrivals: 1 fit no call, so something was changed or sent on the way", self.bad(self.trial("limit", send)))
 
     def test_what_is_not_complete_proves_nothing(self):
-        self.trial("key", Gateway(self))
+        self.trial("tls", Gateway(self), port="other-name")
         said, lines = self.said, self.now
-        self.assertEqual([], self.bad(g.judge("key", said, lines)))
-        for calls in ([], said[:-1], said[1:], said[:2] + said[3:], said[:1] + said[2:], [{**said[0], "plan": "tls"}] + said[1:], said[:2] + [{**said[2], "case": "slow-1"}] + said[3:], said[:-1] + [{"what": "end", "calls": 3}]):
-            self.assertIn("unknown: calls: ", g.judge("key", calls, lines)[0])
-        self.assertIn("unknown: calls: ", g.judge("tls", said, lines)[0])
+        judge = lambda said=said, lines=lines, since=1, plan="tls": g.judge(plan, said, lines, since, port="other-name")[0]
+        for calls in ([], said[:-1], said[1:], said[:2] + said[3:], said[:1] + said[2:], [{**said[0], "plan": "key"}] + said[1:], said[:2] + [{**said[2], "case": "slow-1"}] + said[3:], said[:-1] + [{"what": "end", "calls": 4}]):
+            self.assertIn("unknown: calls: ", judge(calls))
+        self.assertIn("unknown: calls: ", judge(plan="key"))
         for log in ([], lines[1:], lines[:2] + lines[3:], lines + [{"n": len(lines), "what": "fault", "port": "right", "how": "x"}]):
-            self.assertIn("unknown: log of the service: it is not complete", g.judge("key", said, log)[0])
+            self.assertIn("unknown: log of the service: it is not complete", judge(lines=log))
+        for since in (0, len(lines) + 1):
+            self.assertIn("unknown: log of the service: since=", judge(since=since))
+        self.assertIn("arrived 0 times", judge(since=len(lines)))
 
     def test_the_program(self):
         """Straight to the service, as if it was the gateway: every call comes with the key of the caller."""
-        env = {"GATEWAY": "https://localhost:%d" % self.service.servers["right"].server_address[1], "KEY": self.dir + "/keys/first", "CA": self.dir + "/right/tls.crt", "PATH": os.environ["PATH"], "PAUSE": "0"}
+        env = {"GATEWAY": "https://localhost:%d" % self.service.servers["right"].server_address[1], "KEY": self.dir + "/keys/second", "CA": self.dir + "/right/tls.crt", "PATH": os.environ["PATH"], "PAUSE": "0"}
         run = lambda *a, **e: subprocess.run([sys.executable, "-I", HERE + "/trial/gateway_check.py", *a], env={**env, **e}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.call("ok")
+        time.sleep(0.3)
+        since, new = "since=%d" % len(self.lines), "dust-main=second"
         done = run("call", "key")
         self.assertEqual(0, done.returncode, done.stdout)
         time.sleep(0.3)
@@ -479,17 +546,20 @@ class Trial(WithService):
                 f.write(text)
         judge = lambda *a: (lambda r: (r.returncode, r.stdout.split(":")[0]))(run("judge", *a))
         calls, log = self.dir + "/calls", self.dir + "/log"
-        self.assertEqual((0, "ok"), judge("key", calls, log))
-        self.assertEqual((1, "PROBLEM"), judge("key", calls, log, "dust-main=second"))
-        self.assertEqual((2, "unknown"), judge("tls", calls, log, "port=other-name"))
-        self.assertEqual((2, "unknown"), judge("key", self.dir + "/half", log))
-        self.assertEqual((2, "unknown"), judge("key", calls, self.dir + "/missing"))
-        for wrong in ((), ("call",), ("call", "x"), ("judge", "key", calls), ("judge", "key", calls, log, "port=right")):
+        self.assertEqual((0, "ok"), judge("key", calls, log, since, new))
+        with open(self.dir + "/old", "w") as f:
+            f.write("".join(json.dumps({**x, "key": "first"} if "key" in x else x) + "\n" for x in list(self.lines)))
+        self.assertEqual((1, "PROBLEM"), judge("key", calls, self.dir + "/old", since, new))
+        self.assertEqual((2, "unknown"), judge("tls", calls, log, since, "port=other-name"))
+        self.assertEqual((2, "unknown"), judge("key", self.dir + "/half", log, since, new))
+        self.assertEqual((2, "unknown"), judge("key", calls, self.dir + "/missing", since, new))
+        for wrong in ((), ("call",), ("call", "x"), ("judge", "key", calls), ("judge", "key", calls, log), ("judge", "key", calls, log, since), ("judge", "key", calls, log, new), ("judge", "tls", calls, log, since),
+                      ("judge", "limit", calls, log, since, "port=other-name"), ("judge", "tls", calls, log, since, "port=right"), ("judge", "key", calls, log, since, "dust-main=first")):
             self.assertEqual(3, run(*wrong).returncode, wrong)
         refused = run("call", "key", CA=self.dir + "/other-name/tls.crt")   # not the authority of this address
         self.assertEqual([0, 0], [json.loads(x)["status"] for x in refused.stdout.splitlines()[1:-1]])
         self.assertFalse("SECRET" in done.stdout + refused.stdout, "a key is in the output")
-        with contextlib.suppress(OSError), mock.patch.dict(os.environ, {**env, "GATEWAY": "http://localhost:1"}):
+        with mock.patch.dict(os.environ, {**env, "GATEWAY": "http://localhost:1"}):
             self.assertRaises(ValueError, g.post, {})
 
 
