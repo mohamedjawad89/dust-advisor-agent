@@ -344,11 +344,12 @@ class Chart(unittest.TestCase):
                     os.chmod(d + "/" + name, 0o755)
                 code = 1 if busy == "error" else 0
                 with open(d + "/state.json", "w") as f:
-                    json.dump([["get clusterrolebinding", 0, "2026-01-01T00:00:00Z"], ["get application", code, {"": "/Failed", "waiting": "{}/Succeeded", "Terminating": "/Terminating"}.get(busy, "/Running")],
+                    json.dump([["get clusterrolebinding", 0, "2026-01-01T00:00:00Z"], ["get application", code, {"": "/Failed", "waiting": '{"secret":"SENTINEL"}/Succeeded', "Terminating": "/Terminating"}.get(busy, "/Running")],
                                ["get jobs", code, "1" if busy else ""]], f)
                 r = subprocess.run(["bash", "-c", script], env={"PATH": d + ":/usr/bin:/bin"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
                 with open(d + "/calls") as f:
                     deleted = [json.loads(line)["args"].split()[2] for line in f if '"delete ' in line]
+                self.assertNotIn("SENTINEL", r.stdout)
                 self.assertEqual((0, ["dust-installer-" + n for n in gone]), (r.returncode, deleted), (age, busy, r.stdout))
 
     def test_a_job_uses_only_the_named_commit(self):
@@ -383,8 +384,9 @@ class Operators(unittest.TestCase):
     """scripts/ensure-operators.py with a fake oc."""
     PIN = "rhods-operator.3.5.4"
 
-    def run_it(self, channel=(PIN,), subs=(), csvs=(), live=PIN, catalog=0, plans=None):
-        """subs and csvs: what is there before. live: the version the cluster reports after the start."""
+    def run_it(self, channel=(PIN,), subs=(), csvs=(), live=PIN, catalog=0, plans=None, before=None, namespaces="default"):
+        """subs and csvs: what is there before. live: the version the cluster reports after the start.
+        plans: the InstallPlans; before: those there before, when they differ."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         for name in ("oc", "sleep"):
@@ -395,8 +397,8 @@ class Operators(unittest.TestCase):
         offers = {"metadata": {"name": "rhods-operator"}, "status": {"channels": [{"name": "stable-3.x", "entries": [{"name": n} for n in channel]}]}}
         plans = plans or [self.plan(4), self.plan(5)]
         with open(d + "/state.json", "w") as f:
-            json.dump([["get packagemanifests", catalog, lst([offers])], ["get ns", 0, "default"], ["get subscriptions.* -A", 0, lst(subs)],
-                       ["get clusterserviceversions.* -A", 0, lst(csvs)], ["-A", 0, lst([])],
+            json.dump([["get packagemanifests", catalog, lst([offers])], ["get ns", 0, namespaces], ["get subscriptions.* -A", 0, lst(subs)],
+                       ["get clusterserviceversions.* -A", 0, lst(csvs)], ["get installplans.* -A", 0, lst(plans if before is None else before)], ["-A", 0, lst([])],
                        # after the start: no version at first, so that a plan is approved, then the live one
                        ["get subscriptions", 0, lst([self.sub(live)])], ["get installplans", 0, lst(plans)], ["get csv", 0, "Succeeded"]], f)
         with open(os.path.join(ROOT, "gitops/bootstrap/operators/rhoai.yaml")) as f:
@@ -406,8 +408,8 @@ class Operators(unittest.TestCase):
         with open(d + "/calls") as f:
             return r, [json.loads(line)["args"] for line in f]
 
-    def plan(self, n, approved=False, phase="RequiresApproval"):
-        return {"metadata": {"name": "p%d" % n}, "spec": {"approved": approved, "clusterServiceVersionNames": ["rhods-operator.3.5.%d" % n]}, "status": {"phase": phase}}
+    def plan(self, n, approved=False, phase="RequiresApproval", ns="redhat-ods-operator"):
+        return {"metadata": {"name": "p%d" % n, "namespace": ns}, "spec": {"approved": approved, "clusterServiceVersionNames": ["rhods-operator.3.5.%d" % n]}, "status": {"phase": phase}}
 
     def upgrade(self, plan="p5"):   # 3.5.4 runs, the Subscription names 3.5.5
         s = self.sub(self.PIN)
@@ -430,7 +432,7 @@ class Operators(unittest.TestCase):
             self.assertEqual(1, r.returncode, r.stdout)
             self.assertIn("is being changed to rhods-operator.3.5.5", r.stdout)
             self.assertFalse(any(c.startswith(("apply", "patch")) for c in calls))
-            r, _ = self.run_it(plans=plans)                    # appears while this run waits
+            r, _ = self.run_it(plans=plans, before=[])         # appears while this run waits
             self.assertEqual(1, r.returncode, r.stdout)
             self.assertIn("being changed to it, not " + self.PIN, r.stdout)
         # not named by the Subscription yet, and a plan that is gone
@@ -438,6 +440,31 @@ class Operators(unittest.TestCase):
         self.assertEqual(1, r.returncode, r.stdout)
         r, _ = self.run_it(subs=[self.upgrade("p9")], plans=[self.plan(4, True, "Complete")])
         self.assertEqual(1, r.returncode, r.stdout)
+
+    def csv(self, name, phase="Succeeded", labels=("operators.coreos.com/rhods-operator.x",)):
+        return {"metadata": {"name": name, "namespace": "redhat-ods-operator", "labels": dict.fromkeys(labels, "")}, "status": {"phase": phase}}
+
+    def test_an_upgrade_without_a_subscription_is_an_error(self):
+        both = "default redhat-ods-operator"
+        for phase in ("", "Planning", "Installing"):
+            for ns in ("redhat-ods-operator", "elsewhere"):
+                for csvs in ((self.csv(self.PIN),), ()):   # the right version runs, or only the namespace is there
+                    r, calls = self.run_it(csvs=csvs, plans=[self.plan(4, True, "Complete"), self.plan(5, True, phase, ns)], namespaces=both)
+                    self.assertEqual(1, r.returncode, r.stdout)
+                    self.assertIn("is being installed as rhods-operator.3.5.5, without a Subscription", r.stdout)
+                    self.assertFalse(any(c.startswith(("apply", "patch", "delete")) for c in calls))
+        # the plan has ended, but the newer version is on its way next to the right one
+        for labels in ((), ("operators.coreos.com/rhods-operator.x",)):
+            r, calls = self.run_it(csvs=[self.csv(self.PIN), self.csv("rhods-operator.3.5.5", "Installing", labels)], plans=[self.plan(5, True, "Complete")], namespaces=both)
+            self.assertEqual(1, r.returncode, r.stdout)
+            self.assertFalse(any(c.startswith(("apply", "patch", "delete")) for c in calls))
+        # an ended plan, one that is only offered and the plan of another operator change nothing
+        other = self.plan(9, True, "Installing")
+        other["spec"]["clusterServiceVersionNames"] = ["other-operator.1.0.0"]
+        r, calls = self.run_it(csvs=[self.csv(self.PIN)], plans=[self.plan(3, True, "Complete"), self.plan(5), other], namespaces=both)
+        self.assertEqual(0, r.returncode, r.stdout)
+        self.assertIn("operators ready: 1 of 1", r.stdout)
+        self.assertFalse(any(c.startswith(("apply", "patch", "delete")) for c in calls))
 
     def test_an_older_upgrade_is_history(self):
         r, _ = self.run_it(subs=[self.sub(self.PIN)], plans=[self.plan(3, True, "Complete"), self.plan(4, True, "Complete")])
@@ -465,7 +492,7 @@ class Operators(unittest.TestCase):
         self.assertFalse(any(c.startswith("patch") for c in calls))
 
     def test_what_stops_before_any_change(self):
-        csv = lambda name, phase="Succeeded": {"metadata": {"name": name, "namespace": "x", "labels": {"operators.coreos.com/rhods-operator.x": ""}}, "status": {"phase": phase}}
+        csv = self.csv
         for kw, message in ((dict(channel=["rhods-operator.3.5.5"]), "does not offer rhods-operator.3.5.4. It offers: rhods-operator.3.5.5"),
                             (dict(catalog=1), "cannot be read"),
                             (dict(subs=[self.sub("rhods-operator.3.5.5")]), "as rhods-operator.3.5.5. This demo needs"),

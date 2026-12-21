@@ -46,8 +46,13 @@ def offered(sub):
     return [e["name"] for e in channel.get("entries", [])]
 
 
+def same_operator(a, b):
+    return a.split(".")[0] == b.split(".")[0]
+
+
 def other_version(sub, pin, plans):
-    """The other version this operator is on its way to, or None. One that is only offered, not approved, is no problem."""
+    """The other version this operator is on its way to, or None. One that is only offered, not approved, is no problem.
+    Without a Subscription (sub is {}) every approved plan that has not ended counts."""
     st = sub.get("status", {})
     ref = (st.get("installPlanRef") or {}).get("name")
     current = st.get("currentCSV")
@@ -57,9 +62,9 @@ def other_version(sub, pin, plans):
         if not p["spec"].get("approved"):
             continue
         ended = p.get("status", {}).get("phase") in ("Complete", "Failed")
-        if p["metadata"]["name"] == ref or not ended:   # an ended plan that the Subscription no longer names is history
+        if (ref and p["metadata"]["name"] == ref) or not ended:   # an ended plan that no Subscription names is history
             for name in p["spec"].get("clusterServiceVersionNames", []):
-                if name != pin and name.split(".")[0] == pin.split(".")[0]:
+                if name != pin and same_operator(name, pin):
                     return name
     return None
 
@@ -71,10 +76,12 @@ def main():
     subs = items("subscriptions.operators.coreos.com")
     # copied CSVs (one per namespace for AllNamespaces operators) are filtered by the API server: hundreds of MB
     csvs = items("clusterserviceversions.operators.coreos.com", "-l", "!olm.copiedFrom")
+    # of every namespace: a plan can be at work without a Subscription, and in another namespace than the wanted one
+    all_plans = items("installplans.operators.coreos.com")
     og_ns = by_ns("operatorgroups.operators.coreos.com")
     namespaces = set(oc("get", "ns", "-o", "jsonpath={.items[*].metadata.name}").split())
 
-    plan, problems = {}, []   # package -> (namespace, version, Subscription to create or None)
+    plan, problems, found = {}, [], 0   # plan: package -> (namespace, version, Subscription to create or None)
     for want in subs_wanted:
         spec, ns = want["spec"], want["metadata"]["namespace"]
         pkg, pin = spec["name"], spec.get("startingCSV")
@@ -82,11 +89,14 @@ def main():
             problems.append(f"{pkg}: no fixed version in the Subscription")
             continue
         have = next((s for s in subs if s["spec"]["name"] == pkg), None)
-        csv = next((c for c in csvs if any(k.startswith(f"operators.coreos.com/{pkg}.") for k in c["metadata"].get("labels", {}))), None)
+        mine = [c for c in csvs if same_operator(c["metadata"]["name"], pin)
+                or any(k.startswith(f"operators.coreos.com/{pkg}.") for k in c["metadata"].get("labels", {}))]
+        csv = next((c for c in mine if c["metadata"]["name"] != pin), mine[0] if mine else None)   # another version counts first
+        coming = None if have else other_version({}, pin, all_plans)
         if have:
             hns, st = have["metadata"]["namespace"], have.get("status", {})
             now = st.get("installedCSV") or have["spec"].get("startingCSV") or "a version it does not name"
-            coming = other_version(have, pin, items_in("installplans.operators.coreos.com", hns))
+            coming = other_version(have, pin, [p for p in all_plans if p["metadata"]["namespace"] == hns])
             if now == pin and coming:
                 problems.append(f"{pkg} in {hns} is being changed to {coming}. This demo needs {pin}. It is left as it is")
             elif now != pin:
@@ -98,10 +108,13 @@ def main():
                 if spec.get("config") and have["spec"].get("config") != spec["config"]:
                     print(f"  {pkg}: its settings differ from the ones this demo was written for; they are left as they are")
                 plan[pkg] = (hns, pin, None)
+        elif coming:
+            problems.append(f"{pkg} is being installed as {coming}, without a Subscription. This demo needs {pin}. It is left as it is")
         elif csv:
             name, phase = csv["metadata"]["name"], csv.get("status", {}).get("phase")
             if name == pin and phase == "Succeeded":
                 print(f"already there: {pkg} ({pin} in {csv['metadata']['namespace']}, without a Subscription)")
+                found += 1
             else:
                 problems.append(f"{pkg} is already in {csv['metadata']['namespace']} as {name} ({phase}). This demo needs {pin}. It is left as it is")
         else:
@@ -164,7 +177,7 @@ def main():
         time.sleep(30)
     for pkg, why in failed.items():
         print(f"FAILED: {pkg}: {why}  (oc get csv,subscription,installplan -n {plan[pkg][0]})")
-    print(f"operators ready: {len(done)} of {len(plan)}")
+    print(f"operators ready: {found + len(done)} of {found + len(plan)}")
     sys.exit(1 if failed else 0)
 
 

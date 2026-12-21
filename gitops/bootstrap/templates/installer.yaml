@@ -118,7 +118,7 @@ spec:
                     case "$busy" in ""|/|/Succeeded|/Failed|/Error) over=yes;; *) over="";; esac
                     if [ -n "$over" ] || [ "$age" -ge 14400 ]; then   # 4 hours, ADMIN_S in install.sh
                       oc delete clusterrolebinding "dust-installer-$b" --ignore-not-found || bad=1
-                    else echo "dust-installer-$b stays: $busy"; fi
+                    else echo "dust-installer-$b stays: the work is not over, or its state cannot be read"; fi
                   done
                   exit $bad
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
