@@ -126,6 +126,12 @@ const tests = {
     net.take('/api/view').answer(200, view('11:00')); await live;
     out.answer(200, Object.assign(view('07:00'), {fixed: true})); await late;
     assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['11:00', false]]);
+    // back to the live view that is already shown, while a look at another time is still out
+    const away = v.look(12), back = v.look(null);
+    await back;
+    assert.strictEqual(net.asked.length, 1, 'the live view on the page is not asked again');
+    net.take('/api/view?at=09%3A00').answer(200, Object.assign(view('09:00'), {fixed: true})); await away;
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['11:00', '11:00', '11:00'], 'the old look is not shown');
   },
 
   async 'a reset drops what was asked before it'() {

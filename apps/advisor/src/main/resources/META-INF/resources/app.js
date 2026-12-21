@@ -145,7 +145,8 @@
 
     async function view() {
       const key = want();
-      if (!key || key === st.shown || key === st.asking) return;
+      if (!key || key === st.asking) return;
+      if (key === st.shown) { if (st.asking) forget(); return; }   // back to what is shown: what is still out is no longer wanted
       const ticket = ++st.ticket, at = st.preview === null ? null : atStep(st.preview), epoch = st.session.snapshot.session_epoch;
       st.asking = key;
       const r = await io.call('/api/view' + (at ? '?at=' + encodeURIComponent(at) : ''));
