@@ -100,6 +100,47 @@ class InMemory(Safe):
         for k in ("scenario_id", "replay_time", "forecast_issue", "request_id"):
             self.refused("normal", "must not see the snapshot", system("The answer is for %s." % snapshot[k]))
 
+    def test_the_places_with_an_exception_let_nothing_else_through(self):
+        """The tool list, the text of an error, and the source of a value."""
+        snapshot = fake_endpoint.EXAMPLES[("flight_risk_score", '{"flight": "SND 214"}')]["request"]["snapshot"]
+        see = "must not see the snapshot"
+        error = lambda text: lambda b, p, n: edit_result(b, lambda c: c.update(error=text) if "error" in c else None)
+        result = lambda edit: lambda b, p, n: edit_result(b, lambda c: edit(c) if c.get("evidence") else None)
+        for k, v in dict(snapshot, first_evidence_id=1).items():
+            one = json.dumps({k: v})
+            for change in (lambda b, p, n: b["tools"][0]["function"].update(description=b["tools"][0]["function"]["description"] + one),
+                           lambda b, p, n: b["tools"][0]["function"].update(note=one), lambda b, p, n: b["tools"][0].update(note=one),
+                           lambda b, p, n: b["tools"][0]["function"].update(strict=one), lambda b, p, n: b["tools"].append(b["tools"][0])):
+                self.refused("normal", "the tools are not those", change)
+            for text in ("Rejected context " + one, "Rejected context " + json.dumps(one), "Rejected: %s=%s" % (k, v), "Rejected: %s %s" % (k, v),
+                         "Rejected " + json.dumps({"a": "x\n" + k}) if k != "replay_time" else "replay_time: 11:00", "Rejected " + one.replace("_", "\\u005f")):
+                self.refused("invalid-tool-call", see, error(text))
+            for edit in (lambda c: c.update(source={k: v}), lambda c: c.update(more={"source": {k: v}}), lambda c: c["evidence"][0].update(more={"source": {k: v}}),
+                         lambda c: c["evidence"][0]["source"].update({k: v}), lambda c: c["evidence"][0]["source"].update(more={k: v}), lambda c: c.update(error="Late " + one)):
+                self.refused("normal", see, result(edit))
+        self.refused("normal", see, result(lambda c: [e["source"].update(rule_version="1.0, replay at 11:00") for e in c["evidence"] if "rule_version" in e["source"]]))
+        self.refused("normal", see, result(lambda c: c.update(note="For " + snapshot["request_id"])))
+        for k in ("scenario_id", "replay_time", "forecast_issue", "request_id"):
+            self.refused("invalid-tool-call", see, error("Rejected for %s." % snapshot[k]))
+
+    def test_a_name_given_twice_hides_nothing(self):
+        def twice(b, p, n):
+            for m in tool_messages(b):
+                m["content"] = '{"evidence": [{"replay_time": "11:00"}], ' + m["content"][1:]
+        self.refused("normal", "the request is not valid", twice)
+
+        def arguments(b, p, n):
+            for c in b["messages"][1]["tool_calls"] if n == 2 else []:
+                c["function"]["arguments"] = '{"flight": "replay_time 11:00", ' + c["function"]["arguments"][1:]
+        self.refused("normal", "the history is not", arguments)
+
+    def test_errors_that_name_the_refused_argument_pass(self):
+        for text in ("arguments.replay_time: not allowed here", "Additional properties are not allowed ('replay_time' was unexpected)", 'unknown argument "replay_time"', "replay_time is not an argument of flight_risk_score."):
+            with dirty(lambda b, p, n: edit_result(b, lambda c: c.update(error=text) if "error" in c else None)):
+                self.assertEqual(run_case.run("invalid-tool-call", memory=True)[0], [], text)
+        with dirty(lambda b, p, n: [t["function"].update(strict=True) for t in b["tools"]]):
+            self.assertEqual(run_case.run("normal", memory=True)[0], [])
+
     def test_names_that_are_not_the_snapshot_pass(self):
         """Context the backend checked, provenance of a value, and an error about an argument the model made up."""
         seen = []

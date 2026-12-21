@@ -37,14 +37,14 @@ scripts/test/model-kit-test.sh InMemory Deadline         # only tests that need 
 
 A request the case does not expect gets a 400 with the reason, and the case fails. Each provider checks:
 
-- the path, the model from the settings, no streaming, and exactly the tools of `contracts/tools.json` with their arguments
+- the path, the model from the settings, no streaming, and exactly the tools of `contracts/tools.json`: names, descriptions word for word, and arguments. Only `strict` may be added
 - the question, word for word, as the first message after any system messages. Extra context belongs in a system message, which must not repeat the question. It may hold only values the backend has checked, and the kit cannot see whether it did
 - at the first request, the question alone. The second provider starts again and gets nothing from the first. Earlier questions are not sent: every question stands alone
 - after that, the conversation so far: the same call ids, names and arguments, and one tool message for each
 - after an answer the check rejected: that answer as an assistant message, then one user message with the reason
 - for a valid call, a JSON object whose `evidence` holds the values of that call, numbered from e1 in the order of the calls
 - for a call round with an invalid call, a JSON object with an `error` for every call, and no evidence
-- no key anywhere in the request, and no field of the snapshot: not in a system message, a tool message or a field of its own, also not nested or as JSON text. Allowed are the rule version in the `source` of a value, and an error that names a refused argument. The kit finds the names of the fields, and the sample scenario id, request id and full times. It cannot recognise "11:00" or "version 1.0" in a sentence
+- no key anywhere in the request, and no field of the snapshot: not in a system message, a tool message or a field of its own, also not nested or as JSON text. Two exceptions: the rule version in the `source` of a value in `evidence`, where the contract has it, and an error that gives the bare name of an argument it refuses, without a value. The kit finds the names of the fields, and the sample scenario id, request id and full times. In a tool result, full times are allowed, because results hold them. A JSON object that gives a name twice is refused. It cannot recognise "11:00" or "version 1.0" in a sentence
 
 A refused request does not use up the reply, so a correct one can follow.
 

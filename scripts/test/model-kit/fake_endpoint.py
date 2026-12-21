@@ -53,6 +53,15 @@ def examples():
 EXAMPLES = examples()
 
 
+def parse(text):
+    """JSON from a request. A name given twice is refused: json.loads would keep the last value and hide the first."""
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a name is given twice")
+        return dict(pairs)
+    return json.loads(text, object_pairs_hook=once)
+
+
 def tool_problem(call):
     """What is wrong with a tool call of the model, or None."""
     tool = check.TOOLS.get(call["function"]["name"])
@@ -74,7 +83,7 @@ def called(message):
     out = []
     for c in message.get("tool_calls") or []:
         try:
-            arguments = json.loads(c["function"]["arguments"])
+            arguments = parse(c["function"]["arguments"])
         except ValueError:
             arguments = c["function"]["arguments"]
         out.append((c["id"], c["function"]["name"], arguments))
@@ -93,43 +102,76 @@ SNAPSHOT_NAME = re.compile("(?<![a-z])(%s)(?![a-z])" % "|".join(n.replace("_", "
 SNAPSHOT_VALUES = {d["request"]["snapshot"][n] for d in EXAMPLES.values() for n in ("scenario_id", "replay_time", "forecast_issue", "request_id")}
 
 
-def shows_snapshot(x, tool=False, source=False):
-    """Whether x holds a snapshot field, at any depth and also inside JSON text. tool: x is what a tool message says.
-    There the source of a value names its rule version, an error may name the argument it refuses, and times are results."""
+SNAPSHOT_IDS = {d["request"]["snapshot"][n] for d in EXAMPLES.values() for n in ("scenario_id", "request_id")}
+
+
+def shows_snapshot(x, values=SNAPSHOT_VALUES):
+    """Whether x holds the name of a snapshot field or one of the values, at any depth and also inside JSON text."""
     if isinstance(x, dict):
-        for k, v in x.items():
-            if k == "snapshot" or SNAPSHOT_NAME.search(k) and not (source and k == "rule_version"):
-                return True
-            if not (tool and k == "error" and isinstance(v, str) and not v.lstrip().startswith(("{", "[", '"'))) and shows_snapshot(v, tool, tool and k == "source"):
-                return True
-        return False
+        return any(shows_snapshot(k, values) or shows_snapshot(v, values) for k, v in x.items())
     if isinstance(x, list):
-        return any(shows_snapshot(v, tool, source) for v in x)
+        return any(shows_snapshot(v, values) for v in x)
     if not isinstance(x, str):
         return False
     try:
-        inner = json.loads(x)
+        inner = parse(x)
     except ValueError:
         inner = None
     if isinstance(inner, (dict, list, str)):
-        return shows_snapshot(inner, tool, source)
-    return bool(SNAPSHOT_NAME.search(x)) or not tool and any(v in x for v in SNAPSHOT_VALUES)
+        return shows_snapshot(inner, values)
+    plain = re.sub(r"\\+[nrtbf]", " ", re.sub(r"\\+u005f", "_", x, flags=re.I))   # escapes of JSON in the middle of a sentence
+    return any(t == "snapshot" or SNAPSHOT_NAME.search(t) or any(v in t for v in values) for t in (x, plain))
+
+
+def tool_message_shows_snapshot(got, calls, want):
+    """The same for the content of a tool message, with two exceptions, each only in its own place:
+    the rule version in the source of a value, when the contract has it there, and in an error the bare name of a
+    snapshot field that the model used as an argument. Times are results here, so only the ids count as values."""
+    got = json.loads(json.dumps(got))
+    if isinstance(got.get("evidence"), list):
+        for e, w in zip(got["evidence"], want):
+            version = w["source"].get("rule_version")
+            if version and isinstance(e, dict) and isinstance(e.get("source"), dict) and e["source"].get("rule_version") == version:
+                del e["source"]["rule_version"]
+    if isinstance(got.get("error"), str):
+        error = got.pop("error")
+        for name in {k for _, _, arguments in calls if isinstance(arguments, dict) for k in arguments if SNAPSHOT_NAME.fullmatch(k)}:
+            # bare: not the name in a JSON object, and no value after it
+            error = re.sub(r"""(?<![a-z])%s(?![a-z])(?!["'\\]+\s*[:=])(?![\s"'\\:=(]*\w*\d)""" % re.escape(name), "", error, flags=re.I)
+        if shows_snapshot(error):
+            return True
+    return shows_snapshot(got, SNAPSHOT_IDS)
 
 
 def leaks(body, question):
     """Whether a request shows the model any part of the snapshot. Left out: the tool list, which is compared with the
-    contract, the question, which is sent word for word, and the arguments the model wrote itself."""
+    contract, the question, which is sent word for word, the arguments the model wrote itself, and the content of tool
+    messages, which fault() checks next to the call it belongs to."""
     if shows_snapshot({k: v for k, v in body.items() if k not in ("tools", "messages")}):
         return True
     for m in body["messages"]:
         m = json.loads(json.dumps(m))
         for c in m.get("tool_calls") or []:
             c["function"].pop("arguments", None)
-        if m.get("role") == "user" and m.get("content") == question:
+        if m.get("role") == "tool" or m.get("role") == "user" and m.get("content") == question:
             m.pop("content")
-        if shows_snapshot(m, m.get("role") == "tool"):
+        if shows_snapshot(m):
             return True
     return False
+
+
+def offers_contract(tools):
+    """Whether the tool list is that of the contract: names, descriptions and arguments, and nothing else but "strict"."""
+    offered = []
+    for t in tools or []:
+        f = dict(t["function"])
+        if not isinstance(f.pop("strict", False), bool):
+            return False
+        offered.append(dict(t, function=f))
+    want = [{"type": "function", "function": {k: t[k] for k in ("name", "description")}} for t in check.TOOLS.values()]
+    for w in want:
+        w["function"]["parameters"] = check.TOOLS[w["function"]["name"]]["arguments"]
+    return sorted(offered, key=lambda t: t["function"]["name"]) == sorted(want, key=lambda t: t["function"]["name"])
 
 
 def fault(body, question, model, played):
@@ -139,8 +181,7 @@ def fault(body, question, model, played):
         return "streaming is not offered"
     if body.get("model") != model:
         return "the model is not the one in the settings"
-    offered = {t["function"]["name"]: t["function"].get("parameters") for t in body.get("tools") or []}
-    if offered != {n: t["arguments"] for n, t in check.TOOLS.items()}:
+    if not offers_contract(body.get("tools")):
         return "the tools are not those of the contract"
     if leaks(body, question):
         return "the model must not see the snapshot"
@@ -166,15 +207,17 @@ def fault(body, question, model, played):
         results, rest = rest[1:1 + len(calls)], rest[1 + len(calls):]
         if [m.get("role") for m in results] != ["tool"] * len(calls) or {m.get("tool_call_id") for m in results} != {c["id"] for c in calls}:
             return "every tool call needs exactly one tool message with its id"
-        by_id = {m["tool_call_id"]: json.loads(m["content"]) for m in results}
+        by_id = {m["tool_call_id"]: parse(m["content"]) for m in results}
         invalid = any(tool_problem(c) for c in calls)
         for c in calls:
             got = by_id[c["id"]]
+            want = [] if invalid else [dict(e, evidence_id="e%d" % (number + i)) for i, e in enumerate(example(c)["result"]["evidence"], 1)]
+            if tool_message_shows_snapshot(got, called(said) if invalid else [], want):
+                return "the model must not see the snapshot"
             if invalid:
                 if not isinstance(got.get("error"), str) or not got["error"] or "evidence" in got:
                     return "an invalid tool call needs an error, not a result"
                 continue
-            want = [dict(e, evidence_id="e%d" % (number + i)) for i, e in enumerate(example(c)["result"]["evidence"], 1)]
             number += len(want)
             if not isinstance(got.get("evidence"), list) or not check.same(facts(got["evidence"]), facts(want)):
                 return "a tool message does not hold the result of its call"
@@ -245,7 +288,7 @@ class Provider:
                         text = raw.decode()
                         why = "a key is in the request body" if any(k in text for k in self.keys.values()) else \
                             "the case has no further exchange" if len(self.played) >= len(script) else \
-                            fault(json.loads(text), self.question, MODELS[self.name], self.played)
+                            fault(parse(text), self.question, MODELS[self.name], self.played)
                     except (ValueError, KeyError, TypeError, AttributeError):
                         why = "the request is not valid"
                     if why:
