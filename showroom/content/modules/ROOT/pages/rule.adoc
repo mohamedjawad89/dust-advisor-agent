@@ -5,7 +5,7 @@
 . Show the rule in Git: `rules/` in the repository, versions 1.0 and 1.1. The score is 0.9 × the worse end (visibility and gusts at departure or arrival) + 0.1 × the dust along the route. Green below 0.3, amber from 0.3, red from 0.6.
 . Move the slider to 11:00. The view is fixed at that time; the replay for everybody stays where it is. SND 118 (Madinah to Riyadh) is amber, 0.42.
 . Tick *Trial rule v1.1*. The same moment under the trial rule: SND 118 turns red, 0.64. SND 214 stays 0.98.
-. Press *Back to the replay*.
+. Press *Back to the replay*. *Play* and *Reset* also go back to rule 1.0 and the live clock.
 . Open OpenShift AI and show the model registry `dust-model-registry`.
 
 *Say:*

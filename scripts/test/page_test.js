@@ -85,7 +85,7 @@ function viewer() {
   vm.runInContext(APP, ctx);
   const v = ctx.Dust.viewer({
     call: net.call, session() {}, epoch() { seen.epochs++; },
-    view(model, alerts, fixed) { seen.views.push({clock: model.clock, fixed, alerts}); },
+    view(model, alerts, fixed) { seen.views.push({clock: model.clock, fixed, alerts, rule: model.rule}); },
     trouble(kind, text) { seen.trouble[kind] = text; }
   });
   return {v, net, seen};
@@ -139,14 +139,30 @@ const tests = {
     const poll = v.session(); net.take('/api/session').answer(200, session('11:00')); await settle();
     net.take('/api/view').answer(200, view('11:00')); await poll;
     const trial = v.compare('1.1');
-    net.take('/api/view?at=11%3A00&rule=1.1').answer(200, Object.assign(view('11:00'), {fixed: true})); await trial;
-    assert.deepStrictEqual(seen.views.map(x => x.fixed), [false, true]);
+    const ruled = Object.assign(view('11:00'), {fixed: true});
+    ruled.snapshot.rule_version = '1.1';
+    net.take('/api/view?at=11%3A00&rule=1.1').answer(200, ruled); await trial;
+    assert.deepStrictEqual(seen.views.map(x => [x.fixed, x.rule]), [[false, '1.0'], [true, '1.1']]);
     const at = v.look(12);
     net.take('/api/view?at=09%3A00&rule=1.1').answer(200, Object.assign(view('09:00'), {fixed: true})); await at;
     const back = v.back();
     assert.strictEqual(v.state().rule, null);
     net.take('/api/view').answer(200, view('11:00')); await back;
     assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['09:00', true], ['11:00', false]]);
+  },
+
+  async 'a reset goes back to the active rule and the live replay'() {
+    const {v, net, seen} = viewer();
+    const poll = v.session(); net.take('/api/session').answer(200, session('11:00')); await settle();
+    net.take('/api/view').answer(200, view('11:00')); await poll;
+    const trial = v.compare('1.1');
+    net.take('/api/view?at=11%3A00&rule=1.1').answer(200, Object.assign(view('11:00'), {fixed: true})); await trial;
+    const reset = v.reset(); await settle();
+    net.take('/api/reset').answer(200, {}); await settle();
+    net.take('/api/session').answer(200, session('06:00', 'two')); await settle();
+    net.take('/api/view').answer(200, view('06:00', 'two')); await reset;
+    assert.strictEqual(v.state().rule, null);
+    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['06:00', false]]);
   },
 
   async 'a reset drops what was asked before it'() {

@@ -176,7 +176,7 @@
       async reset() {
         forget();
         const r = await io.call('/api/reset', {session_epoch: st.session.snapshot.session_epoch});
-        if (r.status === 200) { st.preview = null; await session(); }
+        if (r.status === 200) { st.preview = null; st.rule = null; await session(); }
         return r;
       },
       state: () => ({session: st.session, preview: st.preview, rule: st.rule, shown: st.shown})
@@ -341,7 +341,7 @@
   $('play').addEventListener('click', () => {
     if (playing) { stop(); return; }
     trouble('replay', '');
-    views.look(null);
+    views.back();                                            // Play shows the live replay on the active rule
     $('play').textContent = 'Pause';
     playing = setInterval(step, 1250);
   });
