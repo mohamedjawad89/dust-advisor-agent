@@ -1,59 +1,59 @@
 # The accounts, rights and Jobs that make and renew the gateway key. What each part does: model-key.py.
 apiVersion: v1
 kind: Namespace
-metadata: {name: dust-app}   # the dashboard, the backend and the Secrets of the key
+metadata: {name: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}   # the dashboard, the backend and the Secrets of the key
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: dust-model   # only creates and revokes keys
-  labels: {pod-security.kubernetes.io/enforce: restricted}
+  labels: {pod-security.kubernetes.io/enforce: restricted, app.kubernetes.io/managed-by: dust-install}
 ---
-# The one account that the gateway lets create keys and call the models (models.py). It cannot read any Secret.
+# The one account that the gateway lets create keys and call the models (scripts/model-objects.py). It cannot read any Secret.
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: dust-model-client, namespace: dust-model}
+metadata: {name: dust-model-client, namespace: dust-model, labels: {app.kubernetes.io/managed-by: dust-install}}
 ---
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: model-key, namespace: dust-app}
+metadata: {name: model-key, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: {name: model-key-next, namespace: dust-app}
+metadata: {name: model-key-next, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 rules: [{apiGroups: [""], resources: [secrets], resourceNames: [advisor-model-next], verbs: [patch]}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: model-key-next, namespace: dust-app}
+metadata: {name: model-key-next, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: model-key-next}
 subjects: [{kind: ServiceAccount, name: dust-model-client, namespace: dust-model}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: {name: model-key, namespace: dust-app}
+metadata: {name: model-key, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 rules: [{apiGroups: [""], resources: [secrets], resourceNames: [advisor-model, advisor-model-next, advisor-model-previous], verbs: [get, patch]}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: model-key, namespace: dust-app}
+metadata: {name: model-key, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: model-key}
 subjects: [{kind: ServiceAccount, name: model-key, namespace: dust-app}]
 ---
 # The Jobs use the image of the installer, for its Python.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: model-key-image, namespace: dust-install}
+metadata: {name: model-key-image, namespace: dust-install, labels: {app.kubernetes.io/managed-by: dust-install}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:image-puller"}
 subjects:
   - {kind: ServiceAccount, name: dust-model-client, namespace: dust-model}
   - {kind: ServiceAccount, name: model-key, namespace: dust-app}
 ---
 # The Jobs of the key reach the gateway, the cluster's own API and DNS. Nothing reaches them. The API is not a pod, so
-# only its port can be named here.
+# only its port can be named: these Jobs can reach any address on port 6443. Kept as an exception.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: model-key, namespace: dust-model}
+metadata: {name: model-key, namespace: dust-model, labels: {app.kubernetes.io/managed-by: dust-install}}
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -66,10 +66,10 @@ spec:
     - ports: [{port: 6443}]
 ---
 # The Jobs of the key reach the gateway, the cluster's own API and DNS. Nothing reaches them. The API is not a pod, so
-# only its port can be named here.
+# only its port can be named: these Jobs can reach any address on port 6443. Kept as an exception.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: model-key, namespace: dust-app}
+metadata: {name: model-key, namespace: dust-app, labels: {app.kubernetes.io/managed-by: dust-install}}
 spec:
   podSelector: {matchLabels: {dust/job: model-key}}
   policyTypes: [Ingress, Egress]
@@ -87,6 +87,7 @@ kind: CronJob
 metadata:
   name: model-key
   namespace: dust-model
+  labels: {app.kubernetes.io/managed-by: dust-install}
 spec:
   suspend: true
   schedule: "0 0 1 1 *"
@@ -117,6 +118,7 @@ kind: CronJob
 metadata:
   name: model-key
   namespace: dust-app
+  labels: {app.kubernetes.io/managed-by: dust-install}
 spec:
   suspend: true
   schedule: "0 0 1 1 *"

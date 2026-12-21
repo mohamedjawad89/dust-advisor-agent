@@ -1,12 +1,13 @@
 """Offline tests of install.sh, the bootstrap chart and the step scripts."""
-import base64, datetime, http.server, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, unittest
+import base64, datetime, hashlib, http.server, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "scripts/test/model-kit"))
+sys.path[:0] = [os.path.join(ROOT, "scripts/test/model-kit"), os.path.join(ROOT, "scripts/test")]
 from fake_endpoint import make_certificate  # noqa: E402
+from key_world import ACCOUNT, NAMES, OWNER, World, later  # noqa: E402
 KEY, KEY2 = "sk-test-main-7f3a91", "sk-test-second-c04e"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -88,6 +89,9 @@ class Installer(unittest.TestCase):
     def called(self, pattern):
         return [c["args"] for c in self.calls if re.search(pattern, c["args"])]
 
+    def at(self, address):
+        return hashlib.sha256(address.encode()).hexdigest()[:10]
+
     def secrets(self):
         return [json.loads(c["stdin"]) for c in self.calls if '"kind":"Secret"' in c["stdin"]]
 
@@ -98,7 +102,7 @@ class Installer(unittest.TestCase):
         r = self.run_it()
         self.assertEqual(0, r.returncode, r.stdout)
         secret, = self.secrets()
-        self.assertEqual(("maas-upstream-main", "models-as-a-service", {"api-key": KEY}),
+        self.assertEqual(("maas-upstream-main-" + self.at("model.example.com:443/v1/chat/completions"), "models-as-a-service", {"api-key": KEY}),
                          (secret["metadata"]["name"], secret["metadata"]["namespace"], secret["stringData"]))
         self.assertEqual({"inference.llm-d.ai/ipp-managed": "true", "app.kubernetes.io/managed-by": "dust-install"}, secret["metadata"]["labels"])
         self.assertTrue(all("--server-side" in c["args"] for c in self.calls if '"kind":"Secret"' in c["stdin"]),
@@ -283,6 +287,32 @@ class Installer(unittest.TestCase):
         self.assertEqual(1, r.returncode)
         self.assertIn("cannot tell how step rhoai ended", r.stdout)
         self.assertIn("To remove: oc delete clusterrolebinding dust-installer-again", r.stdout)
+
+    def test_a_key_goes_only_to_its_own_address(self):
+        """The Secret carries the address, so a new address or a run that fails later never puts a key where the old address uses it."""
+        self.settings.update(PROVIDER_FALLBACK_ENDPOINT="https://second.example.com/v1", PROVIDER_FALLBACK_KEY=KEY2, PROVIDER_FALLBACK_MODEL="granite-b")
+        names = []
+        for change in ({}, {"PROVIDER_FALLBACK_ENDPOINT": "https://third.example.com/v1"}, {"PROVIDER_FALLBACK_ENDPOINT": "https://second.example.com:444/v1"}, {"PROVIDER_FALLBACK_ENDPOINT": "https://second.example.com/v2"}):
+            self.settings.update(change)
+            self.assertEqual(0, self.run_it().returncode)
+            names.append([s["metadata"]["name"] for s in self.secrets()])
+            env = self.applications()[0]["spec"]["source"]["helm"]["valuesObject"]["env"]
+            self.assertEqual(names[-1], ["maas-upstream-main-" + env["MAIN_ID"], "maas-upstream-second-" + env["SECOND_ID"]])
+        self.assertEqual(1, len({n[0] for n in names}))
+        self.assertEqual(4, len({n[1] for n in names}))
+
+    def test_step_secrets_only_for_the_addresses_in_the_cluster(self):
+        main, second = self.at("model.example.com:443/v1/chat/completions"), self.at("second.example.com:443/v1/chat/completions")
+        crd = ["get crd externalmodels", 0, "crd/x"]
+        there = lambda m, s: [crd, ["get externalmodels.* dust-main", 0, m], ["get externalmodels.* dust-second", 0, s]]
+        two = dict(PROVIDER_FALLBACK_ENDPOINT="https://second.example.com/v1", PROVIDER_FALLBACK_KEY=KEY2, PROVIDER_FALLBACK_MODEL="granite-b")
+        for extra, state, code in (({}, there("dust-main-" + main, ""), 0), (two, there("dust-main-" + main, "dust-second-" + second), 0), ({}, there("", ""), 0),
+                                   ({}, there("dust-main-0123456789", ""), 1), (two, there("dust-main-" + main, "dust-second-0123456789"), 1), (two, there("dust-main-" + main, ""), 1),
+                                   ({}, there("dust-main-" + main, "dust-second-" + second), 1), ({}, [crd, ["get externalmodels", 1, "forbidden"]], 1), ({}, [["get crd externalmodels", 1, "timeout"]], 1)):
+            self.settings = {k: v for k, v in self.settings.items() if "FALLBACK" not in k}
+            self.settings.update(extra)
+            r = self.run_it("--step", "secrets", state=state)
+            self.assertEqual((code, 0 if code else 1 + bool(extra)), (r.returncode, len(self.secrets())), r.stdout)
 
     def test_step_secrets_writes_the_key_again(self):
         r = self.run_it("--step", "secrets")
@@ -804,9 +834,127 @@ class Gateway(unittest.TestCase):
 
 
 class ModelKey(unittest.TestCase):
-    """gitops/platform/model/model-key.py against one fake server that is both the gateway and the cluster's API."""
-    OWNER = "system:serviceaccount:dust-model:dust-model-client"
+    """gitops/platform/model/model-key.py: each part of the work alone, against the gateway and cluster of key_world.py."""
 
+    def setUp(self):
+        self.w = World()
+
+    def run_it(self, mode, *args, code=0, **kw):
+        got, out = self.w.run(mode, *args, **kw)
+        self.assertFalse("SECRET" in out or "TOKEN" in out, "a key is in the output of " + mode)
+        self.assertEqual(code, got, out)
+        return out
+
+    def ids(self):
+        return [self.w.held(n)[1] for n in NAMES]
+
+    def test_make(self):
+        self.assertRegex(self.run_it("make"), r"^done, valid until \d{4}-\d\d-\d\d\n$")
+        self.assertEqual((self.w.keys["id-1"][0], "id-1"), self.w.held("advisor-model-next"))
+        self.assertEqual(["", "id-1", ""], self.ids())
+        self.assertEqual("yes", self.w.note("advisor-model-next", "tested"))
+        self.assertRegex(self.w.note("advisor-model-next", "expires"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual({"name": "dust-advisor", "description": "The advisor of the dust demo", "expiresIn": "30d", "subscription": "dust"}, self.w.s["log"][0][2])
+
+    def test_a_new_key_that_does_not_work_is_revoked(self):
+        text = lambda content: [200, {"choices": [{"message": {"content": content}}]}]
+        for answers in ([503, {}], [200, {}], [200, {"choices": "bad"}], [200, {"choices": []}], [200, {"choices": [{}]}], text(""), text(" \n"), text(None), text(["OK"]), [307, {}]):
+            self.w = World()
+            self.w.answers["POST /v1/chat"] = answers
+            out = self.run_it("make", code=1)
+            self.assertIn("no model answers a call with the new key. The new key is revoked", out)
+            self.assertEqual(([], ["", "", ""], ""), (self.w.active(), self.ids(), self.w.note("advisor-model-next", "tested")))
+        self.w = World()
+        self.w.answers["PATCH /"] = [403, {"data": "SECRET"}]
+        self.assertIn("cannot write Secret advisor-model-next (status 403). The new key is revoked", self.run_it("make", code=1))
+        self.w = World()
+        self.w.answers.update({"POST /v1/chat": [503, {}], "DELETE /": [500, {}]})
+        self.assertIn("key id-1 could not be revoked", self.run_it("make", code=1))
+        self.assertEqual(["", "id-1", ""], self.ids(), "its id stays, so that the next run can revoke it")
+
+    def test_one_model_that_answers_is_enough(self):
+        plain = self.w.answer
+        self.w.answer = lambda m, p, body, b: (502, {}) if p.startswith("/v1/chat") and body["model"] == "dust-main" else plain(m, p, body, b)
+        self.run_it("make")
+
+    def test_answers_that_cannot_be_used(self):
+        good = {"key": "sk-SECRET-0123456789", "id": "id-1", "expiresAt": later(30)}
+        for answer, message in (([201, {**good, "key": "SECRET short"}], "no usable key"), ([201, {**good, "id": "../x"}], "without a usable id"), ([201, {**good, "expiresAt": "soon"}], "no usable key or end date"),
+                                ([201, {**good, "expiresAt": later(-1)}], "end in less than 7 days"), ([201, {**good, "expiresAt": later(5)}], "end in less than 7 days"), ([403, {"error": "SECRET"}], "gave no key (status 403)")):
+            self.w = World()
+            self.w.keys["id-1"] = ["x", "active", OWNER]
+            self.w.answers["POST /maas-api/v1/api-keys"] = answer
+            self.assertIn(message, self.run_it("make", code=1))
+            self.assertEqual(["", "", ""], self.ids())
+
+    def test_check(self):
+        self.assertIn("no key yet\nresult: renew", self.run_it("check"))
+        for days, result in ((20, "days left: 20\nresult: ok"), (7, "result: ok"), (6, "days left: 6\nresult: renew"), (-3, "days left: 0\nresult: renew")):
+            self.w.put("advisor-model", 1, days)
+            self.assertIn(result, self.run_it("check"))
+        self.w.put("advisor-model", 1)
+        for status in (401, 403):   # the key or a policy: this part cannot know
+            self.w.answers["GET /maas-api/v1/models"] = [status, {}]
+            self.assertIn("result: refused", self.run_it("check"))
+        for status in (0, 302, 404, 429, 500):   # says nothing about the key
+            self.w.answers["GET /maas-api/v1/models"] = [status, {}]
+            self.assertNotIn("result:", self.run_it("check", code=1))
+
+    def test_what_became_of_a_key(self):
+        self.w.put("advisor-model", 1)
+        self.assertEqual("result: active\n", self.run_it("state", "id-1"))
+        self.w.keys["id-1"][1] = "expired"
+        self.assertEqual("result: gone\n", self.run_it("state", "id-1"))
+        self.assertEqual("result: gone\n", self.run_it("state", "id-7"))
+        self.w.answers["POST /maas-api/v1/api-keys/search"] = [404, {}]   # nothing is known when the key service itself is gone
+        self.run_it("state", "id-7", code=1)
+        self.run_it("drop", "id-7", code=1)
+        self.w.answers["GET /maas-api/v1/api-keys/"] = [200, {"status": "odd"}]
+        self.run_it("state", "id-1", code=1)
+
+    def test_an_error_that_repeats_the_key(self):
+        self.w.put("advisor-model", 1)
+        self.w.answer = lambda *a: (_ for _ in ()).throw(ValueError("Invalid header value b'Bearer sk-SECRET'"))
+        self.assertEqual("FAILED: ValueError in check\n", self.run_it("check", code=1))
+
+    def test_switch_restore_and_settle(self):
+        self.w.put("advisor-model", 1)
+        self.w.put("advisor-model-next", 2)
+        self.assertIn("no tested key", self.run_it("switch", code=1))
+        self.w.put("advisor-model-next", 2, tested="yes")
+        self.run_it("switch")
+        self.assertEqual((["id-2", "", "id-1"], "yes"), (self.ids(), self.w.note("advisor-model", "pending")))
+        self.assertEqual([self.w.keys["id-2"][0], "", self.w.keys["id-1"][0]], [self.w.held(n)[0] for n in NAMES])
+        self.run_it("switch", code=1)
+        self.run_it("restore")
+        self.assertEqual((["id-1", "id-2", "id-1"], ""), (self.ids(), self.w.note("advisor-model-next", "tested")))
+        self.run_it("clear")
+        self.run_it("settle")
+        self.assertEqual((["id-1", "", ""], ""), (self.ids(), self.w.note("advisor-model", "pending")))
+        self.assertEqual(self.w.keys["id-1"][0], self.w.held("advisor-model")[0])
+        self.run_it("restore", code=1)
+        self.assertEqual("id-1", self.ids()[0], "an empty previous key never replaces the one in use")
+
+    def test_drop_and_list(self):
+        for n in range(1, 6):
+            self.w.keys["id-%d" % n] = ["sk-oai-SECRET-number-%d" % n, "active", OWNER]
+        self.assertEqual("keys: id-1 id-2 id-3 id-4 id-5\n", self.run_it("list"))
+        self.run_it("drop", "id-3")
+        self.assertEqual(["id-1", "id-2", "id-4", "id-5"], self.w.active())
+        plain = self.w.answer
+        self.w.answer = lambda m, p, body, b: (plain(m, p, body, b), (504, {}))[1] if m == "DELETE" else plain(m, p, body, b)
+        self.run_it("drop", "id-4")   # the answer got lost, so it is looked up
+        self.w.answer = plain
+        self.w.answers["DELETE /"] = [500, {}]
+        self.assertIn("not revoked: id-5", self.run_it("drop", "id-5", code=1))
+        self.run_it("drop", "", code=1)
+        self.run_it("drop", "../id-5", code=1)
+        self.w.keys["id-1"][2] = "somebody"
+        self.assertIn("somebody else", self.run_it("list", code=1))
+
+
+class ModelKeyTLS(unittest.TestCase):
+    """The same file as a program over HTTPS. Needs a port of this machine and openssl."""
     def account(self):
         """A folder as a pod has it, with a certificate made for this test."""
         d = tempfile.mkdtemp()
@@ -815,330 +963,287 @@ class ModelKey(unittest.TestCase):
         for name in ("ca.crt", "service-ca.crt"):
             shutil.copy(cert, d + "/" + name)
         with open(d + "/token", "w") as f:
-            f.write("TOKEN-of-the-account")
+            f.write(ACCOUNT)
         return d, cert, key
 
-    def setUp(self):
-        self.dir, self.cert, self.key = self.account()
-        self.secrets = {n: {"metadata": {"annotations": {}}, "data": {}} for n in ("advisor-model", "advisor-model-next", "advisor-model-previous")}
-        self.keys, self.log, self.answers = {}, [], {}   # keys: id -> [key, status, owner]. answers: "METHOD /path start" -> (status, body)
-        test = self
+    def test_over_https(self):
+        world, seen = World(), []
+        folder, cert, key = self.account()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
 
-            def reply(self, status, body, headers=()):
-                data = json.dumps(body).encode()
-                self.send_response(status)
-                for h in headers:
-                    self.send_header(*h)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
             def handle_one(self):
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n)) if n else None
-                bearer = self.headers.get("Authorization", "")[7:]
-                test.log.append((self.command, self.path, body, bearer))
-                for start, answer in test.answers.items():
-                    if (self.command + " " + self.path).startswith(start):
-                        return self.reply(*answer)
-                self.reply(*test.answer(self.command, self.path, body, bearer))
+                seen.append((self.command, self.path, self.headers["Content-Type"]))
+                status, answer = world.answer(self.command, self.path, body, self.headers["Authorization"][7:])
+                data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Location", "/maas-api/v1/models")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             do_GET = do_POST = do_PATCH = do_DELETE = handle_one
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         trust = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        trust.load_cert_chain(self.cert, self.key)
-        self.server.socket = trust.wrap_socket(self.server.socket, server_side=True)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        trust.load_cert_chain(cert, key)
+        server.socket = trust.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
 
-    def answer(self, method, path, body, bearer):
-        name = path.rsplit("/", 1)[-1]
-        account = bearer == "TOKEN-of-the-account"
-        good = [i for i, k in self.keys.items() if k[0] == bearer and k[1] == "active"]
-        show = lambda i: {"id": i, "status": self.keys[i][1], "username": self.keys[i][2]}
-        if path.startswith("/api/v1/namespaces/dust-app/secrets/") and account:
-            s = self.secrets[name]
-            if method == "PATCH":
-                s["metadata"]["annotations"].update(body["metadata"]["annotations"])
-                s["data"].update(body["data"])
-            return 200, s
-        if path == "/maas-api/v1/api-keys" and account:
-            i = "id-%d" % (len(self.keys) + 1)
-            self.keys[i] = ["sk-oai-SECRET-number-%d" % (len(self.keys) + 1), "active", self.OWNER]
-            return 201, {"key": self.keys[i][0], "id": i, "expiresAt": self.later(30)}
-        if path == "/maas-api/v1/api-keys/search" and account:
-            active = [show(i) for i in self.keys if self.keys[i][1] == "active"]
-            at, n = body["pagination"]["offset"], 2   # small pages
-            return 200, {"object": "list", "data": active[at:at + n], "has_more": len(active) > at + n}
-        if path.startswith("/maas-api/v1/api-keys/") and account:
-            if method == "DELETE":
-                self.keys[name][1] = "revoked"
-            return 200, show(name)
-        if path in ("/maas-api/v1/models", "/v1/chat/completions") and good:
-            return 200, {"choices": [{}], "data": []}
-        return 401, {"error": "refused " + bearer}   # a server that repeats the key
-
-    def later(self, days):
-        return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days, minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
-
-    def put(self, name, number, days=20):
-        """A working key in one Secret."""
-        i = "id-%d" % number
-        self.keys[i] = ["sk-oai-SECRET-number-%d" % number, "active", self.OWNER]
-        self.secrets[name] = {"metadata": {"annotations": {"dust/key-id": i, "dust/key-expires": self.later(days).split(".")[0] + "Z"}},
-                              "data": {"key": base64.b64encode(self.keys[i][0].encode()).decode()}}
-
-    def held(self, name):
-        return base64.b64decode(self.secrets[name]["data"].get("key", "")).decode(), self.secrets[name]["metadata"]["annotations"].get("dust/key-id", "")
-
-    def run_it(self, mode, address=None, **env):
-        at = address or "https://127.0.0.1:%d" % self.server.server_address[1]
-        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "gitops/platform/model/model-key.py")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60,
-                           env={"MODE": mode, "GATEWAY": at, "CLUSTER": "https://127.0.0.1:%d/" % self.server.server_address[1], "ACCOUNT_DIR": self.dir, "MODELS": "dust-main dust-second", "WAIT_S": "0", **env})
-        self.assertFalse("SECRET" in r.stdout or "TOKEN" in r.stdout, "a key is in the output of " + mode)
-        return r
-
-    def test_make(self):
-        r = self.run_it("make")
-        self.assertEqual(0, r.returncode, r.stdout)
-        self.assertRegex(r.stdout, r"^done, valid until \d{4}-\d\d-\d\d\n$")
-        self.assertEqual((self.keys["id-1"][0], "id-1"), self.held("advisor-model-next"))
-        self.assertEqual(("", ""), self.held("advisor-model"))
-        self.assertEqual({"name": "dust-advisor", "description": "The advisor of the dust demo", "expiresIn": "30d", "subscription": "dust"}, self.log[0][2])
-        self.assertFalse([x for x in self.log if x[0] == "GET" and "secrets" in x[1]], "this account may not read a Secret")
-        self.assertRegex(self.secrets["advisor-model-next"]["metadata"]["annotations"]["dust/key-expires"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
-
-    def test_a_new_key_that_does_not_work_is_revoked(self):
-        for answers, message in (({"POST /v1/chat": (503, {})}, "no model answers"), ({"POST /v1/chat": (200, {})}, "no model answers"),
-                                 ({"PATCH /": (403, {"data": "SECRET"})}, "cannot write Secret advisor-model-next (status 403)"),
-                                 ({"POST /v1/chat": (307, {}, (("Location", "/maas-api/v1/models"),))}, "no model answers")):
-            self.keys, self.answers = {}, answers
-            r = self.run_it("make")
-            self.assertEqual(1, r.returncode, r.stdout)
-            self.assertIn(message, r.stdout)
-            self.assertIn("The new key is revoked", r.stdout)
-            self.assertEqual("revoked", self.keys["id-1"][1])
-            self.assertEqual(("", ""), self.held("advisor-model-next"))
-        self.answers = {"POST /v1/chat": (503, {}), "DELETE /": (500, {})}
-        self.keys = {}
-        self.assertIn("could not be revoked", self.run_it("make").stdout)
-
-    def test_one_model_that_answers_is_enough(self):
-        plain = self.answer
-        self.answer = lambda m, p, body, b: (502, {}) if p.startswith("/v1/chat") and body["model"] == "dust-main" else plain(m, p, body, b)
-        self.assertEqual(0, self.run_it("make").returncode)
-
-    def test_answers_that_cannot_be_used(self):
-        for answer, message in (((201, {"key": "SECRET short", "id": "id-1", "expiresAt": self.later(30)}), "no usable key"), ((201, {"key": "sk-SECRET-0123456789", "id": "../x", "expiresAt": self.later(30)}), "without a usable id"),
-                                ((201, {"key": "sk-SECRET-0123456789", "id": "id-1", "expiresAt": "soon"}), "no usable key or end date"), ((403, {"error": "SECRET"}), "gave no key (status 403)")):
-            self.keys = {"id-1": ["x", "active", self.OWNER]}
-            self.answers = {"POST /maas-api/v1/api-keys": answer}
-            r = self.run_it("make")
-            self.assertEqual(1, r.returncode)
-            self.assertIn(message, r.stdout)
-            self.assertEqual(("", ""), self.held("advisor-model-next"))
-
-    def test_check(self):
-        self.assertIn("no key yet\nresult: renew", self.run_it("check").stdout)
-        for days, result in ((20, "days left: 20\nresult: ok"), (7, "result: ok"), (6, "days left: 6\nresult: renew"), (-3, "days left: 0\nresult: renew")):
-            self.put("advisor-model", 1, days)
-            self.assertIn(result, self.run_it("check").stdout)
-        self.put("advisor-model", 1)
-        self.keys["id-1"][1] = "revoked"
-        self.assertIn("refuses the key (status 401)\nresult: renew", self.run_it("check").stdout)
-        for status in (302, 429, 500):   # says nothing about the key
-            self.answers = {"GET /maas-api/v1/models": (status, {})}
-            r = self.run_it("check")
-            self.assertEqual((1, False), (r.returncode, "result:" in r.stdout))
-
-    def test_an_error_that_repeats_the_key(self):
-        self.put("advisor-model", 1)   # a line break makes Python refuse the header, with the whole header in its message
-        self.secrets["advisor-model"]["data"]["key"] = base64.b64encode(b"sk-SECRET\nx").decode()
-        r = self.run_it("check")
-        self.assertEqual((1, "FAILED: ValueError in check\n"), (r.returncode, r.stdout))
-
-    def test_switch_restore_and_settle(self):
-        self.put("advisor-model", 1)
-        self.put("advisor-model-next", 2)
-        self.assertEqual(0, self.run_it("switch").returncode)
-        names = ("advisor-model", "advisor-model-next", "advisor-model-previous")
-        self.assertEqual(["id-2", "", "id-1"], [self.held(n)[1] for n in names])
-        self.assertEqual([self.keys["id-2"][0], "", self.keys["id-1"][0]], [self.held(n)[0] for n in names])
-        self.assertEqual(1, self.run_it("switch").returncode, "there is no next key any more")
-        self.assertEqual("id-2", self.held("advisor-model")[1])
-        self.assertEqual(0, self.run_it("restore").returncode)
-        self.assertEqual("id-1", self.held("advisor-model")[1])
-        self.assertEqual(0, self.run_it("settle").returncode)
-        self.assertEqual(("", ""), self.held("advisor-model-previous"))
-        self.assertEqual(1, self.run_it("restore").returncode)
-        self.assertEqual("id-1", self.held("advisor-model")[1], "an empty previous key never replaces the one in use")
-
-    def test_a_switch_that_was_cut_short(self):
-        self.put("advisor-model-previous", 1)
-        self.put("advisor-model", 2)
-        self.put("advisor-model-next", 2)
-        self.assertEqual(0, self.run_it("switch").returncode)
-        self.assertEqual(["id-2", "", "id-1"], [self.held(n)[1] for n in ("advisor-model", "advisor-model-next", "advisor-model-previous")])
-
-    def test_tidy_revokes_all_but_one(self):
-        for n in range(1, 6):
-            self.keys["id-%d" % n] = ["sk-oai-SECRET-number-%d" % n, "active", self.OWNER]
-        self.assertEqual("done, keys revoked: 4\n", self.run_it("tidy", KEEP="id-3").stdout)
-        self.assertEqual(["id-3"], [i for i, k in self.keys.items() if k[1] == "active"])
-
-    def test_tidy_stops_when_something_is_unclear(self):
-        for keep, owner, answers, message in (("", self.OWNER, {}, "KEEP must name"), ("id-9", self.OWNER, {}, "is not in the list"), ("id-1", "somebody", {}, "keys of somebody else"),
-                                              ("id-1", self.OWNER, {"POST /maas-api/v1/api-keys/search": (500, {})}, "cannot list the keys"),
-                                              ("id-1", self.OWNER, {"DELETE /": (500, {})}, "not revoked: id-2")):
-            self.keys = {"id-1": ["a", "active", self.OWNER], "id-2": ["b", "active", owner]}
-            self.answers = answers
-            r = self.run_it("tidy", KEEP=keep)
-            self.assertEqual(1, r.returncode, r.stdout)
-            self.assertIn(message, r.stdout)
-            self.assertEqual("active", self.keys["id-2"][1])
-
-    def test_an_unclear_answer_is_looked_up(self):
-        self.keys = {"id-1": ["a", "active", self.OWNER], "id-2": ["b", "active", self.OWNER]}
-        plain = self.answer
-        self.answer = lambda m, p, body, b: (plain(m, p, body, b), (504, {}))[1] if m == "DELETE" else plain(m, p, body, b)
-        self.assertEqual(0, self.run_it("tidy", KEEP="id-1").returncode)
-
-    def test_only_checked_https(self):
-        self.assertIn("only https", self.run_it("make", "http://127.0.0.1:1").stdout)
+        def run(address="https://127.0.0.1:%d" % port, account=folder):
+            r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "gitops/platform/model/model-key.py")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60,
+                               env={"MODE": "make", "GATEWAY": address, "CLUSTER": "https://localhost:%d" % port, "ACCOUNT_DIR": account, "MODELS": "dust-main", "WAIT_S": "0"})
+            self.assertFalse("SECRET" in r.stdout or "TOKEN" in r.stdout)
+            return r
+        self.assertIn("only https", run("http://127.0.0.1:1").stdout)
         # the certificate is not for this name, then it is from an unknown authority: nothing may be sent
-        self.assertIn("status 0", self.run_it("make", "https://127.1:%d" % self.server.server_address[1]).stdout)
-        self.assertIn("status 0", self.run_it("make", ACCOUNT_DIR=self.account()[0]).stdout)
-        self.assertEqual([], self.log)
+        self.assertIn("status 0", run("https://127.1:%d" % port).stdout)
+        self.assertIn("status 0", run(account=self.account()[0]).stdout)
+        self.assertEqual([], seen)
+        r = run()
+        self.assertEqual(0, r.returncode, r.stdout)
+        self.assertEqual([("POST", "/maas-api/v1/api-keys", "application/json"), ("PATCH", "/api/v1/namespaces/dust-app/secrets/advisor-model-next", "application/merge-patch+json"),
+                          ("POST", "/v1/chat/completions", "application/json")], seen[:3])
+        del seen[:]
+        world.answers["POST /v1/chat"] = [307, {}]
+        self.assertEqual(1, run().returncode)
+        self.assertFalse([x for x in seen if x[1] == "/maas-api/v1/models"], "a redirect is not followed")
 
 
-class ModelKeySteps(unittest.TestCase):
-    """scripts/model-key.sh, scripts/model-setup.sh and scripts/model-objects.py with a fake oc."""
-    ENV = {"MAIN_HOST": "model.example.com", "MAIN_PORT": "8443", "MAIN_PATH": "/v1/chat/completions", "MAIN_MODEL": "org/granite-a"}
-    SECOND = {"SECOND_HOST": "second.example.com", "SECOND_PORT": "443", "SECOND_PATH": "/api/v1/chat/completions", "SECOND_MODEL": "granite-b"}
+class ModelKeyRun(unittest.TestCase):
+    """scripts/model-key.sh with the cluster of key_world.py, in which a Job really runs model-key.py."""
 
-    def run_it(self, script, *args, state=(), env=None):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        for name, text in (("oc", '#!/bin/sh\nWORLD="%s/world.json" exec "%s" -SE "%s" "$@"\n' % (self.dir, sys.executable, os.path.join(ROOT, "scripts/test/key_world.py"))),
+                           ("sleep", "#!/bin/sh\n")):
+            with open(self.dir + "/" + name, "w") as f:
+                f.write(text)
+            os.chmod(self.dir + "/" + name, 0o755)
+        self.w = World()
+
+    def run_it(self, *args, code=0):
+        self.w.s.update(did=[], log=[])
+        with open(self.dir + "/world.json", "w") as f:
+            json.dump(self.w.s, f)
+        r = subprocess.run(["bash", os.path.join(ROOT, "scripts/model-key.sh"), *args], env={"PATH": self.dir + ":" + os.environ["PATH"]}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
+        with open(self.dir + "/world.json") as f:
+            self.w = World(json.load(f))
+        self.assertFalse("SECRET" in r.stdout or "TOKEN" in r.stdout, "a key is in the output")
+        self.assertEqual(code, r.returncode, r.stdout)
+        return r.stdout, self.w.s["did"]
+
+    def settled(self, key_id):
+        """One key is in use and works, and nothing of a renewal is left."""
+        self.assertEqual([key_id, "", ""], [self.w.held(n)[1] for n in NAMES])
+        self.assertEqual(self.w.keys[key_id][0], self.w.held("advisor-model")[0])
+        self.assertEqual("", self.w.note("advisor-model", "pending"))
+        self.assertIn(key_id, self.w.active())
+
+    def test_the_first_key_and_then_a_new_one(self):
+        self.assertEqual(["check", "make", "switch", "settle", "list"], self.run_it()[1])
+        self.settled("id-1")
+        self.assertEqual(["check"], self.run_it()[1])
+        self.assertEqual(["make", "switch", "drop id-1", "settle", "list"], self.run_it("renew")[1])
+        self.settled("id-2")
+        self.assertEqual(["id-2"], self.w.active())
+
+    def test_a_refused_key(self):
+        self.w.put("advisor-model", 1)
+        self.w.answers["GET /maas-api/v1/models"] = [403, {}]
+        out, did = self.run_it(code=1)   # a policy says no: the key itself is fine
+        self.assertEqual(["check", "state id-1"], did)
+        self.assertIn("A new key would not help", out)
+        self.w.keys["id-1"][1] = "revoked"
+        self.assertEqual(["check", "state id-1", "make", "switch", "drop id-1", "settle", "list"], self.run_it()[1])
+        self.settled("id-2")
+
+    def test_the_script_ends_before_any_job(self):
+        self.interrupted([("no_job", m) for m in ("make", "switch", "drop", "settle")], ((), ("renew",)))
+
+    def test_making_a_key_ends_before_any_change(self):
+        self.interrupted([("cut", ["make", n]) for n in range(4)])
+
+    def test_a_switch_ends_before_any_change(self):
+        self.interrupted([("cut", ["switch", n]) for n in range(3)])
+
+    def test_the_cleanup_ends_before_any_change(self):
+        self.interrupted([("cut", [m, n]) for m, n in (("drop", 0), ("settle", 0), ("settle", 1))])
+
+    def interrupted(self, faults, runs=((),)):
+        """One run with the fault, then one without. That must bring it to an end."""
+        for fault, what in faults:
+            for again in runs:
+                self.w = World()
+                self.w.put("advisor-model", 1)
+                self.w.s[fault] = what
+                self.run_it("renew", code=1)
+                self.assertIn(self.w.held("advisor-model")[1], self.w.active(), "the key in use works at any moment")
+                self.run_it(*again)
+                at = "%s %s, then %s" % (fault, what, again)
+                now = self.w.held("advisor-model")[1]
+                self.settled(now)
+                # a Job that ended between the gateway's answer and its note leaves a key that nobody knows
+                self.assertEqual([now] if what != ["make", 1] else [now, "id-2"], sorted(self.w.active(), key=lambda i: i != now), at)
+
+    def test_a_key_that_nobody_knows_is_named(self):
+        self.w.put("advisor-model", 1)
+        self.w.s["cut"] = ["make", 1]
+        self.run_it("renew", code=1)
+        out, _ = self.run_it("renew")
+        self.assertIn("key id-2 also works, and nothing here uses it. To revoke it: scripts/model-key.sh drop id-2", out)
+        self.run_it("drop", "id-2")
+        self.assertEqual(["id-3"], self.w.active())
+        self.assertIn("is in use", self.run_it("drop", "id-3", code=1)[0])
+
+    def test_a_job_of_another_run_blocks(self):
+        for ns in ("dust-app", "dust-model"):
+            for state in ("", "Suspended"):   # waiting or at work
+                self.w = World()
+                self.w.put("advisor-model", 1)
+                self.w.s["jobs"][ns] = [state, ""]
+                out, did = self.run_it("renew", code=1)
+                self.assertEqual([], did)
+                self.assertIn("from another run is not finished", out)
+
+    def test_a_backend(self):
+        """It is ready also without a model, so the old key stays until the backend can prove a call."""
+        self.w.put("advisor-model", 1)
+        self.w.s["backend"] = "id-1"
+        out, did = self.run_it("renew", code=1)
+        self.assertEqual(["make", "switch", "restart"], did)
+        self.assertIn("not proven that the backend can call a model", out)
+        self.assertEqual((["id-1", "id-2"], "id-2", "id-1"), (self.w.active(), self.w.s["backend"], self.w.held("advisor-model-previous")[1]))
+        self.assertEqual(["restart"], self.run_it("renew", code=1)[1], "no third key before the second is settled")
+
+    def test_a_backend_that_does_not_start_gets_the_old_key_back(self):
+        self.back((None, ("no_job", "restore"), ("no_job", "drop")))
+
+    def test_going_back_ends_early(self):
+        self.back((("no_job", "clear"), ("cut", ["restore", 0]), ("cut", ["restore", 1])))
+
+    def test_going_back_ends_in_the_cleanup(self):
+        self.back((("cut", ["clear", 0]), ("cut", ["drop", 0])))
+
+    def back(self, faults):
+        for fault in faults:
+            self.w = World()
+            self.w.put("advisor-model", 1)
+            self.w.s.update(backend="id-1", bad=["id-2"])
+            if fault:
+                self.w.s[fault[0]] = fault[1]
+            out, did = self.run_it("renew", code=1)
+            if fault:
+                out, did = self.run_it(code=1 if "restart" in did and self.w.held("advisor-model")[1] == "id-2" else 0)
+            else:
+                self.assertIn("The old one is back in use and the new one is revoked", out)
+                self.assertEqual(["make", "switch", "restart", "restore", "drop id-2", "clear", "restart", "settle"], did)
+            self.assertEqual("id-1", self.w.held("advisor-model")[1], (fault, out))
+            self.settled("id-1")
+            self.assertEqual((["id-1"], "id-1"), (self.w.active(), self.w.s["backend"]), fault)
+
+    def test_the_first_key_when_the_backend_is_there(self):
+        self.w.s["backend"] = ""
+        self.assertEqual(["check", "make", "switch", "restart", "settle", "list"], self.run_it()[1])
+        self.settled("id-1")
+
+
+class ModelSetup(unittest.TestCase):
+    """scripts/model-setup.sh and scripts/model-objects.py with a fake oc."""
+    ENV = {"MAIN_HOST": "model.example.com", "MAIN_PORT": "8443", "MAIN_PATH": "/v1/chat/completions", "MAIN_MODEL": "org/granite-a", "MAIN_ID": "aaaaaaaaaa"}
+    SECOND = {"SECOND_HOST": "second.example.com", "SECOND_PORT": "443", "SECOND_PATH": "/api/v1/chat/completions", "SECOND_MODEL": "granite-b", "SECOND_ID": "bbbbbbbbbb"}
+    CHANGES = ("apply", "create -f", "delete", "patch", "replace")
+
+    def run_it(self, *state, env=ENV, code=0):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        fake = FAKE.replace("for pattern, code", '''ids = here + "/ids"
-if "annotations.dust/key-id" in args and os.path.exists(ids):   # the key in use changes with switch and restore
-    print(open(ids).read(), end=""); sys.exit(0)
-if args.startswith("rollout status") and os.environ.get("NEW_KEY_BREAKS") and open(ids).read() == "id-2":
-    sys.exit(1)
-if args.startswith("create -f") and '"MODE"' in stdin:
-    mode = next(e["value"] for e in json.loads(stdin)["spec"]["template"]["spec"]["containers"][0]["env"] if e["name"] == "MODE")
-    if mode in ("switch", "restore"):
-        open(ids, "w").write({"switch": "id-2", "restore": "id-1"}[mode])
-for pattern, code''', 1)
-        for name, text in (("oc", fake), ("sleep", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
+        for name, text in (("oc", FAKE), ("sleep", FAKE), ("python3", '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)):
             with open(d + "/" + name, "w") as f:
                 f.write(text)
             os.chmod(d + "/" + name, 0o755)
-        job = json.dumps({"kind": "Job", "spec": {"template": {"spec": {"containers": [{"name": "model-key"}]}}}})
         with open(d + "/state.json", "w") as f:
-            json.dump(list(state) + [["get configmap dust-models", 0, "dust-main"], ["create job .*dry-run", 0, job], ["get job ", 0, "1/"], ["logs job/model-key-check", 0, "result: renew"],
-                                     ["annotations.dust/key-id", 0, "id-1"], ["get deployment advisor", 0, "deployment/advisor"],
-                                     ["get secret maas-upstream", 0, "secret/x"], ["get secret advisor", 0, ""], ["dry-run=client -o yaml", 0, "kind: ConfigMap"], ["status.phase", 0, "Ready/"]], f)
-        r = subprocess.run(["bash", os.path.join(ROOT, "scripts", script), *args], env={"PATH": d + ":" + os.environ["PATH"], **(env or {})}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+            json.dump(list(state) + [["get secret maas-upstream", 0, "secret/x"], ["dry-run=client -o json", 0, '{"kind": "ConfigMap", "metadata": {}}'], ["status.phase", 0, "Ready/"]], f)
+        r = subprocess.run(["bash", os.path.join(ROOT, "scripts/model-setup.sh")], env={"PATH": d + ":" + os.environ["PATH"], **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         with open(d + "/calls") as f:
             self.calls = [json.loads(line) for line in f if '"name": "oc"' in line]
-        self.jobs = []
-        for c in self.calls:
-            if c["args"].startswith("create -f") and '"MODE"' in c["stdin"]:
-                e = {x["name"]: x["value"] for x in json.loads(c["stdin"])["spec"]["template"]["spec"]["containers"][0]["env"]}
-                self.jobs.append((c["args"], e["MODE"], e["KEEP"]))
-            if "rollout restart" in c["args"]:
-                self.jobs.append("restart")
-        return r
+        self.changes = [c for c in self.calls if c["args"].startswith(self.CHANGES)]
+        self.assertEqual(code, r.returncode, r.stdout)
+        return r.stdout
 
-    def work(self):
-        return [j if isinstance(j, str) else (j[1] + " " + j[2]).strip() for j in self.jobs]
-
-    def test_a_renewal_in_its_order(self):
-        r = self.run_it("model-key.sh", "renew")
-        self.assertEqual(0, r.returncode, r.stdout)
-        self.assertEqual(["make", "switch", "restart", "tidy id-2", "settle"], self.work())
-        self.assertFalse([c for c in self.calls if re.search(r"get secret .*(-o (json|yaml)\b(?!path)|\{\.data)", c["args"])], "this script never reads a key")
-
-    def test_a_key_that_works_is_kept(self):
-        r = self.run_it("model-key.sh", state=[["logs job/model-key-check", 0, "days left: 20\nresult: ok"]])
-        self.assertEqual((0, ["check"]), (r.returncode, self.work()), r.stdout)
-        r = self.run_it("model-key.sh")
-        self.assertEqual((0, ["check", "make", "switch", "restart", "tidy id-2", "settle"]), (r.returncode, self.work()), r.stdout)
-
-    def test_what_fails_and_what_happens_then(self):
-        failed = lambda mode: ["get job model-key-" + mode, 0, "/1"]
-        for state, work, message in (([failed("check")], ["check"], "It is left as it is"), ([["logs job/model-key-check", 0, "?"]], ["check"], "gave no result"),
-                                     ([failed("make")], ["check", "make"], "The one in use has not changed"), ([failed("switch")], ["check", "make", "switch"], "not put in place completely"),
-                                     ([["rollout status", 1, "timed out"]], ["check", "make", "switch", "restart", "restore", "restart"], "starts with neither key"),
-                                     ([failed("tidy")], ["check", "make", "switch", "restart", "tidy id-2"], "older ones may still work: id-1"),
-                                     ([failed("settle")], ["check", "make", "switch", "restart", "tidy id-2", "settle"], "copy of the old one is left"),
-                                     ([["get job ", 0, "/"]], ["check"], "cannot tell how Job model-key-check")):
-            r = self.run_it("model-key.sh", state=state)
-            self.assertEqual((1, work), (r.returncode, self.work()), r.stdout)
-            self.assertIn(message, r.stdout)
-
-    def test_a_backend_that_does_not_start_gets_the_old_key_back(self):
-        r = self.run_it("model-key.sh", "renew", env={"NEW_KEY_BREAKS": "yes"})
-        self.assertEqual((1, ["make", "switch", "restart", "restore", "restart", "tidy id-1"]), (r.returncode, self.work()), r.stdout)
-        self.assertIn("The old one is back in use and the new one is revoked", r.stdout)
-
-    def test_no_model_no_key(self):
-        r = self.run_it("model-key.sh", state=[["get configmap dust-models", 0, ""]])
-        self.assertEqual((0, []), (r.returncode, self.work()))
+    def deleted(self):
+        return [c["args"] for c in self.changes if c["args"].startswith("delete")]
 
     def test_the_models(self):
-        r = self.run_it("model-setup.sh", env={**self.ENV, **self.SECOND})
-        self.assertEqual(0, r.returncode, r.stdout)
+        self.run_it(env={**self.ENV, **self.SECOND})
         made, = [json.loads(c["stdin"])["items"] for c in self.calls if '"kind": "List"' in c["stdin"]]
         by = {(d["kind"], d["metadata"]["name"]): d for d in made}
         self.assertEqual(8, len(by))
-        self.assertEqual({"provider": "openai", "endpoint": "model.example.com", "auth": {"type": "apikey", "secretRef": {"name": "maas-upstream-main"}}}, by["ExternalProvider", "dust-main"]["spec"])
+        self.assertEqual({"provider": "openai", "endpoint": "model.example.com", "auth": {"type": "apikey", "secretRef": {"name": "maas-upstream-main-aaaaaaaaaa"}}}, by["ExternalProvider", "dust-main-aaaaaaaaaa"]["spec"])
         model = by["ExternalModel", "dust-main"]
         self.assertEqual({"maas.opendatahub.io/port": "8443"}, model["metadata"]["annotations"])
-        self.assertEqual(("org/granite-a", "openai-chat", "/v1/chat/completions"), tuple(model["spec"]["externalProviderRefs"][0][k] for k in ("targetModel", "apiFormat", "path")))
+        ref, = model["spec"]["externalProviderRefs"]
+        self.assertEqual(("dust-main-aaaaaaaaaa", "org/granite-a", "openai-chat", "/v1/chat/completions"), (ref["ref"]["name"], ref["targetModel"], ref["apiFormat"], ref["path"]))
         account = ["system:serviceaccount:dust-model:dust-model-client"]
         self.assertEqual({"users": account}, by["MaaSAuthPolicy", "dust"]["spec"]["subjects"], "one account, never its namespace")
         self.assertEqual({"users": account}, by["MaaSSubscription", "dust"]["spec"]["owner"])
         self.assertEqual([[{"limit": 7100000, "window": "24h"}]] * 2, [m["tokenRateLimits"] for m in by["MaaSSubscription", "dust"]["spec"]["modelRefs"]])
-        self.assertEqual(3, len([c for c in self.calls if c["args"].startswith("create secret generic advisor-model")]))
-        self.assertFalse([c for c in self.calls if c["args"].startswith("delete")])
+        secrets = [json.loads(c["stdin"])["metadata"] for c in self.changes if '"kind":"Secret"' in c["stdin"]]
+        self.assertEqual(list(NAMES), [s["name"] for s in secrets])
+        self.assertTrue(all(s["labels"] == {"app.kubernetes.io/managed-by": "dust-install"} for s in secrets))
+        self.assertEqual([], self.deleted())
 
-    def test_a_secret_that_is_there_stays(self):
-        self.assertEqual(0, self.run_it("model-setup.sh", state=[["get secret advisor", 0, "secret/x"]], env=self.ENV).returncode)
-        self.assertFalse([c for c in self.calls if "create secret" in c["args"]])
-        self.assertEqual(3, len([c for c in self.calls if re.search("delete .* dust-second ", c["args"])]), "the second model was taken out")
-        self.assertEqual(1, self.run_it("model-setup.sh", state=[["get secret advisor", 1, "forbidden"]], env=self.ENV).returncode)
-        self.assertFalse([c for c in self.calls if "create secret" in c["args"]])
+    def test_a_secret_of_ours_stays(self):
+        self.run_it(["get secret(/| )advisor-model", 0, "there dust-install"])
+        self.assertFalse([c for c in self.changes if "Secret" in c["stdin"]])
 
-    def test_models_that_are_missing_or_not_ready(self):
-        r = self.run_it("model-setup.sh")
-        self.assertEqual(0, r.returncode, r.stdout)
-        self.assertIn("no model is set", r.stdout)
+    def test_nothing_changes_when_something_belongs_to_somebody_else(self):
+        for name in ("secret/advisor-model -n dust-app", "secret/advisor-model-next", "secret/advisor-model-previous", "secret/maas-upstream-main-aaaaaaaaaa", "namespace/dust-app", "serviceaccount/dust-model-client", "cronjob.batch/model-key",
+                     "configmap/dust-models", "externalmodels.inference.opendatahub.io/dust-main", "externalmodels.inference.opendatahub.io/dust-second", "maasmodelrefs.maas.opendatahub.io/dust-second",
+                     "maassubscriptions.maas.opendatahub.io/dust", "maasauthpolicies.maas.opendatahub.io/dust", "externalprovider.inference.opendatahub.io/dust-main-aaaaaaaaaa"):
+            for env in (self.ENV, {}):
+                if not env and "aaaa" in name:
+                    continue
+                for code, text in ((0, "there somebody"), (0, "there "), (1, "forbidden")):
+                    if (code or text == "there ") and name != "secret/advisor-model-next":
+                        continue
+                    out = self.run_it(["get " + name.replace(" -n", " +-n") + "( |$)", code, text], env=env, code=1)
+                    self.assertIn("Nothing is changed", out)
+                    self.assertEqual([], [c["args"] for c in self.changes], name)
+
+    def test_what_is_not_used_any_more_goes_last(self):
+        left = [["get externalproviders.* -l app", 0, "dust-main-aaaaaaaaaa\ndust-main-0123456789\ndust-other\n"], ["get secret -n models-as-a-service -l app", 0, "maas-upstream-main-aaaaaaaaaa\nmaas-upstream-second-0123456789\nsomething\n"]]
+        self.run_it(*left)
+        self.assertEqual(["delete maasmodelrefs.maas.opendatahub.io dust-second -n models-as-a-service --ignore-not-found", "delete externalmodels.inference.opendatahub.io dust-second -n models-as-a-service --ignore-not-found",
+                          "delete externalproviders.inference.opendatahub.io dust-main-0123456789 -n models-as-a-service", "delete secret maas-upstream-second-0123456789 -n models-as-a-service"], self.deleted())
+        out = self.run_it(["get maasmodelrefs.*phase", 0, "Pending/False"], *left, code=1)   # the old address may still be in use
+        self.assertIn("maasmodelrefs.maas.opendatahub.io/dust-main is not ready", out)
+        self.assertFalse([d for d in self.deleted() if "0123456789" in d])
+
+    def test_no_model_or_no_key(self):
+        self.assertIn("no model is set", self.run_it(env={}))
         self.assertFalse([c for c in self.calls if '"kind": "List"' in c["stdin"]])
-        r = self.run_it("model-setup.sh", state=[["get secret maas-upstream", 0, ""]], env=self.ENV)
-        self.assertEqual(1, r.returncode)
-        self.assertIn("Secret maas-upstream-main is missing", r.stdout)
-        r = self.run_it("model-setup.sh", state=[["get maasmodelrefs.*phase", 0, "Pending/False"]], env=self.ENV)
-        self.assertEqual(1, r.returncode)
-        self.assertIn("does not take model dust-main", r.stdout)
+        self.assertIn("Secret maas-upstream-main-aaaaaaaaaa is missing", self.run_it(["get secret(/| )maas-upstream", 0, ""], code=1))
+        self.assertEqual([], self.changes)
 
     def test_the_rights(self):
         with open(os.path.join(ROOT, "gitops/platform/model/accounts.yaml")) as f:
             docs = [d for d in yaml.safe_load_all(f) if d]
         roles = {d["metadata"]["name"]: d["rules"] for d in docs if d["kind"] == "Role"}
         rule = lambda names, verbs: [{"apiGroups": [""], "resources": ["secrets"], "resourceNames": names, "verbs": verbs}]
-        self.assertEqual({"model-key-next": rule(["advisor-model-next"], ["patch"]),
-                          "model-key": rule(["advisor-model", "advisor-model-next", "advisor-model-previous"], ["get", "patch"])}, roles)
+        self.assertEqual({"model-key-next": rule(["advisor-model-next"], ["patch"]), "model-key": rule(list(NAMES), ["get", "patch"])}, roles)
         to = {(d["metadata"]["namespace"], d["roleRef"]["name"]): sorted(s["namespace"] + "/" + s["name"] for s in d["subjects"]) for d in docs if d["kind"] == "RoleBinding"}
         self.assertEqual({("dust-app", "model-key-next"): ["dust-model/dust-model-client"], ("dust-app", "model-key"): ["dust-app/model-key"],
                           ("dust-install", "system:image-puller"): ["dust-app/model-key", "dust-model/dust-model-client"]}, to)
         self.assertFalse([d for d in docs if d["kind"] in ("ClusterRole", "ClusterRoleBinding", "Secret")])
         for d in docs:
+            self.assertEqual("dust-install", d["metadata"]["labels"]["app.kubernetes.io/managed-by"], d["metadata"]["name"])
             if d["kind"] == "CronJob":
                 self.assertIs(True, d["spec"]["suspend"])
                 pod = d["spec"]["jobTemplate"]["spec"]["template"]["spec"]

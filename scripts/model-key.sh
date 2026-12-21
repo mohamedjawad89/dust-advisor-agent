@@ -1,53 +1,121 @@
 #!/usr/bin/env bash
-# model-key.sh [renew] : the gateway key of the advisor. Without renew it makes one only when there is none, when it is
-# refused or when fewer than 7 days are left. This script starts Jobs and never sees a key. The Jobs have small rights
-# (gitops/platform/model/accounts.yaml), and their code is that of the installed commit.
-# The old key works until the backend runs with the new one, so a restart at any moment finds a working key.
+# model-key.sh            the gateway key of the advisor: finishes what an earlier run left, then makes a key only when
+#                         there is none, when the gateway says it is gone, or when fewer than 7 days are left
+# model-key.sh renew      the same, and always makes a new one
+# model-key.sh drop <id>  revokes a key that nothing uses
+# This script starts Jobs and never sees a key. The Jobs have small rights (gitops/platform/model/accounts.yaml), and
+# their code is that of the installed commit. The notes on the three Secrets say how far a renewal is:
+#   advisor-model-next: a new key, marked when tested. advisor-model: the key in use, marked as pending until the backend
+#   runs with it and the old key is revoked. advisor-model-previous: the old key, until it is revoked.
+# The old key works until then, so a restart at any moment finds a working key. Only keys named in these notes are revoked.
 set -euo pipefail
 W="${GATEWAY_WAIT_S:-5}" MODE="${1:-}"
 fail() { echo "FAILED: $*"; exit 1; }
 command -v jq >/dev/null || fail "jq is missing"
-job() {   # $1 namespace, $2 part of the work, $3 key to keep. Leaves the last lines in OUT. 1: it failed. Stops when it cannot tell
-  local name="model-key-$2-$(date +%s)" i state=""
-  oc create job "$name" -n "$1" --from=cronjob/model-key --dry-run=client -o json \
-    | jq --arg mode "$2" --arg keep "${3:-}" '.spec.template.spec.containers[0].env += [{name: "MODE", value: $mode}, {name: "KEEP", value: $keep}]' \
-    | oc create -f - >/dev/null || fail "cannot start Job $name in $1"
+idle() {   # $1 namespace. One Job at a time: its fixed name is the lock. A finished one is removed
+  local state
+  state="$(oc get job model-key -n "$1" --ignore-not-found -o jsonpath='there {range .status.conditions[?(@.status=="True")]}{.type} {end}')" || fail "cannot read Job model-key in $1"
+  case "$state" in
+    "") ;;
+    *" Complete "*|*" Failed "*) oc delete job model-key -n "$1" --cascade=foreground --wait --timeout=60s >/dev/null || fail "cannot remove the finished Job model-key in $1";;
+    *) fail "Job model-key in $1 from another run is not finished. It ends after five minutes at most. Try again then";;
+  esac
+}
+job() {   # $1 namespace, $2 part of the work, $3 id of a key. Leaves the last lines in OUT. 1: it failed. Stops when it cannot tell
+  local i state=""
+  idle "$1"
+  oc create job model-key -n "$1" --from=cronjob/model-key --dry-run=client -o json \
+    | jq --arg mode "$2" --arg id "${3:-}" '.spec.template.spec.containers[0].env += [{name: "MODE", value: $mode}, {name: "ID", value: $id}]' \
+    | oc create -f - >/dev/null || fail "cannot start Job model-key ($2) in $1"
   for i in $(seq 1 90); do
-    state="$(oc get job "$name" -n "$1" -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null)" || state=""
-    case "$state" in 1/*|*/1) break;; esac
+    state="$(oc get job model-key -n "$1" -o jsonpath='there {range .status.conditions[?(@.status=="True")]}{.type} {end}' 2>/dev/null)" || state=""
+    case "$state" in *" Complete "*|*" Failed "*) break;; esac
     sleep "$W"
   done
-  OUT="$(oc logs "job/$name" -n "$1" --tail=20 2>/dev/null)" || OUT="its log cannot be read"
+  OUT="$(oc logs job/model-key -n "$1" --tail=20 2>/dev/null)" || OUT="its log cannot be read"
   sed "s/^/  $2: /" <<<"$OUT"
-  case "$state" in 1/*) return 0;; */1) return 1;; esac
-  fail "cannot tell how Job $name in $1 ended. Nothing more is done"
+  case "$state" in *" Complete "*) return 0;; *" Failed "*) return 1;; esac
+  fail "cannot tell how Job model-key ($2) in $1 ended. Nothing more is done"
 }
-key_id() { oc get secret advisor-model -n dust-app -o jsonpath='{.metadata.annotations.dust/key-id}'; }   # of the key in use
-restart_backend() {   # it starts only when it is ready, and it is ready also without a model
-  local there
-  there="$(oc get deployment advisor -n dust-app --ignore-not-found -o name)" || return 1
+look() {   # how far the renewal is: the notes of the three Secrets in one reading, never the keys
+  local all name id tested pending n=0
+  all="$(oc get secret advisor-model advisor-model-next advisor-model-previous -n dust-app \
+    -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.annotations.dust/key-id}|{.metadata.annotations.dust/key-tested}|{.metadata.annotations.dust/key-pending}{"\n"}{end}')" \
+    || fail "cannot read the notes of the Secrets in dust-app"
+  NOW="" PENDING="" NEXT="" TESTED="" OLD=""
+  while IFS='|' read -r name id tested pending; do
+    case "$name" in
+      advisor-model) NOW="$id" PENDING="$pending" n=$((n + 1));;
+      advisor-model-next) NEXT="$id" TESTED="$tested" n=$((n + 1));;
+      advisor-model-previous) OLD="$id" n=$((n + 1));;
+    esac
+  done <<<"$all"
+  [ $n = 3 ] || fail "the three Secrets of the key are not all in dust-app. Run ./install.sh --step secrets"
+}
+backend() { oc get deployment advisor -n dust-app --ignore-not-found -o name; }
+restart_backend() {
+  local there; there="$(backend)" || fail "cannot look for the backend"
   [ -n "$there" ] || { echo "the backend is not installed yet"; return 0; }
   oc rollout restart deployment/advisor -n dust-app >/dev/null && oc rollout status deployment/advisor -n dust-app --timeout=300s
 }
+# The backend is ready also when no model answers it, so a restart proves nothing about the key. Until it has a check of
+# its own that makes a call, the old key is not revoked while there is a backend.
+backend_answers() { local there; there="$(backend)" || return 1; [ -z "$there" ]; }
 
+recover() {   # brings what the notes show to its end. Afterwards one key is in use and nothing is left over
+  look
+  if [ -n "$NEXT" ]; then
+    if [ "$NEXT" = "$NOW" ]; then job dust-app clear || fail "Secret advisor-model-next could not be emptied"
+    elif [ "$TESTED" = yes ] && [ -z "$PENDING" ]; then job dust-app switch || fail "the new key was not put in place completely"
+    else
+      job dust-model drop "$NEXT" || fail "a key that is not used could not be revoked: $NEXT"
+      job dust-app clear || fail "Secret advisor-model-next could not be emptied"
+    fi
+    look
+  fi
+  if [ -n "$PENDING" ] || [ -n "$OLD" ]; then finish; fi
+}
+finish() {
+  if ! restart_backend; then
+    [ -n "$OLD" ] && [ "$OLD" != "$NOW" ] || fail "the backend does not start, and there is no older key to go back to"
+    job dust-app restore || fail "the backend does not start with the new key, and the old one could not be put back"
+    recover
+    fail "the backend does not start with the new key. The old one is back in use and the new one is revoked"
+  fi
+  if [ -n "$OLD" ] && [ "$OLD" != "$NOW" ]; then
+    backend_answers || fail "the new key is in use, but it is not proven that the backend can call a model with it. So the old key $OLD is not revoked yet"
+    job dust-model drop "$OLD" || fail "the new key is in use, but the old one may still work: $OLD"
+  fi
+  job dust-app settle || fail "the new key is in use and the old one does not work any more, but a copy of it may be left in Secret advisor-model-previous"
+}
+
+idle dust-app; idle dust-model
+if [ "$MODE" = drop ]; then
+  look; id="${2:-}"
+  [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || fail "usage: $0 drop <id>"
+  case " $NOW $NEXT $OLD " in *" $id "*) fail "key $id is in use or part of a renewal";; esac
+  job dust-model drop "$id" || fail "key $id is not revoked"
+  exit 0
+fi
 models="$(oc get configmap dust-models -n dust-model -o jsonpath='{.data.names}')" || fail "the models are not set up. Run ./install.sh first"
 [ -n "$models" ] || { echo "no model is set in install.env, so there is no key to make"; exit 0; }
+recover
 if [ "$MODE" != renew ]; then
   job dust-app check || fail "the present key could not be checked. It is left as it is"
-  case "$OUT" in *"result: ok"*) echo "the present key works and is kept"; exit 0;; *"result: renew"*) ;; *) fail "the check gave no result";; esac
+  case "$OUT" in
+    *"result: ok"*) echo "the present key works and is kept"; exit 0;;
+    *"result: renew"*) ;;
+    *"result: refused"*)
+      job dust-model state "$NOW" || fail "the gateway refuses the present key and does not say why. It is left as it is"
+      case "$OUT" in *"result: gone"*) ;; *) fail "the key is valid, but the gateway refuses it. A new key would not help: look at the policy and the subscription";; esac;;
+    *) fail "the check gave no result";;
+  esac
 fi
-old="$(key_id)" || fail "cannot read the notes of Secret advisor-model"
 job dust-model make || fail "there is no new key. The one in use has not changed"
-job dust-app switch || fail "the new key was not put in place completely. Run ./install.sh --step model-key again"
-new="$(key_id)" || fail "cannot read the notes of Secret advisor-model"
-[ -n "$new" ] && [ "$new" != "$old" ] || fail "the new key is not in place"
-if ! restart_backend; then
-  [ -n "$old" ] || fail "the backend does not start with the new key, and there is no older one"
-  job dust-app restore || fail "the backend does not start with the new key, and the old one could not be put back"
-  restart_backend || fail "the backend starts with neither key. Both still work"
-  job dust-model tidy "$old" || fail "the old key is back in use. The new one is not revoked: $new"
-  fail "the backend does not start with the new key. The old one is back in use and the new one is revoked"
-fi
-job dust-model tidy "$new" || fail "the new key is in use, but older ones may still work: ${old:-unknown}. Run ./install.sh --step model-key again"
-job dust-app settle || fail "the new key is in use and the old one is revoked, but a copy of the old one is left in Secret advisor-model-previous"
+recover
+look
+[ -n "$NOW" ] && [ -z "$NEXT$OLD$PENDING" ] || fail "the renewal is not complete. Run this step again"
 echo "the new gateway key is in use"
+if job dust-model list; then
+  for id in ${OUT#*keys: }; do [ "$id" = "$NOW" ] || echo "key $id also works, and nothing here uses it. To revoke it: scripts/model-key.sh drop $id"; done
+else echo "whether other keys are left over is not known"; fi

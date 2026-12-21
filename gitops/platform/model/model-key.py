@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
 """Makes, checks, switches and revokes the gateway key of the advisor. Runs only in Jobs, each with its own small rights.
+scripts/model-key.sh decides which part runs when.
 
 In namespace dust-model, as dust-model-client, which can create keys and write advisor-model-next, and can read nothing:
-  make      a new key, valid 30 days, into advisor-model-next. Then one short call with it. If that fails, it is revoked
-  tidy      revokes every key of this account except KEEP
+  make      a new key, valid 30 days, into advisor-model-next. Then one short call with it. Only when a model answers is
+            the key marked as tested. Else it is revoked
+  drop      revokes the one key named in ID
+  state     asks the gateway about the key named in ID: "result: active" or "result: gone"
+  list      prints the ids of all working keys of this account
 In namespace dust-app, as model-key, which can read and write the three Secrets of the key, and nothing else:
-  check     prints "result: ok" or "result: renew" for the key in use
-  switch    advisor-model to advisor-model-previous, then advisor-model-next to advisor-model
-  restore   advisor-model-previous back to advisor-model
-  settle    empties advisor-model-previous
+  check     prints "result: ok", "result: renew" or "result: refused" for the key in use
+  switch    advisor-model to advisor-model-previous, then advisor-model-next to advisor-model, marked as pending
+  restore   advisor-model-previous back to advisor-model, and the key that was there to advisor-model-next, untested
+  clear     empties advisor-model-next
+  settle    empties advisor-model-previous and takes the mark off advisor-model
+Every part can stop at any point: what the Secrets then hold is enough to go on.
 
 No key, no answer and no error text of a server is ever printed: a server can repeat what it was sent. Redirects are not
 followed and certificates are always checked. Python 3.9, no library.
 """
 import base64, datetime, http.client, json, os, re, ssl, sys, time, urllib.parse
 
-SA = os.environ.get("ACCOUNT_DIR", "/var/run/secrets/kubernetes.io/serviceaccount")
-GATEWAY = os.environ.get("GATEWAY", "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local")
-CLUSTER = os.environ.get("CLUSTER", "https://kubernetes.default.svc")
+ENV = os.environ
+SA = ENV.get("ACCOUNT_DIR", "/var/run/secrets/kubernetes.io/serviceaccount")
+GATEWAY = ENV.get("GATEWAY", "https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local")
+CLUSTER = ENV.get("CLUSTER", "https://kubernetes.default.svc")
 NEXT, NOW, PREVIOUS = "advisor-model-next", "advisor-model", "advisor-model-previous"
-ID, EXPIRES = "dust/key-id", "dust/key-expires"
+NOTES = ("dust/key-id", "dust/key-expires", "dust/key-tested", "dust/key-pending")
 DAYS_LEFT = 7
-WAIT_S = float(os.environ.get("WAIT_S", "5"))
+WAIT_S = float(ENV.get("WAIT_S", "5"))
 
 
 class Stop(Exception):
@@ -60,17 +67,17 @@ def secret_path(name):
 
 
 def read(name):
-    """Key, id and end of one Secret. Empty strings when it holds no key."""
+    """Key, id, end and the two marks of one Secret. Empty strings for what is not there."""
     status, d = call(CLUSTER, "GET", secret_path(name), token())
     if status != 200:
         raise Stop("cannot read Secret %s (status %d)" % (name, status))
     notes = d.get("metadata", {}).get("annotations") or {}
-    return base64.b64decode((d.get("data") or {}).get("key") or "").decode(), notes.get(ID, ""), notes.get(EXPIRES, "")
+    return base64.b64decode((d.get("data") or {}).get("key") or "").decode(), *(notes.get(n) or "" for n in NOTES)
 
 
-def write(name, key, key_id, expires):
+def write(name, key="", key_id="", expires="", tested="", pending=""):
     """One request changes key and notes together. Its answer holds the key and is dropped."""
-    body = {"metadata": {"annotations": {ID: key_id, EXPIRES: expires}}, "data": {"key": base64.b64encode(key.encode()).decode()}}
+    body = {"metadata": {"annotations": dict(zip(NOTES, (key_id, expires, tested, pending)))}, "data": {"key": base64.b64encode(key.encode()).decode()}}
     return call(CLUSTER, "PATCH", secret_path(name), token(), body, "application/merge-patch+json")[0]
 
 
@@ -78,6 +85,10 @@ def must_write(name, *values):
     status = write(name, *values)
     if status != 200:
         raise Stop("cannot write Secret %s (status %d)" % (name, status))
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
 
 
 def moment(text):
@@ -94,13 +105,31 @@ def is_id(text):
 
 
 def revoke(key_id):
-    """True when the gateway says that the key is revoked. An unclear answer is looked up by the id."""
+    """True when the gateway says that the key does not work any more. An unclear answer is looked up by the id."""
     path = "/maas-api/v1/api-keys/" + key_id
     status, d = call(GATEWAY, "DELETE", path, token())
     if status == 200 and d.get("status") == "revoked":
         return True
-    status, d = call(GATEWAY, "GET", path, token())
-    return status == 200 and d.get("status") in ("revoked", "expired")
+    return known(key_id) == "gone"
+
+
+def known(key_id):
+    """What the gateway says about a key: active, gone (revoked, expired or not known), or nothing when it is unclear."""
+    status, d = call(GATEWAY, "GET", "/maas-api/v1/api-keys/" + key_id, token())
+    if status == 404:   # also the answer of a gateway without its key service, so ask that for something it always has
+        return "gone" if call(GATEWAY, "POST", "/maas-api/v1/api-keys/search", token(), {})[0] == 200 else ""
+    if status == 200 and d.get("status") in ("revoked", "expired"):
+        return "gone"
+    return "active" if status == 200 and d.get("status") == "active" else ""
+
+
+def answers(status, d):
+    """Whether this is a chat completion with text in it."""
+    try:
+        text = d["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    return status == 200 and isinstance(text, str) and bool(text.strip())
 
 
 def works(key, models):
@@ -110,16 +139,16 @@ def works(key, models):
         seen = []
         for model in models:
             status, d = call(GATEWAY, "POST", "/v1/chat/completions", key,
-                             {"model": model, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 5})
-            seen.append("%s: %s" % (model, status or "no answer"))
-            if status == 200 and d.get("choices"):
+                             {"model": model, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 20})
+            if answers(status, d):
                 return True
+            seen.append("%s: %s" % (model, "200 without a text" if status == 200 else status or "no answer"))
         print("test call: " + ", ".join(seen), flush=True)
     return False
 
 
 def make():
-    models = os.environ.get("MODELS", "").split()
+    models = ENV.get("MODELS", "").split()
     if not models:
         raise Stop("there is no model")
     status, d = call(GATEWAY, "POST", "/maas-api/v1/api-keys", token(),
@@ -128,25 +157,50 @@ def make():
         raise Stop("the gateway gave no key (status %d)" % status)
     key, key_id, end = d.get("key"), d.get("id"), moment(d.get("expiresAt"))
     if not is_id(key_id):
-        raise Stop("the gateway made a key without a usable id. The next run of this step revokes it")
+        raise Stop("the gateway made a key without a usable id, so it cannot be used or revoked here. It ends by itself")
     problem = ""
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{16,512}", key) or not end:
         problem = "the answer of the gateway holds no usable key or end date"
+    elif (end - now()).days < DAYS_LEFT:
+        problem = "the new key would end in less than %d days. Look at the longest time the gateway allows" % DAYS_LEFT
     else:
-        status = write(NEXT, key, key_id, end.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        ends = end.strftime("%Y-%m-%dT%H:%M:%SZ")
+        status = write(NEXT, key, key_id, ends)
         if status != 200:
             problem = "cannot write Secret %s (status %d)" % (NEXT, status)
         elif not works(key, models):
             problem = "no model answers a call with the new key"
+        else:
+            must_write(NEXT, key, key_id, ends, "yes")
     if problem:
         gone = revoke(key_id)
-        write(NEXT, "", "", "")
-        raise Stop(problem + (". The new key is revoked" if gone else ". The new key %s could not be revoked. The next run of this step does it" % key_id))
+        if gone:
+            write(NEXT)   # else its id stays there, and the next run revokes it
+        raise Stop(problem + (". The new key is revoked" if gone else ". The new key %s could not be revoked" % key_id))
     print("done, valid until " + end.strftime("%Y-%m-%d"))
 
 
-def own_keys():
-    """The ids of all working keys of this account."""
+def asked():
+    key_id = ENV.get("ID", "")
+    if not is_id(key_id):
+        raise Stop("ID must name a key")
+    return key_id
+
+
+def drop():
+    if not revoke(asked()):
+        raise Stop("not revoked: " + asked())
+    print("done")
+
+
+def state():
+    result = known(asked())
+    if not result:
+        raise Stop("the gateway does not say what became of key " + asked())
+    print("result: " + result)
+
+
+def list_keys():
     found = []
     while True:
         status, d = call(GATEWAY, "POST", "/maas-api/v1/api-keys/search", token(),
@@ -155,78 +209,80 @@ def own_keys():
         if status != 200 or not isinstance(page, list) or not all(isinstance(k, dict) and is_id(k.get("id")) for k in page):
             raise Stop("cannot list the keys (status %d)" % status)
         if any(k.get("username") != "system:serviceaccount:dust-model:dust-model-client" for k in page):
-            raise Stop("the list holds keys of somebody else. Nothing is revoked")
+            raise Stop("the list holds keys of somebody else")
         found += [k["id"] for k in page]
         if not d.get("has_more") or not page:
-            return found
+            print("keys: " + " ".join(found))
+            return
         if len(found) > 1000:
             raise Stop("too many keys")
 
 
-def tidy():
-    keep = os.environ.get("KEEP", "")
-    if not is_id(keep):
-        raise Stop("KEEP must name the key in use")
-    keys = own_keys()
-    if keep not in keys:
-        raise Stop("the key in use is not in the list of the gateway. Nothing is revoked")
-    left = [k for k in keys if k != keep and not revoke(k)]
-    if left:
-        raise Stop("not revoked: " + " ".join(left))
-    print("done, keys revoked: %d" % (len(keys) - 1))
-
-
 def check():
-    key, key_id, end = read(NOW)
+    key, key_id, end = read(NOW)[:3]
     end = moment(end)
     if not key or not is_id(key_id) or not end:
         print("no key yet\nresult: renew")
         return
-    days = (end - datetime.datetime.now(datetime.timezone.utc)).days
+    days = (end - now()).days
     if days < DAYS_LEFT:
         print("days left: %d\nresult: renew" % max(days, 0))
         return
     status, _ = call(GATEWAY, "GET", "/maas-api/v1/models", key)
     if status == 200:
         print("days left: %d\nresult: ok" % days)
-    elif status in (401, 403):
-        print("the gateway refuses the key (status %d)\nresult: renew" % status)
+    elif status in (401, 403):   # the key, or a policy: only the gateway's record of the key tells
+        print("the gateway refuses the key (status %d)\nresult: refused" % status)
     else:
         raise Stop("the gateway does not answer as expected (status %d), so nothing is known about the key" % status)
 
 
 def switch():
     new = read(NEXT)
-    if not new[0] or not is_id(new[1]) or not moment(new[2]):
-        raise Stop("Secret %s holds no key" % NEXT)
-    now = read(NOW)
-    if now[1] != new[1]:   # else a switch that was cut short: the previous key is already kept
-        must_write(PREVIOUS, *now)
-        must_write(NOW, *new)
-    must_write(NEXT, "", "", "")
+    if not new[0] or not is_id(new[1]) or not moment(new[2]) or new[3] != "yes":
+        raise Stop("Secret %s holds no tested key" % NEXT)
+    old = read(NOW)
+    if old[1] != new[1]:
+        must_write(PREVIOUS, *old[:4])
+        must_write(NOW, *new[:4], "yes")
+    must_write(NEXT)
     print("done")
 
 
 def restore():
-    old = read(PREVIOUS)
-    if not old[0]:
+    old, bad = read(PREVIOUS), read(NOW)
+    if not old[0] or not is_id(old[1]):
         raise Stop("there is no previous key")
-    must_write(NOW, *old)
+    if bad[1] != old[1]:
+        must_write(NEXT, *bad[:3])   # untested, so the only thing that can happen to it is that it is revoked
+        must_write(NOW, *old[:4], "yes")
+    print("done")
+
+
+def clear():
+    must_write(NEXT)
     print("done")
 
 
 def settle():
-    must_write(PREVIOUS, "", "", "")
+    must_write(PREVIOUS)
+    status = call(CLUSTER, "PATCH", secret_path(NOW), token(), {"metadata": {"annotations": {NOTES[3]: ""}}}, "application/merge-patch+json")[0]
+    if status != 200:
+        raise Stop("cannot write Secret %s (status %d)" % (NOW, status))
     print("done")
 
 
-if __name__ == "__main__":
-    modes = {f.__name__: f for f in (make, tidy, check, switch, restore, settle)}
+def main():
+    modes = {f.__name__.split("_")[0]: f for f in (make, drop, state, list_keys, check, switch, restore, clear, settle)}
     try:
-        modes[os.environ["MODE"]]()
+        modes[ENV["MODE"]]()
+        return 0
     except Stop as problem:
         print("FAILED: %s" % problem)
-        sys.exit(1)
     except Exception as problem:   # its text could hold a key
-        print("FAILED: %s in %s" % (type(problem).__name__, os.environ.get("MODE")))
-        sys.exit(1)
+        print("FAILED: %s in %s" % (type(problem).__name__, ENV.get("MODE")))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

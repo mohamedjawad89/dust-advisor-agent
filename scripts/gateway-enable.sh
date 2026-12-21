@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 F=gitops/platform/gateway INFRA=redhat-ai-gateway-infra GWNS=openshift-ingress GW=maas-default-gateway KNS=kuadrant-system
 SVC=$GW-openshift-default W="${GATEWAY_WAIT_S:-15}"
 LIMIT="${GATEWAY_LIMIT_S:-3200}"   # seconds for all of this. The Job has 4500, of which the operator before it can use 1200
-fail() { echo "FAILED: $*"; exit 1; }
+. scripts/owner.sh
 wait_for() {   # $1 what, $2 tries, then the command
   local what="$1" n="$2" i; shift 2
   for i in $(seq 1 "$n"); do
@@ -35,18 +35,10 @@ within() {   # $1 what, then a script that waits by itself. It ends with the tim
 }
 
 # ---- look first --------------------------------------------------------------------------------------------------
-# every object of the two files that this installer writes, and the two Secrets it makes
-objects="$(python3 -c '
-import sys, yaml
-print("secret/maas-db-config '$INFRA'\nsecret/maas-postgres '$INFRA'")
-for f in sys.argv[1:]:
-    for d in yaml.safe_load_all(open(f)):
-        group = d["apiVersion"].rpartition("/")[0]
-        print("%s/%s %s" % (d["kind"].lower() + ("." + group if group else ""), d["metadata"]["name"], d["metadata"]["namespace"]))' $F/gateway.yaml $F/database.yaml)" || fail "cannot read the files in $F"
-while read -r name ns; do
-  owner="$(oc get "$name" -n "$ns" --ignore-not-found -o jsonpath='there {.metadata.labels.app\.kubernetes\.io/managed-by}')" || fail "cannot read $name in $ns. Nothing is changed"
-  case "$owner" in ""|"there dust-install") ;; *) fail "$name in $ns was not made by this installer. Nothing is changed";; esac
-done <<<"$objects"
+objects="$(objects_of $F/gateway.yaml $F/database.yaml)" || fail "cannot read the files in $F"
+own_only <<<"secret/maas-db-config $INFRA
+secret/maas-postgres $INFRA
+$objects"
 class="$(oc get gatewayclass openshift-default --ignore-not-found -o jsonpath='{.spec.controllerName}')" || fail "cannot read the GatewayClass"
 case "$class" in ""|openshift.io/gateway-controller/v1) ;; *) fail "GatewayClass openshift-default belongs to $class. Nothing is changed";; esac
 kuadrant="$(oc get kuadrant -A -o jsonpath='{.items[*].metadata.namespace}')" || fail "cannot read Kuadrant"

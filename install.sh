@@ -4,7 +4,8 @@
 #   ./install.sh --step <name>   run one step again: operators rhoai gateway secrets model-key
 #                                secrets writes the model keys from install.env to the cluster again. After a change of
 #                                an address or a model name run ./install.sh without --step
-#                                model-key makes a new gateway key, switches to it and revokes the old one
+#                                model-key makes a new gateway key, switches to it and revokes the old one. It also
+#                                finishes one that was cut short
 # It starts two Argo CD applications and watches them. Their steps run as Jobs in the cluster (scripts/install-step.sh).
 # Settings: install.env (see install.env.example), or the file named in INSTALL_ENV.
 # A model key goes from install.env to one Secret, through standard input. It is never an argument, a setting of Argo CD,
@@ -63,10 +64,16 @@ model_settings() {   # $1 prefix of the settings, $2 of the values: 1 when it is
   [[ "${!m}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "$m holds a character that is not allowed"
   [[ "${!e}" =~ ^https://([A-Za-z0-9.-]+)(:([0-9]+))?(/[A-Za-z0-9._/-]*)?$ ]] || die "$e must look like https://host/v1, without a name or key in it"
   path="${BASH_REMATCH[4]:-}"
-  add "$2_HOST" "${BASH_REMATCH[1]}"; add "$2_PORT" "${BASH_REMATCH[3]:-443}"
-  add "$2_PATH" "${path%/}/chat/completions"; add "$2_MODEL" "${!m}"
+  local host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[3]:-443}" id
+  path="${path%/}/chat/completions"
+  add "$2_HOST" "$host"; add "$2_PORT" "$port"; add "$2_PATH" "$path"; add "$2_MODEL" "${!m}"
+  # A short name for this destination. The Secret of the key carries it, so a key can only go where it was meant to go:
+  # another address gets another Secret, and the gateway changes both at once.
+  id="$(printf '%s' "$host:$port$path" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-10)"
+  [[ "$id" =~ ^[0-9a-f]{10}$ ]] || die "sha256sum and shasum are missing"
+  printf -v "$2_ID" '%s' "$id"; add "$2_ID" "$id"
 }
-MAIN="" SECOND=""
+MAIN="" SECOND="" MAIN_ID="" SECOND_ID=""
 if model_settings PROVIDER MAIN; then MAIN=yes; fi
 if model_settings PROVIDER_FALLBACK SECOND; then SECOND=yes; fi
 [ -z "$SECOND" ] || [ -n "$MAIN" ] || die "PROVIDER_FALLBACK_* is set but PROVIDER_* is not"
@@ -136,23 +143,38 @@ warnings() {   # $1 Job: prints its warnings. 1 when there are some or the log c
 }
 
 # ---- the model keys ----------------------------------------------------------------------------------------------
-put_key() {   # $1 Secret, $2 name of the setting. The answer of oc can hold the key, so none of it is shown
+own_secret() {   # $1 Secret: stops when somebody else made it
   local owner
   owner="$(oc get secret "$1" -n $KEYNS --ignore-not-found -o jsonpath='there {.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)" \
     || die "cannot read Secret $1 in $KEYNS"
-  case "$owner" in ""|"there dust-install") ;; *) die "Secret $1 in $KEYNS was not made by this installer. It is left as it is";; esac
+  case "$owner" in ""|"there dust-install") ;; *) die "Secret $1 in $KEYNS was not made by this installer. Nothing is changed";; esac
+}
+put_key() {   # $1 Secret, $2 name of the setting. The answer of oc can hold the key, so none of it is shown
   printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"%s","namespace":"%s","labels":{"inference.llm-d.ai/ipp-managed":"true","app.kubernetes.io/managed-by":"dust-install"}},"stringData":{"api-key":"%s"}}' \
     "$1" "$KEYNS" "${!2}" | oc apply --server-side --field-manager=dust-install -f - >/dev/null 2>&1 \
     || die "could not write Secret $1 in $KEYNS (no right to, or something else changed it)"
   echo "Secret $1: written"
 }
+same_addresses() {   # for a run that writes only the keys: the gateway must already use these addresses
+  local there now="" n want="dust-main-$MAIN_ID ${SECOND_ID:+dust-second-$SECOND_ID}"
+  there="$(oc get crd externalmodels.inference.opendatahub.io --ignore-not-found -o name)" || die "cannot read the cluster"
+  [ -n "$there" ] || return 0
+  for n in main second; do
+    there="$(oc get externalmodels.inference.opendatahub.io dust-$n -n $KEYNS --ignore-not-found -o jsonpath='{.spec.externalProviderRefs[0].ref.name}')" || die "cannot read model dust-$n"
+    now="$now$there "
+  done
+  [ -z "${now// }" ] || [ "${now% }" = "$want" ] \
+    || die "the address of a model in $SETTINGS is not the one in the cluster. Nothing is changed. Run ./install.sh without --step"
+}
 write_keys() {
   if [ -z "$MAIN" ]; then
     echo "WARN: PROVIDER_* is not filled in. The install goes on; the assistant will say that it is not ready."; return
   fi
+  own_secret "maas-upstream-main-$MAIN_ID"
+  [ -z "$SECOND" ] || own_secret "maas-upstream-second-$SECOND_ID"
   oc get ns "$KEYNS" >/dev/null 2>&1 || oc create ns "$KEYNS" >/dev/null
-  put_key maas-upstream-main PROVIDER_KEY
-  [ -z "$SECOND" ] || put_key maas-upstream-second PROVIDER_FALLBACK_KEY
+  put_key "maas-upstream-main-$MAIN_ID" PROVIDER_KEY
+  [ -z "$SECOND" ] || put_key "maas-upstream-second-$SECOND_ID" PROVIDER_FALLBACK_KEY
 }
 
 # ---- one step ----------------------------------------------------------------------------------------------------
@@ -161,6 +183,7 @@ if [ "$MODE" = step ]; then
   lock
   if [ "$STEP" = model-key ]; then scripts/model-key.sh renew; exit; fi   # small Jobs of its own, without the admin right
   if [ "$STEP" = secrets ]; then
+    same_addresses
     write_keys
     there="$(oc get job install-secrets -n $NS --ignore-not-found -o name)" || die "cannot read the Jobs in $NS"
     [ -n "$there" ] || exit 0

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prints the objects that put the models behind the gateway, for `oc apply -f -`. The settings come from the environment:
-MAIN_HOST, _PORT, _PATH and _MODEL, and the same with SECOND_ when there is a second model. No key is among them.
+MAIN_HOST, _PORT, _PATH, _MODEL and _ID, and the same with SECOND_ when there is a second model. No key is among them.
+_ID stands for the address. Provider and Secret carry it, so a new address never meets the key of an old one.
 
 Callers use the names dust-main and dust-second. The gateway puts in the provider's own model name and the provider key.
 """
@@ -22,9 +23,10 @@ def objects(env):
         return []
     out, inference = [], "inference.opendatahub.io"
     for n in names:
-        host, port, path, model = (env[n.upper() + "_" + k] for k in ("HOST", "PORT", "PATH", "MODEL"))
-        out += [make("ExternalProvider", "dust-" + n, {"provider": "openai", "endpoint": host, "auth": {"type": "apikey", "secretRef": {"name": "maas-upstream-" + n}}}, inference),
-                make("ExternalModel", "dust-" + n, {"externalProviderRefs": [{"ref": {"name": "dust-" + n}, "targetModel": model, "apiFormat": "openai-chat", "path": path, "weight": 100}]},
+        host, port, path, model, at = (env[n.upper() + "_" + k] for k in ("HOST", "PORT", "PATH", "MODEL", "ID"))
+        provider = "dust-%s-%s" % (n, at)
+        out += [make("ExternalProvider", provider, {"provider": "openai", "endpoint": host, "auth": {"type": "apikey", "secretRef": {"name": "maas-upstream-%s-%s" % (n, at)}}}, inference),
+                make("ExternalModel", "dust-" + n, {"externalProviderRefs": [{"ref": {"name": provider}, "targetModel": model, "apiFormat": "openai-chat", "path": path, "weight": 100}]},
                      inference, {"maas.opendatahub.io/port": port}),
                 make("MaaSModelRef", "dust-" + n, {"modelRef": {"kind": "ExternalModel", "name": "dust-" + n}})]
     refs = [{"name": "dust-" + n, "namespace": NS} for n in names]
