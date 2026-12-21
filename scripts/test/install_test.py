@@ -872,8 +872,10 @@ class Demo(unittest.TestCase):
         server = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(server.close)
         port = str(server.getsockname()[1])
-        for text in (probe[2], ask):
-            self.assertIn("/dev/tcp/127.0.0.1/8080", text)
+        for text, number in ((probe[2], "8080"), (ask, "8082")):   # 8082: the port for the scripts, which needs no sign-in
+            self.assertIn("/dev/tcp/127.0.0.1/" + number, text)
+        probe[2], ask = probe[2].replace("8080", port), ask.replace("8082", port)
+        self.assertIn("GET /data ", ask)
 
         def both(reply):
             out = []
@@ -885,15 +887,15 @@ class Demo(unittest.TestCase):
                         c.sendall(reply)
                 t = threading.Thread(target=serve)
                 t.start()
-                out.append(subprocess.run(["bash", "-c", text.replace("8080", port)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20))
+                out.append(subprocess.run(["bash", "-c", text], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20))
                 t.join()
             return out[0].returncode == 0, out[1].stdout.strip()
         self.assertEqual((True, "HTTP/1.0 200 OK"), both(b"HTTP/1.0 200 OK\r\n\r\n"))
         self.assertEqual((True, "HTTP/1.0 503 X"), both(b"HTTP/1.0 503 X\r\n\r\n"))
         self.assertEqual((False, "nothing"), both(b""))
         server.close()
-        self.assertNotEqual(0, subprocess.run(["bash", "-c", probe[2].replace("8080", port)], stderr=subprocess.DEVNULL).returncode)
-        self.assertEqual("closed\n", subprocess.run(["bash", "-c", ask.replace("8080", port)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout)
+        self.assertNotEqual(0, subprocess.run(["bash", "-c", probe[2]], stderr=subprocess.DEVNULL).returncode)
+        self.assertEqual("closed\n", subprocess.run(["bash", "-c", ask], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout)
 
     def test_no_image_no_change(self):
         for state in (["get istag advisor:", 0, ""], ["get istag tools:", 1, "forbidden"], ["get builds .*=advisor ", 0, ""], ["get istag advisor:", 0, "sha256:" + "9" * 64]):

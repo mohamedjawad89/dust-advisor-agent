@@ -3,15 +3,17 @@
 | Service | Port | What it does |
 |---|---|---|
 | `tools/` | 8081 | Answers the seven tools of `contracts/tools.json`. It has no clock, no session and no model. |
-| `advisor/` | 8080 | Holds the one replay clock and calls the tools. The sign-in is not built yet. |
+| `advisor/` | 8080 | Holds the one replay clock, calls the tools and the model, and checks who may do what |
 
-Both listen on this machine only. The advisor has no sign-in yet, so do not open it to others. In the cluster (`gitops/apps/demo.yaml`) the tool server listens to the advisor alone, by network policy, and the advisor to its own pod alone.
+Both listen on this machine only. Do not open the port of the advisor to others: it believes what the sign-in proxy tells it. In the cluster (`gitops/apps/demo.yaml`) the tool server listens to the advisor alone, by network policy, and the advisor to its own pod alone.
 
 ## Run
 
     cd apps && mvn package
     java -jar tools/target/quarkus-app/quarkus-run.jar
-    java -jar advisor/target/quarkus-app/quarkus-run.jar     # in a second terminal
+    DUST_SIGN_IN=off java -jar advisor/target/quarkus-app/quarkus-run.jar     # in a second terminal
+
+`DUST_SIGN_IN=off` makes everybody a presenter. It is for a machine of your own; in a cluster the advisor does not start with it.
 
 ## Tool server
 
@@ -35,6 +37,18 @@ Both listen on this machine only. The advisor has no sign-in yet, so do not open
 - The clock is in memory: run one copy. A restart starts at 06:00 with a new epoch, taken from the machine's clock in milliseconds. It is higher than the old one unless that clock was set back in between.
 - The active rule version is the setting `dust.rule-version` (`DUST_RULE_VERSION`).
 
+## Who may do what
+
+The sign-in proxy in the same pod says who somebody is, in the header `X-Forwarded-Email`. `SignIn` looks at every request on the port, also at one for a path that does not exist:
+
+- Without that header, or with two of it: HTTP 401.
+- The two groups are read from the cluster and kept for ten seconds. `dust-viewers` may look and ask, `dust-presenters` may also move the clock and reset. Everybody else gets HTTP 403. If the cluster does not answer, the last groups count for five minutes, then nobody gets in (HTTP 503).
+- Everything but looking and asking needs a presenter, however the path is written.
+- A request that can change something must come from the page itself: its `Origin` must be the address that it was sent to.
+- `X-Forwarded-User` is not used. The proxy cuts it at the `@`, so two people could share it. For a name without an `@` the proxy adds `@cluster.local` to the address. An account whose own name ends in `@cluster.local` would therefore count as the account without it: do not create one.
+
+Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside the pod only. `GET /data` says whether data comes from the tool server. It needs no sign-in, and the proxy sends nothing there.
+
 ## The assistant
 
 | Call | For |
@@ -56,7 +70,7 @@ Both listen on this machine only. The advisor has no sign-in yet, so do not open
 - A request to a model is never repeated and no redirect is followed. Certificates are always checked.
 - `ADVISOR_ENDPOINT`, `ADVISOR_KEY`, `ADVISOR_MODEL` and `ADVISOR_MODEL_LABEL` (the name on the screen) set the model, `ADVISOR_FALLBACK_*` a second one, and `ADVISOR_CA_FILE` the authorities to trust.
 - It has only talked to the fake provider in `scripts/test/model-kit/`, never to a real model.
-- Not there yet: limits for each user, recorded answers, the sign-in.
+- Not there yet: limits for each user and recorded answers.
 
 ## The check of an answer
 

@@ -16,20 +16,24 @@ SENTENCE = "I can only answer questions about the sample flights and the sample 
 CASES = [(c, s) for s in (False, True) for c in fake_endpoint.cases(s)]
 
 
+def free():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class Service:
     """One of the two services on a free port."""
 
     def __init__(self, name, **env):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port, self.inside = free(), free()
         self.url, self.file = "http://127.0.0.1:%d" % port, tempfile.TemporaryFile()
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("QUARKUS_", "DUST_", "ADVISOR_"))}
-        self.process = subprocess.Popen(["java", "-jar", str(ROOT / "apps" / name / "target/quarkus-app/quarkus-run.jar")], stdout=self.file, stderr=self.file, env=dict(clean, QUARKUS_HTTP_PORT=str(port), **env))
+        self.process = subprocess.Popen(["java", "-jar", str(ROOT / "apps" / name / "target/quarkus-app/quarkus-run.jar")], stdout=self.file, stderr=self.file, env={**clean, "QUARKUS_HTTP_PORT": str(port), "DUST_INSIDE_PORT": str(self.inside), "DUST_SIGN_IN": "off", **env})
         end = time.time() + 60
         while time.time() < end and self.process.poll() is None:
             try:
-                if self.call("/q/health/live")[0] == 200:
+                if self.call("/q/health/live")[0] in (200, 401):          # 401: it asks for a sign-in
                     return
             except OSError:
                 time.sleep(0.1)

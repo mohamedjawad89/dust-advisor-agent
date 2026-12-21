@@ -23,7 +23,7 @@ import check  # noqa: E402
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # never through a proxy
 STEPS = ["%02d:%02d" % (m // 60, m % 60) for m in range(6 * 60, 18 * 60 + 1, 15)]
 FIXTURES = ROOT / "contracts/fixtures"
-servers, urls, logs = {}, {}, tempfile.TemporaryDirectory()
+servers, urls, inside, logs = {}, {}, {}, tempfile.TemporaryDirectory()
 
 
 def http(service, path, body=None, kind="application/json"):
@@ -38,11 +38,17 @@ def http(service, path, body=None, kind="application/json"):
         return e.code, json.loads(text) if text[:1] == b"{" else {}
 
 
-def start(service, wait="/q/health/ready", **env):
+def free():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+        return s.getsockname()[1]
+
+
+def start(service, wait="/q/health/ready", **env):
+    port = free()
     urls[service] = "http://127.0.0.1:%d" % port
+    env = {"DUST_SIGN_IN": "off", "DUST_INSIDE_PORT": str(free()), **env}
+    inside[service] = env["DUST_INSIDE_PORT"]
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("QUARKUS_", "DUST_"))}
     log = Path(logs.name) / (service + ".log")
     with open(log, "ab") as out:
@@ -235,8 +241,7 @@ class Session(unittest.TestCase):
 
     def answers(self):
         """The check of scripts/answers.sh, with an oc that runs the command here instead of in the pod."""
-        port = urls["advisor"].rsplit(":", 1)[1]
-        script = 'oc() { shift 11; bash -c "${1/8080/%s}"; }; . scripts/answers.sh; answers' % port
+        script = 'oc() { shift 11; bash -c "${1/8082/%s}"; }; . scripts/answers.sh; answers' % inside["advisor"]
         return subprocess.run(["bash", "-c", script], cwd=ROOT, timeout=60).returncode
 
     def test_without_the_tool_server_and_after_a_restart(self):

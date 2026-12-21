@@ -136,12 +136,17 @@ final class Assistant {
             }
             Model model = models.get(i);
             Budget mine = budget.copy();
+            // the rest of the time, and nothing is asked when there is none
             long time = Math.min(end - System.nanoTime(), (i == 0 ? limits.first() : limits.second()).toNanos());
+            if (time <= 0) {
+                failures.add(new Failure(i, "timeout", 0));
+                continue;
+            }
             Model.Failed why;
             // The time covers all of it: connecting, the last byte of a reply, the tools and the check.
             Future<Outcome> running = threads.submit(() -> converse(model, question, flight, check, start.get(), mine));
             try {
-                Outcome o = running.get(Math.max(0, time), TimeUnit.NANOSECONDS);
+                Outcome o = running.get(time, TimeUnit.NANOSECONDS);
                 return new Outcome(o.kind(), o.model(), o.modelInReply(), o.text(), o.calls(), failures, o.rounds(), o.toolCalls());
             } catch (TimeoutException e) {
                 running.cancel(true);

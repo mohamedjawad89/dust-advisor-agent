@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import io.smallrye.common.annotation.Blocking;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -17,7 +18,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-/** The dashboard's API. Sign-in and the two groups come with the assistant; until then this listens on this machine only. */
+/** The dashboard's API. SignIn has looked at every request before it comes here. */
 @Path("/api")
 @Blocking
 @Produces(MediaType.APPLICATION_JSON)
@@ -26,11 +27,14 @@ public class AdvisorResource {
     Advisor advisor;
     @Inject
     ObjectMapper json;
+    @Inject
+    RoutingContext request;
 
+    /** The clock and the schedule, and whether the caller may move the clock. */
     @GET
     @Path("session")
     public ObjectNode session() {
-        return advisor.describe();
+        return advisor.describe().put("presenter", request.<Caller>get(SignIn.CALLER).presenter());
     }
 
     /** Presenter only: moves the clock on to {"session_epoch": ..., "time": "11:00"}. */
