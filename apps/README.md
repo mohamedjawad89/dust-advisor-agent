@@ -40,11 +40,15 @@ Both listen on this machine only. In the cluster (`gitops/apps/demo.yaml`) the s
 
 ## The page
 
-The advisor serves the dispatcher's page at `/`, from `advisor/src/main/resources/META-INF/resources/`: the data portal (map, flights by risk, alerts, visibility) and the assistant, with the look of the concept mockup.
+The advisor serves the dispatcher's page at `/`, from `advisor/src/main/resources/META-INF/resources/`: the data portal (map, flights by risk, alerts, visibility, dust exposure) and the assistant, with the look of the concept mockup.
 
 - Every number on it is a tool result from `GET /api/view`. The page only counts, sorts, and draws a plane between its two airports by the time of the schedule. `app.js` has the reading (`Dust.read`), which the tests run on real views.
 - It asks only its own origin. The fonts are those of the system, and `map.js` draws a plain grid of latitude and longitude with the airports at their real positions: there is no coastline. A coastline from a source with known terms would replace one function there. The policy header (`Content-Security-Policy` in `application.properties`) allows nothing else.
-- Everybody can look at another time with the slider; that fixes the view and leaves the replay alone. "Trial rule v1.1" shows the same moment scored by the stricter trial rule, for comparison (at 11:00 SND 118 turns red); "Back to the replay", Play and Reset return to the active rule and the live clock. A flight that lands after the newest forecast reads "Not scored yet". The presenter also gets Play, which moves the clock a quarter of an hour every 1.25 seconds, and Reset.
+- Everybody can look at another time with the slider; that fixes the view and leaves the replay alone. "Trial rule v2.1" shows the same moment scored by the stricter trial rule, for comparison (at 21:00 SND 118 turns from medium to high); "Back to the replay", Play and Reset return to the active rule and the live clock. A flight that lands after the newest forecast reads "Not scored yet". The presenter also gets Play, which moves the clock a quarter of an hour every 1.25 seconds, and Reset.
+- The replay crosses midnight, so the page names the day with the time ("1 Apr 20:00") and always shows the label of the scenario beside it. The length of the slider and its marks come from the scenario.
+- **GF** marks an airport with a gust front alert. It is a sample rule, and a note on the page says that it adds nothing to the warning systems of an airport.
+- The exposure bars share one scale, so the white line of the sample dust limit stands at the same place in each. The page says that an aircraft passed the limit, and nothing about its state.
+- A flight at medium or high risk lists its three options with the reason for each one that does not apply, as `flight_options` gives them.
 - When the sign-in has ended, a request comes back as a redirect or 401, and the page shows a link to `/oauth/sign_in`.
 - A value the tools did not give stays unknown: the page says "no forecast" or "no report" with the reason, draws a dashed ring where the dust forecast is missing, and a count over airports without a forecast says how many it leaves out. It never shows a missing value as zero or as "no".
 - The page shows a view only if it is still the one wanted when it arrives: an answer to an older choice of time, or from before a reset, is dropped. A view that failed is asked again at the next look at the session (every 3 seconds), and its problem stays on the page until a view arrives.

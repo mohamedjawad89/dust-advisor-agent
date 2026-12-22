@@ -7,6 +7,9 @@
   const P = (lon, lat) => [(lon - 34) * 30, (33 - lat) * 30];
   const COL = {red: '#d63f26', amber: '#e3a21a', green: '#2f8f8a', none: '#5c4a36'};
 
+  /* Dammam, Bahrain and Doha lie close together: their names go left, above and below, so that none covers another. */
+  const LABELS = {DMM: 'left', BAH: 'above', DOH: 'below'};
+
   function el(name, attrs, parent, text) {
     const e = document.createElementNS(NS, name);
     for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -57,8 +60,10 @@
       const g = el('g', {'data-ap': a.code, class: 'ap'}, layers.airports);
       el('circle', {cx: x, cy: y, r: 14, fill: 'transparent'}, g);
       el('circle', {cx: x, cy: y, r: 5, fill: '#f3e7d3'}, g);
-      el('text', {x: x + 9, y: y - 8, fill: '#f3e7d3', 'font-size': 14, 'font-weight': 700}, g, a.code);
-      el('text', {x: x + 9, y: y + 18, fill: '#b9a585', 'font-size': 12}, g, a.name);
+      const side = LABELS[a.code], left = side === 'left', line = side === 'above' ? -8 : 18;
+      const code = {x: left ? x - 9 : x + 9, y: side === 'below' ? y + 18 : y - 8, fill: '#f3e7d3', 'font-size': 14, 'font-weight': 700, 'text-anchor': left ? 'end' : 'start'};
+      el('text', code, g, a.code);
+      el('text', {x: side === 'above' || side === 'below' ? x + 46 : code.x, y: y + line, fill: '#b9a585', 'font-size': 12, 'text-anchor': code['text-anchor']}, g, a.name);
     }
     const plane = {};
     for (const f of flights) {
@@ -77,7 +82,7 @@
       if (g) onPick(g.dataset.f ? {flight: g.dataset.f} : {airport: g.dataset.ap});
     });
 
-    /* state: clock, layers {dust, routes, peak}, dust {code: index}, peak {code: index}, below [codes], unknown [codes
+    /* state: clock, layers {dust, routes, peak}, dust {code: index}, peak {code: index}, below [codes], alerts [codes with a gust front alert], unknown [codes
        without a dust forecast: a dashed ring, never an empty sky], flights [{flight, level, airborne, share 0..1, selected, done}] */
     return function update(s) {
       clock.textContent = s.clock;
@@ -97,6 +102,11 @@
       layers.warn.textContent = '';
       for (const code of s.below) {
         if (at[code]) el('circle', {class: 'ring', cx: at[code][0], cy: at[code][1], r: 16, fill: 'none', stroke: '#d63f26', 'stroke-width': 3}, layers.warn);
+      }
+      for (const code of s.alerts || []) {
+        if (!at[code]) continue;
+        el('circle', {cx: at[code][0], cy: at[code][1], r: 22, fill: 'none', stroke: '#b9a7ff', 'stroke-width': 2.5, 'stroke-dasharray': '6 4'}, layers.warn);
+        el('text', {x: at[code][0], y: at[code][1] - 27, fill: '#b9a7ff', 'font-size': 14, 'font-weight': 800, 'text-anchor': 'middle'}, layers.warn, 'GF');
       }
       for (const code of s.layers.dust ? s.unknown || [] : []) {
         if (!at[code]) continue;

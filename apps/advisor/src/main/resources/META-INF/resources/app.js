@@ -7,7 +7,7 @@
   const LEVEL = {red: ['High', 3], amber: ['Medium', 2], green: ['Low', 1]};
   const MISSING = {landed: 'Landed', not_scored: 'Not scored', arrival_beyond_forecast: 'Not scored yet'};
   const WHY = {not_scored: 'an input is missing', arrival_beyond_forecast: 'it lands after the end of the newest forecast'};
-  const DRIVERS = [['contribution_visibility', 'Visibility'], ['contribution_gust', 'Gusts'], ['contribution_route_dust', 'Dust on the route']];
+  const DRIVERS = [['contribution_visibility', 'Visibility'], ['contribution_gust', 'Gusts']];
   const REFUSED = {
     one_at_a_time: 'One question at a time, please: the last one is still running.',
     too_fast: 'That is more than five questions in a minute. Please wait a moment.',
@@ -19,9 +19,20 @@
     other: 'The question could not be asked.'
   };
   const MINIMUM_KM = 1.5;
+  /* Why an option is not offered. The 3 km is the sample limit of the options, not the minimum. */
+  const NO_OPTION = {
+    already_departed: 'not possible, it has departed',
+    none_in_forecast_window: 'no delay within the forecast helps',
+    delay_not_needed: 'not needed, forecast is at or above the 3 km sample limit at departure and arrival',
+    arrival_not_affected: 'not needed, arrival forecast is at or above the 3 km sample limit',
+    no_sample_alternate: 'no alternate in the sample data'
+  };
 
   /* ---------- reading one view: pure, also used by the tests ---------- */
   const hhmm = iso => iso ? iso.slice(11, 16) : '';
+  // the replay crosses midnight, so the page names the day: "1 Apr 20:00"
+  const day = iso => iso ? Number(iso.slice(8, 10)) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][iso.slice(5, 7) - 1] : '';
+  const when = iso => iso ? day(iso) + ' ' + hhmm(iso) : '';
 
   function read(view, scenario) {
     const values = {};   // "type/id/field" -> evidence
@@ -44,7 +55,8 @@
       lowest: val('airport', a.code, 'lowest_visibility'), lowestAt: hhmm((v('airport', a.code, 'lowest_visibility') || {}).valid_time),
       goesBelow: flag('airport', a.code, 'goes_below_sample_minimum'),
       forecastMissing: typeof val('airport', a.code, 'goes_below_sample_minimum') === 'boolean' ? null : why('airport', a.code, 'goes_below_sample_minimum'),
-      firstBelow: hhmm(val('airport', a.code, 'first_below_sample_minimum')), lastBelow: hhmm(val('airport', a.code, 'last_below_sample_minimum'))
+      firstBelow: hhmm(val('airport', a.code, 'first_below_sample_minimum')), lastBelow: hhmm(val('airport', a.code, 'last_below_sample_minimum')),
+      alert: flag('airport', a.code, 'alert'), alertAt: hhmm(val('airport', a.code, 'expected_time')), alertGust: val('airport', a.code, 'gust_expected')
     }));
     // observed and forecast dust index share a field name: the forecast is the one with source type "forecast"
     for (const c of calls) {
@@ -61,15 +73,25 @@
         if (a && e.field === 'dust_index') a.dust = e.value;
       }
     }
+    const aircraft = (scenario.aircraft || []).map(a => ({
+      name: a.aircraft, dose: val('aircraft', a.aircraft, 'dust_dose'), limit: val('aircraft', a.aircraft, 'sample_limit'), over: flag('aircraft', a.aircraft, 'over_sample_limit')
+    }));
+    const options = {};
+    for (const c of calls) {
+      if (c.request.tool === 'flight_options') options[c.request.arguments.flight] = (c.result && c.result.options) || [];
+    }
     const flights = scenario.flights.map(f => {
       const score = v('flight', f.flight, 'score') || {};
       const level = val('flight', f.flight, 'level');
       const status = now < f.departure ? 'Scheduled' : now < f.arrival ? 'Airborne' : 'Landed';
       const out = {
-        flight: f.flight, from: f.from, to: f.to, departure: hhmm(f.departure), arrival: hhmm(f.arrival), status,
+        flight: f.flight, from: f.from, to: f.to, aircraft: f.aircraft, departure: when(f.departure), arrival: when(f.arrival), status,
         level: level || null, score: score.value === undefined ? null : score.value, missing: score.missing_reason || null,
         worstEnd: val('flight', f.flight, 'worst_end'), worstVisibility: val('flight', f.flight, 'worst_end_visibility'),
         worstGust: val('flight', f.flight, 'worst_end_gust'), connections: val('flight', f.flight, 'connections_at_risk'),
+        options: options[f.flight] || [], delay: val('flight', f.flight, 'delay'), newDeparture: when(val('flight', f.flight, 'new_departure')), newArrival: when(val('flight', f.flight, 'new_arrival')),
+        alternate: val('flight', f.flight, 'alternate'), alternateVisibility: val('flight', f.flight, 'alternate_visibility'), alternateAt: hhmm((v('flight', f.flight, 'alternate_visibility') || {}).valid_time),
+        alternateLowest: val('flight', f.flight, 'alternate_lowest_visibility_3h'), alternateBelow: flag('flight', f.flight, 'alternate_below_sample_minimum_3h'),
         drivers: DRIVERS.map(([field, label]) => [label, val('flight', f.flight, field)]).filter(d => typeof d[1] === 'number'),
         share: status === 'Airborne' ? (Date.parse(now) - Date.parse(f.departure)) / (Date.parse(f.arrival) - Date.parse(f.departure)) : 0
       };
@@ -80,15 +102,17 @@
     const ahead = airports.filter(a => typeof a.lowest === 'number').sort((a, b) => a.lowest - b.lowest)[0];
     // a count over airports without a forecast is incomplete, and says so
     const unknown = airports.filter(a => a.goesBelow === null).length, noLowest = airports.filter(a => typeof a.lowest !== 'number').length;
+    const noAlert = airports.filter(a => a.alert === null).length, noDose = aircraft.filter(a => a.over === null).length;
     const short = n => n ? ' (' + n + ' of ' + airports.length + ' without a forecast)' : '';
     const unscored = flights.filter(f => f.status !== 'Landed' && f.score === null && !['landed', 'not_scored', 'arrival_beyond_forecast'].includes(f.missing)).length;
     return {
-      clock: hhmm(now), asOf: view.as_of, rule: view.snapshot.rule_version, fixed: !!view.fixed, airports, flights,
+      clock: hhmm(now), day: day(now), asOf: view.as_of, rule: view.snapshot.rule_version, fixed: !!view.fixed, airports, flights, aircraft,
       kpis: [
-        [flights.filter(f => f.level === 'red').length, 'flights at high risk' + (unscored ? ' (' + unscored + ' without a score)' : '')],
-        [airports.filter(a => a.goesBelow === true).length, 'airports forecast under minimum' + short(unknown)],
-        [ahead ? ahead.lowestAt : 'No forecast', ahead ? 'worst ' + ahead.name + ' visibility ahead' : 'worst visibility ahead'],
-        [ahead ? ahead.lowest.toFixed(1) + ' km' : 'No forecast', (ahead ? 'lowest ' + ahead.name + ' visibility ahead' : 'lowest visibility ahead') + short(noLowest)]
+        [flights.filter(f => f.level === 'red').length, 'flights at high risk on takeoff or landing' + (unscored ? ' (' + unscored + ' without a score)' : '')],
+        [airports.filter(a => a.goesBelow === true).length, 'airports forecast below the minimum' + short(unknown)],
+        [airports.filter(a => a.alert === true).length, 'gust front alerts now (sample rule)' + short(noAlert)],
+        [aircraft.filter(a => a.over === true).length, 'aircraft over the sample dust limit' + (noDose ? ' (' + noDose + ' of ' + aircraft.length + ' not known)' : '')],
+        [ahead ? ahead.lowest.toFixed(1) + ' km' : 'No forecast', (ahead ? 'lowest visibility ahead: ' + ahead.name + ' at ' + ahead.lowestAt : 'lowest visibility ahead') + short(noLowest)]
       ]
     };
   }
@@ -107,26 +131,35 @@
     for (const a of after.airports) {
       const b = had[a.code];
       if (!b || typeof a.visibility !== 'number' || typeof b.visibility !== 'number') continue;
-      if (a.below === true && b.below === false) out.push(['hi', after.clock, a.name + ' visibility down to ' + a.visibility.toFixed(1) + ' km, under the sample minimum']);
+      if (a.below === true && b.below === false) out.push(['hi', after.clock, a.name + ' visibility down to ' + a.visibility.toFixed(1) + ' km, below the sample minimum']);
       else if (a.below === false && b.below === true) out.push(['ok', after.clock, a.name + ' back above the sample minimum, ' + a.visibility.toFixed(1) + ' km']);
-      else if (a.goesBelow === true && b.goesBelow === false) out.push(['', after.clock, a.name + ' forecast under the sample minimum from ' + a.firstBelow]);
+      else if (a.goesBelow === true && b.goesBelow === false) out.push(['', after.clock, a.name + ' forecast below the sample minimum from ' + a.firstBelow]);
+    }
+    for (const a of after.airports) {
+      const b = had[a.code];
+      if (b && a.alert === true && b.alert === false) out.push(['gf', after.clock, 'Gust front alert (sample rule) for ' + a.name + ': gusts to ' + a.alertGust + ' knots expected at ' + a.alertAt]);
+    }
+    const flown = Object.fromEntries(before.aircraft.map(a => [a.name, a]));
+    for (const a of after.aircraft) {
+      const b = flown[a.name];
+      if (b && a.over === true && b.over === false) out.push(['hi', after.clock, a.name + ' passed the sample dust limit']);
     }
     return out;
   }
 
   /* Which view the page wants and which one it shows. The page wants the live replay, or one moment of it (a step of 15 minutes
-     from 06:00); "want" names that view with the replay it belongs to. A view is shown only if it is still the one wanted when it
+     from the start of the replay); "want" names that view with the replay it belongs to. A view is shown only if it is still the one wanted when it
      arrives: an answer to an older choice, or from before a reset, is dropped. A view that failed is asked again at the next
      look at the session, and its problem stays on the page until a view arrives. io: call(path, body), session(first, data),
      view(model, alerts, fixed), epoch() when the replay was reset, trouble(kind, text). */
-  const atStep = step => {
-    const m = 6 * 60 + step * 15;
+  const atStep = (step, from) => {
+    const m = (Number(from.slice(11, 13)) * 60 + Number(from.slice(14, 16)) + step * 15) % (24 * 60);
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
   };
   function viewer(io) {
     const st = {session: null, preview: null, rule: null, shown: null, asking: null, ticket: 0, previous: null};
     // a look at another rule is a fixed view too: at the chosen time, or at the time of the replay
-    const moment = () => st.preview !== null ? atStep(st.preview) : st.rule ? hhmm(st.session.snapshot.replay_time) : null;
+    const moment = () => st.preview !== null ? atStep(st.preview, st.session.scenario.replay_from) : st.rule ? hhmm(st.session.snapshot.replay_time) : null;
     const want = () => st.session && (moment() === null ? 'live ' + st.session.snapshot.session_epoch + ' ' + st.session.snapshot.replay_time
       : 'at ' + st.session.snapshot.session_epoch + ' ' + moment() + ' ' + (st.rule || ''));
     const forget = () => { st.ticket++; st.asking = null; };
@@ -209,7 +242,7 @@
   /* ---------- the page ---------- */
   const $ = id => document.getElementById(id);
   let scenario = null, model = null, playing = null, update = null;
-  let selF = 'SND 214', selA = 'RUH', events = [], asking = false, pickedFlight = null;
+  let selF = 'SND 214', selA = 'RUH', events = [], steps = 0, trial = null, asking = false, pickedFlight = null;
   const problems = {session: '', view: '', replay: ''};
 
   function trouble(kind, text) {
@@ -242,19 +275,29 @@
     call, trouble,
     session(first, data) {
       scenario = data.scenario;
-      if (first) setUp();
+      if (first) setUp(data.snapshot.rule_version);
       for (const id of ['play', 'reset']) $(id).classList.toggle('hide', !data.presenter);
     },
     epoch() { events = []; },
     view(next, alerts, fixed) {
-      if (!fixed) { for (const e of alerts) events.unshift(e); events = events.slice(0, 4); }
+      if (!fixed) { for (const e of alerts) events.unshift(e); events = events.slice(0, 6); }
       model = next;
       draw();
     }
   });
 
-  function setUp() {
-    $('notice').textContent = scenario.notice + ' Schematic map: there is no coastline.';
+  function setUp(active) {
+    $('notice').textContent = scenario.notice + ' Schematic map: there is no coastline. A gust front alert is a sample rule: it adds nothing to an airport\'s own wind shear systems or to cockpit alerts.';
+    $('label').textContent = $('label2').textContent = scenario.label;
+    steps = minutes(scenario.replay_to) / 15;
+    $('t').max = steps;
+    // a mark every three hours; the slider is as long as the replay
+    const marks = [];
+    for (let s = 0; s <= steps; s += 12) marks.push((s === 0 || atStep(s, scenario.replay_from) === '00:00' ? day(s === 0 ? scenario.replay_from : scenario.replay_to) + ' ' : '') + atStep(s, scenario.replay_from));
+    $('marks').innerHTML = marks.map(x => '<span>' + esc(x) + '</span>').join('');
+    trial = (scenario.rule_versions || []).find(x => x !== active) || null;
+    $('trial').classList.toggle('hide', !trial);
+    $('trialv').textContent = trial ? 'v' + trial : '';
     update = window.DustMap.create($('map'), scenario.airports, scenario.flights, pick);
     $('aps').innerHTML = scenario.airports.map(a => '<button type="button" data-a="' + esc(a.code) + '">' + esc(a.code) + '</button>').join('');
     $('chips').innerHTML = SET.map((q, i) => '<button type="button" data-q="' + i + '">' + esc(q) + '</button>').join('');
@@ -274,12 +317,25 @@
     return '<span class="risk r0" title="' + esc(WHY[f.missing] || '') + '">' + esc(MISSING[f.missing] || 'No score') + '</span>';
   }
 
+  /* The three options of a flight, as the tools give them. The words "depart with" and "divert to" follow from its status. */
+  function optionLines(f) {
+    const place = String(f.alternate || '').replace(/ \([A-Z]{3}\)$/, '');
+    const offered = {
+      delay: () => 'Delay by ' + f.delay + ' min: departs ' + f.newDeparture + ', lands ' + f.newArrival,
+      use_alternate: () => (f.status === 'Airborne' ? 'Divert to ' + place : 'Depart with ' + place + ' as alternate') + ': visibility there ' + km(f.alternateVisibility) + ' at ' + f.alternateAt +
+        (typeof f.alternateLowest === 'number' ? ', lowest ' + km(f.alternateLowest) + ' in the 3 hours after' + (f.alternateBelow === true ? ', below the sample minimum' : '') : ', the 3 hours after are not known'),
+      hold: () => 'Hold'
+    };
+    const names = {delay: 'Delay', use_alternate: 'Alternate', hold: 'Hold'};
+    return f.options.filter(o => offered[o.option] && (o.available || NO_OPTION[o.reason])).map(o => o.available ? offered[o.option]() : names[o.option] + ': ' + NO_OPTION[o.reason]);
+  }
+
   function draw() {
     if (!model) return;
     const m = model;
-    $('clock').textContent = m.clock;
-    $('ptime').textContent = 'Replay ' + m.clock;
-    $('atime').textContent = 'Replay ' + m.clock;
+    $('clock').textContent = m.day + ' ' + m.clock;
+    $('ptime').textContent = 'Replay ' + m.day + ' ' + m.clock;
+    $('atime').textContent = 'Replay ' + m.day + ' ' + m.clock;
     $('asof').textContent = $('asof2').textContent = m.asOf + (m.fixed ? ' (a look at another time; the replay goes on)' : '');
     const rule = views.state().rule;
     $('prule').textContent = 'Sample scenario · Risk rule v' + m.rule + (rule ? ', a stricter trial rule for comparison' : '');
@@ -300,7 +356,9 @@
     let why = WHY[f.missing] && f.status !== 'Landed' ? 'because ' + WHY[f.missing] : '';
     if (f.worstEnd) why = (f.worstEnd === 'arrival' ? 'At ' + name(f.to) + ' on arrival' : 'At ' + name(f.from) + ' on departure') + ': visibility ' + km(f.worstVisibility) +
       ', gusts ' + (typeof f.worstGust === 'number' ? 'to ' + f.worstGust + ' knots' : 'not known');
-    $('fdet').innerHTML = '<b>' + esc(f.flight) + '</b> ' + esc(name(f.from)) + ' to ' + esc(name(f.to)) + ', departs ' + esc(f.departure) + ', lands ' + esc(f.arrival) + '<br>' + riskLabel(f) + ' ' + esc(why) +
+    const lines = f.status !== 'Landed' && LEVEL[f.level] && LEVEL[f.level][1] >= 2 ? optionLines(f) : [];
+    $('fdet').innerHTML = '<b>' + esc(f.flight) + '</b> ' + esc(name(f.from)) + ' to ' + esc(name(f.to)) + ', ' + esc(f.aircraft || '') + ', departs ' + esc(f.departure) + ', lands ' + esc(f.arrival) + '<br>' + riskLabel(f) + ' ' + esc(why) +
+      (lines.length ? '<ul>' + lines.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><span class="small">Illustrative options, not a dispatch clearance.</span>' : '') +
       (f.status !== 'Landed' && LEVEL[f.level] && LEVEL[f.level][1] >= 2 ? '<br><a href="#assistant" id="askabout">Ask the advisor about this flight</a>' : '');
     document.querySelectorAll('#aps button').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === selA));
     const a = m.airports.find(x => x.code === selA);
@@ -314,13 +372,28 @@
       row.querySelector('.vmin').style.left = MINIMUM_KM * 10 + '%';
     });
     $('vnote').textContent = 'White line: ' + MINIMUM_KM + ' km planning minimum (sample value). ' + a.name + ': ' +
-      (a.goesBelow === true ? 'forecast under it from ' + a.firstBelow + ' to ' + a.lastBelow : a.goesBelow === false ? 'not forecast under it' : 'no forecast' + reason(a.forecastMissing)) +
-      (a.lowestAt && typeof a.lowest === 'number' ? ', lowest at ' + a.lowestAt : '') + '.';
+      (a.goesBelow === true ? 'forecast below it from ' + a.firstBelow + ' to ' + a.lastBelow : a.goesBelow === false ? 'not forecast below it' : 'no forecast' + reason(a.forecastMissing)) +
+      (a.lowestAt && typeof a.lowest === 'number' ? ', lowest at ' + a.lowestAt : '') + '.' +
+      (a.alert === true ? ' GF: gust front alert (sample rule), gusts to ' + a.alertGust + ' knots expected at ' + a.alertAt + '.' : '');
+    // the bars share one scale, at least twice the limit, so that the limit line stands at the same place in each
+    const limit = (m.aircraft.find(x => typeof x.limit === 'number') || {}).limit;
+    const scale = Math.max(2 * (limit || 0), ...m.aircraft.map(x => typeof x.dose === 'number' ? x.dose : 0)) || 1;
+    $('xbars').innerHTML = m.aircraft.map(x => '<div class="vrow wide"><span>' + esc(x.name) + '</span><div class="vtrack"><div class="vfill"></div><span class="vmin"></span></div><span>' +
+      (typeof x.dose === 'number' ? x.dose.toFixed(1) : 'not known') + '</span></div>').join('');
+    $('xbars').querySelectorAll('.vrow').forEach((row, i) => {
+      const x = m.aircraft[i], fill = row.querySelector('.vfill');
+      fill.style.width = (typeof x.dose === 'number' ? 100 * x.dose / scale : 0) + '%';
+      fill.style.background = x.over === true ? '#d63f26' : '#c4842f';
+      row.querySelector('.vmin').style.left = (limit ? 100 * limit / scale : 0) + '%';
+      row.querySelector('.vmin').style.display = limit ? '' : 'none';
+    });
+    $('xnote').textContent = 'White line: sample dust limit' + (limit ? ', ' + limit + ' sample dust units' : '') + '. Counted from the sample reports while an aircraft is on the ground and at each departure and arrival.';
     update({
-      clock: m.clock, layers: {dust: $('ldust').checked, routes: $('lroute').checked, peak: $('lpeak').checked},
+      clock: m.day + ' ' + m.clock, layers: {dust: $('ldust').checked, routes: $('lroute').checked, peak: $('lpeak').checked},
       dust: Object.fromEntries(m.airports.filter(x => typeof x.forecastDust === 'number').map(x => [x.code, x.forecastDust])),
       peak: Object.fromEntries(m.airports.filter(x => typeof x.dustAhead === 'number').map(x => [x.code, x.dustAhead])),
       unknown: m.airports.filter(x => typeof x.forecastDust !== 'number').map(x => x.code),
+      alerts: m.airports.filter(x => x.alert === true).map(x => x.code),
       below: m.airports.filter(x => x.below === true).map(x => x.code),
       flights: m.flights.map(x => ({flight: x.flight, level: x.level || 'none', airborne: x.status === 'Airborne', done: x.status === 'Landed', share: Math.max(0, Math.min(1, x.share)), selected: x.flight === selF}))
     });
@@ -331,8 +404,8 @@
     const session = views.state().session;
     if (!session || !playing) return;
     const now = minutes(session.snapshot.replay_time) / 15;
-    if (now >= 48) { stop(); return; }
-    const r = await call('/api/clock', {session_epoch: session.snapshot.session_epoch, time: atStep(now + 1)});
+    if (now >= steps) { stop(); return; }
+    const r = await call('/api/clock', {session_epoch: session.snapshot.session_epoch, time: atStep(now + 1, scenario.replay_from)});
     if (r.status !== 200) { stop(); if (r.status && r.status !== 401) trouble('replay', r.data.message || 'The replay cannot move on.'); return; }
     await views.session();
   }
@@ -346,7 +419,7 @@
     playing = setInterval(step, 1250);
   });
   $('reset').addEventListener('click', async () => {
-    if (!views.state().session || !confirm('Start the replay again at 06:00 for everybody?')) return;
+    if (!views.state().session || !confirm('Start the replay again at ' + when(scenario.replay_from) + ' for everybody?')) return;
     stop();
     trouble('replay', '');
     const r = await views.reset();
@@ -357,7 +430,7 @@
     views.look(s);
   });
   $('live').addEventListener('click', () => { views.back(); });
-  $('lrule').addEventListener('change', e => { views.compare(e.target.checked ? '1.1' : null); });
+  $('lrule').addEventListener('change', e => { views.compare(e.target.checked ? trial : null); });
   for (const id of ['ldust', 'lroute', 'lpeak']) $(id).addEventListener('change', draw);
   $('flist').addEventListener('click', e => { const r = e.target.closest('tr'); if (r) pick({flight: r.dataset.f}); });
   $('aps').addEventListener('click', e => { const b = e.target.closest('button'); if (b) pick({airport: b.dataset.a}); });
@@ -398,7 +471,7 @@
       const status = (c.result && c.result.status) || '';
       const line = e => '<li data-e="' + esc(e.evidence_id) + '" class="' + (cited.has(e.evidence_id) ? 'hit' : '') + '">' + esc(e.evidence_id) + ' ' + esc(e.subject.id) + ' ' + esc(e.field.replace(/_/g, ' ')) + ': ' +
         esc(e.value === null ? 'none (' + String(e.missing_reason || 'missing').replace(/_/g, ' ') + ')' : e.unit === 'time' && /^\d{4}-\d\d-\d\dT/.test(e.value) ? hhmm(e.value) : e.value) +
-        (e.unit && !['flag', 'text', 'time', 'count'].includes(e.unit) ? ' ' + esc(e.unit) : '') + '</li>';
+        (e.unit && !['flag', 'text', 'time', 'count'].includes(e.unit) ? ' ' + esc(e.unit === 'dust_units' ? 'sample dust units' : e.unit) : '') + '</li>';
       const used = ev.filter(e => cited.has(e.evidence_id)), rest = ev.filter(e => !cited.has(e.evidence_id));
       html += '<div class="tool done' + (used.length ? ' hit' : '') + '"><span class="st">' + esc(status === 'ok' ? 'Done' : status) + '</span><b>' + esc(c.request.tool) + '</b> · ' + esc(args) +
         (used.length ? '<ul>' + used.map(line).join('') + '</ul>' : '') +

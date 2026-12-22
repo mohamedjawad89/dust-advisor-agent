@@ -276,7 +276,7 @@ class Session(unittest.TestCase):
 
 
 PAGE = ("index.html", "style.css", "map.js", "app.js")
-OLD_LABELS = ("CAMS", "ttm-vis", "risk v1.4", "Granite Guardian", "Replaying a past", "t more fuel", "umpy", "Red Hat", "fonts.g", "urbulence")   # parts: the whole words are in no file
+OLD_LABELS = ("CAMS", "ttm-vis", "risk v1.4", "Granite Guardian", "Replaying a past", "t more fuel", "umpy", "Red Hat", "fonts.g", "urbulence", "nspection", "orescope", "ind shear alert", "irworth", "v1.1", "Dust on the route")   # parts: the whole words are in no file
 
 
 def raw(path):
@@ -348,13 +348,20 @@ class Page(unittest.TestCase):
                 self.assertEqual(values[(a["code"], "lowest_visibility")], [a["lowest"]])
                 self.assertEqual(sorted(values[(a["code"], "dust_index")]), sorted([a["dust"], a["forecastDust"]]))
             lowest = min(a["lowest"] for a in m["airports"])
-            self.assertEqual("%.1f km" % lowest, m["kpis"][3][0])
+            self.assertEqual("%.1f km" % lowest, m["kpis"][4][0])
+            self.assertEqual(sum(1 for (k, f), v in values.items() if f == "alert" and v == [True]), m["kpis"][2][0])
+            self.assertEqual(sum(1 for (k, f), v in values.items() if f == "over_sample_limit" and v == [True]), m["kpis"][3][0])
+            for a in m["aircraft"]:
+                self.assertEqual([[a[k]] for k in ("dose", "limit", "over")], [values[(a["name"], f)] for f in ("dust_dose", "sample_limit", "over_sample_limit")])
             ranks = [f["score"] for f in m["flights"] if f["score"] is not None]
             self.assertEqual(sorted(ranks, reverse=True), ranks, "highest risk first")
             for kind, clock, text in alerts:
                 self.assertEqual(m["clock"], clock)
-                self.assertRegex(text, r"^(SND \d+ now (high|medium) risk, score \d\.\d\d|\w+ (visibility down to|back above|forecast under) .*)$")
+                self.assertRegex(text, r"^(SND \d+ now (high|medium) risk, score \d\.\d\d|\w+ (visibility down to|back above|forecast below) .*|Gust front alert \(sample rule\) for \w+: gusts to \d+ knots expected at \d\d:\d\d|Aircraft \d\d passed the sample dust limit)$")
         self.assertTrue(any("SND 214 now high risk" in t for _, (m, a) in zip(cases, got) for _, _, t in a), "the alert of the story")
+        self.assertTrue(any("Aircraft 05 passed the sample dust limit" in t for _, (m, a) in zip(cases, got) for _, _, t in a), "the fleet beat")
+        self.assertEqual(cases[0]["snapshot"]["scenario_version"], "2")
+        self.assertTrue(scenario["label"].startswith("Sample storm modelled on Riyadh, 1 April 2015."))
 
 
 if __name__ == "__main__":

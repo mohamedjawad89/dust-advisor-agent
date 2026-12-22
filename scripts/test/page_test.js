@@ -10,14 +10,15 @@ const path = require('path');
 const vm = require('vm');
 
 const APP = fs.readFileSync(path.join(__dirname, '../../apps/advisor/src/main/resources/META-INF/resources/app.js'), 'utf8');
-const FROM = '2026-04-15T06:00:00+03:00';
+const FROM = '2015-04-01T15:00:00+03:00';
 const SCENARIO = {
-  replay_from: FROM, notice: 'Sample data.',
+  replay_from: FROM, replay_to: '2015-04-02T06:00:00+03:00', notice: 'Sample data.', label: 'Sample storm.', rule_versions: ['2.0', '2.1'],
+  aircraft: [{aircraft: 'Aircraft 01', at: 'DMM'}, {aircraft: 'Aircraft 02', at: 'RUH'}],
   airports: [{code: 'RUH', name: 'Riyadh', lat: 24.9, lon: 46.7}, {code: 'DMM', name: 'Dammam', lat: 26.5, lon: 49.8}],
-  flights: [{flight: 'SND 214', from: 'DMM', to: 'RUH', departure: '2026-04-15T09:00:00+03:00', arrival: '2026-04-15T10:10:00+03:00'}]
+  flights: [{flight: 'SND 214', from: 'DMM', to: 'RUH', aircraft: 'Aircraft 01', departure: '2015-04-01T18:00:00+03:00', arrival: '2015-04-01T19:10:00+03:00'}]
 };
-const time = hm => '2026-04-15T' + hm + ':00+03:00';
-const snapshot = (hm, epoch) => ({replay_time: time(hm), forecast_issue: time('06:00'), rule_version: '1.0', session_epoch: epoch});
+const time = hm => (hm < '15:00' ? '2015-04-02T' : '2015-04-01T') + hm + ':00+03:00';
+const snapshot = (hm, epoch) => ({replay_time: time(hm), forecast_issue: time('15:00'), rule_version: '2.0', session_epoch: epoch});
 const session = (hm, epoch = 'one') => ({snapshot: snapshot(hm, epoch), scenario: SCENARIO, presenter: true});
 const ev = (type, id, field, value, extra = {}) => Object.assign({evidence_id: 'E' + Math.random().toString(16).slice(2, 6), subject: {type, id}, field, value,
   unit: 'km', valid_time: null, source: {type: 'forecast'}, missing_reason: null}, extra);
@@ -94,110 +95,110 @@ function viewer() {
 const tests = {
   async 'a view that failed is asked again, and its problem stays until one arrives'() {
     const {v, net, seen} = viewer();
-    let poll = v.session(); net.take('/api/session').answer(200, session('06:00')); await settle();
+    let poll = v.session(); net.take('/api/session').answer(200, session('15:00')); await settle();
     net.take('/api/view').answer(503, {}); await poll;
     assert.deepStrictEqual(seen.views, []);
     assert.match(seen.trouble.view, /tool server/);
-    poll = v.session(); net.take('/api/session').answer(200, session('06:00')); await settle();
+    poll = v.session(); net.take('/api/session').answer(200, session('15:00')); await settle();
     assert.match(seen.trouble.view, /tool server/, 'a good session does not hide the failed view');
     net.take('/api/view').answer(500, {}); await poll;
     assert.match(seen.trouble.view, /could not be loaded/);
-    poll = v.session(); net.take('/api/session').answer(200, session('06:00')); await settle();
-    net.take('/api/view').answer(200, view('06:00')); await poll;
-    assert.deepStrictEqual(seen.views.map(x => x.clock), ['06:00']);
+    poll = v.session(); net.take('/api/session').answer(200, session('15:00')); await settle();
+    net.take('/api/view').answer(200, view('15:00')); await poll;
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['15:00']);
     assert.strictEqual(seen.trouble.view, '');
-    poll = v.session(); net.take('/api/session').answer(200, session('06:00')); await poll;
+    poll = v.session(); net.take('/api/session').answer(200, session('15:00')); await poll;
     assert.strictEqual(net.asked.length, 0, 'a view already shown is not asked again');
   },
 
   async 'a late answer never replaces a newer choice'() {
     const {v, net, seen} = viewer();
-    const poll = v.session(); net.take('/api/session').answer(200, session('11:00')); await settle();
-    net.take('/api/view').answer(200, view('11:00')); await poll;
+    const poll = v.session(); net.take('/api/session').answer(200, session('20:00')); await settle();
+    net.take('/api/view').answer(200, view('20:00')); await poll;
     const nine = v.look(12), eleven = v.look(20);
-    const [first, second] = [net.take('/api/view?at=09%3A00'), net.take('/api/view?at=11%3A00')];
-    second.answer(200, Object.assign(view('11:00'), {fixed: true})); await eleven;
-    first.answer(200, Object.assign(view('09:00'), {fixed: true})); await nine;
-    assert.deepStrictEqual(seen.views.map(x => x.clock), ['11:00', '11:00']);
+    const [first, second] = [net.take('/api/view?at=18%3A00'), net.take('/api/view?at=20%3A00')];
+    second.answer(200, Object.assign(view('20:00'), {fixed: true})); await eleven;
+    first.answer(200, Object.assign(view('18:00'), {fixed: true})); await nine;
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['20:00', '20:00']);
     assert.strictEqual(v.state().preview, 20);
     // back to the live replay while a look at another time is still out
     const late = v.look(4), live = v.look(null);
-    const out = net.take('/api/view?at=07%3A00');
-    net.take('/api/view').answer(200, view('11:00')); await live;
-    out.answer(200, Object.assign(view('07:00'), {fixed: true})); await late;
-    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['11:00', false]]);
+    const out = net.take('/api/view?at=16%3A00');
+    net.take('/api/view').answer(200, view('20:00')); await live;
+    out.answer(200, Object.assign(view('16:00'), {fixed: true})); await late;
+    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['20:00', false], ['20:00', true], ['20:00', false]]);
     // back to the live view that is already shown, while a look at another time is still out
     const away = v.look(12), back = v.look(null);
     await back;
     assert.strictEqual(net.asked.length, 1, 'the live view on the page is not asked again');
-    net.take('/api/view?at=09%3A00').answer(200, Object.assign(view('09:00'), {fixed: true})); await away;
-    assert.deepStrictEqual(seen.views.map(x => x.clock), ['11:00', '11:00', '11:00'], 'the old look is not shown');
+    net.take('/api/view?at=18%3A00').answer(200, Object.assign(view('18:00'), {fixed: true})); await away;
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['20:00', '20:00', '20:00'], 'the old look is not shown');
   },
 
   async 'the trial rule is a fixed view at the time of the replay, and back to the replay drops it'() {
     const {v, net, seen} = viewer();
-    const poll = v.session(); net.take('/api/session').answer(200, session('11:00')); await settle();
-    net.take('/api/view').answer(200, view('11:00')); await poll;
-    const trial = v.compare('1.1');
-    const ruled = Object.assign(view('11:00'), {fixed: true});
-    ruled.snapshot.rule_version = '1.1';
-    net.take('/api/view?at=11%3A00&rule=1.1').answer(200, ruled); await trial;
-    assert.deepStrictEqual(seen.views.map(x => [x.fixed, x.rule]), [[false, '1.0'], [true, '1.1']]);
+    const poll = v.session(); net.take('/api/session').answer(200, session('20:00')); await settle();
+    net.take('/api/view').answer(200, view('20:00')); await poll;
+    const trial = v.compare('2.1');
+    const ruled = Object.assign(view('20:00'), {fixed: true});
+    ruled.snapshot.rule_version = '2.1';
+    net.take('/api/view?at=20%3A00&rule=2.1').answer(200, ruled); await trial;
+    assert.deepStrictEqual(seen.views.map(x => [x.fixed, x.rule]), [[false, '2.0'], [true, '2.1']]);
     const at = v.look(12);
-    net.take('/api/view?at=09%3A00&rule=1.1').answer(200, Object.assign(view('09:00'), {fixed: true})); await at;
+    net.take('/api/view?at=18%3A00&rule=2.1').answer(200, Object.assign(view('18:00'), {fixed: true})); await at;
     const back = v.back();
     assert.strictEqual(v.state().rule, null);
-    net.take('/api/view').answer(200, view('11:00')); await back;
-    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['09:00', true], ['11:00', false]]);
+    net.take('/api/view').answer(200, view('20:00')); await back;
+    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['20:00', false], ['20:00', true], ['18:00', true], ['20:00', false]]);
   },
 
   async 'a reset goes back to the active rule and the live replay'() {
     const {v, net, seen} = viewer();
-    const poll = v.session(); net.take('/api/session').answer(200, session('11:00')); await settle();
-    net.take('/api/view').answer(200, view('11:00')); await poll;
-    const trial = v.compare('1.1');
-    net.take('/api/view?at=11%3A00&rule=1.1').answer(200, Object.assign(view('11:00'), {fixed: true})); await trial;
+    const poll = v.session(); net.take('/api/session').answer(200, session('20:00')); await settle();
+    net.take('/api/view').answer(200, view('20:00')); await poll;
+    const trial = v.compare('2.1');
+    net.take('/api/view?at=20%3A00&rule=2.1').answer(200, Object.assign(view('20:00'), {fixed: true})); await trial;
     const reset = v.reset(); await settle();
     net.take('/api/reset').answer(200, {}); await settle();
-    net.take('/api/session').answer(200, session('06:00', 'two')); await settle();
-    net.take('/api/view').answer(200, view('06:00', 'two')); await reset;
+    net.take('/api/session').answer(200, session('15:00', 'two')); await settle();
+    net.take('/api/view').answer(200, view('15:00', 'two')); await reset;
     assert.strictEqual(v.state().rule, null);
-    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['11:00', false], ['11:00', true], ['06:00', false]]);
+    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.fixed]), [['20:00', false], ['20:00', true], ['15:00', false]]);
   },
 
   async 'a reset drops what was asked before it'() {
     const {v, net, seen} = viewer();
-    let poll = v.session(); net.take('/api/session').answer(200, session('09:00')); await settle();
-    net.take('/api/view').answer(200, view('09:00')); await poll;
-    poll = v.session(); net.take('/api/session').answer(200, session('09:15')); await settle();
+    let poll = v.session(); net.take('/api/session').answer(200, session('18:00')); await settle();
+    net.take('/api/view').answer(200, view('18:00')); await poll;
+    poll = v.session(); net.take('/api/session').answer(200, session('18:15')); await settle();
     const before = net.take('/api/view');                       // still out when the reset comes
     const reset = v.reset(); await settle();
     const asked = net.take('/api/reset');
     assert.strictEqual(asked.body.session_epoch, 'one');
-    before.answer(200, view('09:15')); await poll;
-    assert.deepStrictEqual(seen.views.map(x => x.clock), ['09:00'], 'the answer from before the reset is dropped');
+    before.answer(200, view('18:15')); await poll;
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['18:00'], 'the answer from before the reset is dropped');
     asked.answer(200, {}); await settle();
-    net.take('/api/session').answer(200, session('06:00', 'two')); await settle();
+    net.take('/api/session').answer(200, session('15:00', 'two')); await settle();
     assert.strictEqual(seen.epochs, 1);
-    net.take('/api/view').answer(200, view('06:00', 'two')); await reset;
-    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.alerts.length]), [['09:00', 0], ['06:00', 0]]);
+    net.take('/api/view').answer(200, view('15:00', 'two')); await reset;
+    assert.deepStrictEqual(seen.views.map(x => [x.clock, x.alerts.length]), [['18:00', 0], ['15:00', 0]]);
     assert.strictEqual(v.state().preview, null);
   },
 
   async 'a reset by someone else drops the view of the old replay'() {
     const {v, net, seen} = viewer();
-    let poll = v.session(); net.take('/api/session').answer(200, session('09:00')); await settle();
-    net.take('/api/view').answer(200, view('09:15')); await poll;
-    poll = v.session(); net.take('/api/session').answer(200, session('09:30')); await settle();
+    let poll = v.session(); net.take('/api/session').answer(200, session('18:00')); await settle();
+    net.take('/api/view').answer(200, view('18:15')); await poll;
+    poll = v.session(); net.take('/api/session').answer(200, session('18:30')); await settle();
     const old = net.take('/api/view');
-    const next = v.session(); net.take('/api/session').answer(200, session('06:00', 'two')); await settle();
+    const next = v.session(); net.take('/api/session').answer(200, session('15:00', 'two')); await settle();
     assert.strictEqual(seen.epochs, 1);
-    old.answer(200, view('09:30')); await poll;
-    net.take('/api/view').answer(200, view('09:45')); await next;   // the server moved on to the old epoch's view: not shown
-    assert.deepStrictEqual(seen.views.map(x => x.clock), ['09:15']);
-    const again = v.session(); net.take('/api/session').answer(200, session('06:00', 'two')); await settle();
-    net.take('/api/view').answer(200, view('06:00', 'two')); await again;
-    assert.deepStrictEqual(seen.views.map(x => x.clock), ['09:15', '06:00']);
+    old.answer(200, view('18:30')); await poll;
+    net.take('/api/view').answer(200, view('18:45')); await next;   // the server moved on to the old epoch's view: not shown
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['18:15']);
+    const again = v.session(); net.take('/api/session').answer(200, session('15:00', 'two')); await settle();
+    net.take('/api/view').answer(200, view('15:00', 'two')); await again;
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['18:15', '15:00']);
     assert.deepStrictEqual(plain(seen.views[1].alerts), [], 'no alerts across a reset');
   },
 
@@ -206,19 +207,73 @@ const tests = {
     ctx.window = ctx;
     vm.createContext(ctx);
     vm.runInContext(APP, ctx);
-    const m = ctx.Dust.read(view('11:00', 'one', {RUH: {goes: gone('airport', 'RUH', 'goes_below_sample_minimum'),
+    const m = ctx.Dust.read(view('20:00', 'one', {RUH: {goes: gone('airport', 'RUH', 'goes_below_sample_minimum'),
       below: gone('airport', 'RUH', 'below_sample_minimum', 'no_report_yet'), lowest: gone('airport', 'RUH', 'lowest_visibility')}}), SCENARIO);
     const ruh = m.airports.find(a => a.code === 'RUH');
     assert.strictEqual(ruh.goesBelow, null);
     assert.strictEqual(ruh.below, null);
     assert.strictEqual(ruh.forecastMissing, 'missing_input');
-    assert.deepStrictEqual([m.kpis[1][0], m.kpis[1][1]], [0, 'airports forecast under minimum (1 of 2 without a forecast)']);
-    assert.match(m.kpis[3][1], /Dammam visibility ahead \(1 of 2 without a forecast\)/);
+    assert.deepStrictEqual([m.kpis[1][0], m.kpis[1][1]], [0, 'airports forecast below the minimum (1 of 2 without a forecast)']);
+    assert.match(m.kpis[4][1], /visibility ahead: Dammam at .*\(1 of 2 without a forecast\)/);
     // nothing to compare is no change: no "back above" for an airport whose report went missing
-    const before = ctx.Dust.read(view('10:45', 'one', {RUH: {below: ev('airport', 'RUH', 'below_sample_minimum', true)}}), SCENARIO);
+    const before = ctx.Dust.read(view('19:45', 'one', {RUH: {below: ev('airport', 'RUH', 'below_sample_minimum', true)}}), SCENARIO);
     assert.deepStrictEqual(plain(ctx.Dust.changes(before, m).filter(a => /Riyadh/.test(a[2]))), []);
-    const none = ctx.Dust.read(view('11:00', 'one', {RUH: {lowest: gone('airport', 'RUH', 'lowest_visibility')}, DMM: {lowest: gone('airport', 'DMM', 'lowest_visibility')}}), SCENARIO);
-    assert.deepStrictEqual([none.kpis[2][0], none.kpis[3][0]], ['No forecast', 'No forecast']);
+    const none = ctx.Dust.read(view('20:00', 'one', {RUH: {lowest: gone('airport', 'RUH', 'lowest_visibility')}, DMM: {lowest: gone('airport', 'DMM', 'lowest_visibility')}}), SCENARIO);
+    assert.deepStrictEqual([none.kpis[4][0], none.kpis[4][1]], ['No forecast', 'lowest visibility ahead (2 of 2 without a forecast)']);
+  },
+
+  async 'the replay crosses midnight'() {
+    const {v, net, seen} = viewer();
+    const poll = v.session(); net.take('/api/session').answer(200, session('23:45')); await settle();
+    net.take('/api/view').answer(200, view('23:45')); await poll;
+    for (const [step, at] of [[35, '23:45'], [36, '00:00'], [60, '06:00'], [0, '15:00']]) {
+      const look = v.look(step);
+      net.take('/api/view?at=' + encodeURIComponent(at)).answer(200, Object.assign(view(at), {fixed: true})); await look;
+    }
+    assert.deepStrictEqual(seen.views.map(x => x.clock), ['23:45', '23:45', '00:00', '06:00', '15:00']);
+    const ctx = {console};
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(APP, ctx);
+    assert.deepStrictEqual(['23:45', '00:00'].map(at => ctx.Dust.read(view(at), SCENARIO).day), ['1 Apr', '2 Apr']);
+    assert.strictEqual(ctx.Dust.read(view('00:15'), SCENARIO).flights[0].status, 'Landed', 'past midnight is later than the evening');
+  },
+
+  async 'an alert and a passed limit are told once, and an unknown one is not told'() {
+    const ctx = {console};
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(APP, ctx);
+    const at = (hm, alert, over) => {
+      const w = view(hm);
+      w.calls.push({request: {tool: 'gust_front_alert', arguments: {airport: 'RUH'}}, result: {status: 'ok', evidence: alert === null ? [gone('airport', 'RUH', 'alert')]
+        : [ev('airport', 'RUH', 'alert', alert), ...(alert ? [ev('airport', 'RUH', 'expected_time', time('19:00')), ev('airport', 'RUH', 'gust_expected', 39)] : [])]}});
+      w.calls.push({request: {tool: 'aircraft_exposure', arguments: {aircraft_or_flight: 'Aircraft 01'}}, result: {status: 'ok', evidence: over === null ? [gone('aircraft', 'Aircraft 01', 'over_sample_limit')]
+        : [ev('aircraft', 'Aircraft 01', 'dust_dose', over ? 10.4 : 9), ev('aircraft', 'Aircraft 01', 'sample_limit', 10), ev('aircraft', 'Aircraft 01', 'over_sample_limit', over)]}});
+      return ctx.Dust.read(w, SCENARIO);
+    };
+    const said = (a, b) => plain(ctx.Dust.changes(a, b)).map(x => x[2]);
+    const calm = at('17:45', false, false), storm = at('18:00', true, true), unknown = at('18:15', null, null);
+    assert.deepStrictEqual(said(calm, storm), ['Gust front alert (sample rule) for Riyadh: gusts to 39 knots expected at 19:00', 'Aircraft 01 passed the sample dust limit']);
+    for (const pair of [[storm, storm], [storm, unknown], [unknown, storm], [storm, calm]]) assert.deepStrictEqual(said(...pair), []);
+    // Dammam has no alert result and Aircraft 02 no exposure here: counted as not known, not as none
+    assert.deepStrictEqual(plain(storm.kpis.slice(2, 4)), [[1, 'gust front alerts now (sample rule) (1 of 2 without a forecast)'], [1, 'aircraft over the sample dust limit (1 of 2 not known)']]);
+  },
+
+  async 'the options of a flight at risk are those of the tools'() {
+    for (const [hm, status] of [['17:45', 'Depart with Dammam as alternate'], ['18:15', 'Divert to Dammam']]) {
+      const {net, nodes} = page();
+      net.take('/api/session').answer(200, session(hm)); await settle();
+      const w = view(hm), f = (field, value, extra) => ev('flight', 'SND 214', field, value, extra);
+      w.calls.push({request: {tool: 'flight_risk_score', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [f('score', 0.81), f('level', 'red')]}});
+      w.calls.push({request: {tool: 'flight_options', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [f('alternate', 'Dammam (DMM)'), f('alternate_visibility', 9.7, {valid_time: time('20:00')}),
+        f('alternate_lowest_visibility_3h', 1.1), f('alternate_below_sample_minimum_3h', true)],
+        options: [{option: 'delay', available: false, reason: 'none_in_forecast_window'}, {option: 'use_alternate', available: true}, {option: 'hold', available: true}]}});
+      net.take('/api/view').answer(200, w); await settle(); await settle();
+      assert.strictEqual(nodes.problem.textContent, '');
+      assert.ok(nodes.fdet.innerHTML.includes('<li>Delay: no delay within the forecast helps</li><li>' + status + ': visibility there 9.7 km at 20:00, lowest 1.1 km in the 3 hours after, below the sample minimum</li><li>Hold</li>'), nodes.fdet.innerHTML);
+      assert.match(nodes.fdet.innerHTML, /not a dispatch clearance/);
+    }
   },
 
   async 'a line break in an answer starts a paragraph, also when it comes as a part of its own'() {
@@ -234,8 +289,8 @@ const tests = {
 
   async 'the page shows what is missing as missing'() {
     const {net, nodes, maps} = page();
-    net.take('/api/session').answer(200, session('09:30')); await settle();
-    const missing = view('09:30', 'one', {RUH: {goes: gone('airport', 'RUH', 'goes_below_sample_minimum'), lowest: gone('airport', 'RUH', 'lowest_visibility'),
+    net.take('/api/session').answer(200, session('18:30')); await settle();
+    const missing = view('18:30', 'one', {RUH: {goes: gone('airport', 'RUH', 'goes_below_sample_minimum'), lowest: gone('airport', 'RUH', 'lowest_visibility'),
       dust: gone('airport', 'RUH', 'dust_index'), visibility: gone('airport', 'RUH', 'visibility', 'no_report_yet')}});
     missing.calls.push({request: {tool: 'flight_risk_score', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [
       ev('flight', 'SND 214', 'score', 0.81), ev('flight', 'SND 214', 'level', 'red'), ev('flight', 'SND 214', 'worst_end', 'arrival'),
@@ -247,7 +302,9 @@ const tests = {
     assert.match(nodes.vbars.innerHTML, /no forecast/);
     assert.match(nodes.kpis.innerHTML, /1 of 2 without a forecast/);
     assert.match(nodes.fdet.innerHTML, /visibility not known, gusts not known/);
-    assert.match(nodes.tick.textContent, /RUH 09:30 visibility no report/);
+    assert.match(nodes.xbars.innerHTML, /Aircraft 01.*not known/, 'no exposure result is not zero');
+    assert.match(nodes.clock.textContent, /^1 Apr /);
+    assert.match(nodes.tick.textContent, /RUH 18:30 visibility no report/);
     const map = maps[maps.length - 1];
     assert.deepStrictEqual(plain(map.unknown), ['RUH']);
     assert.ok(!('RUH' in map.dust), 'no dust drawn where the tools gave none');
