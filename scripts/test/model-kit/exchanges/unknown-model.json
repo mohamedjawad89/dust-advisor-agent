@@ -45,7 +45,7 @@
           "type": "function",
           "function": {
            "name": "visibility_forecast",
-           "arguments": "{\"airports\": [\"RUH\"], \"time\": \"13:15\"}"
+           "arguments": "{\"airports\": [\"RUH\"], \"time\": \"22:15\"}"
           }
          }
         ]
@@ -72,7 +72,7 @@
        "index": 0,
        "message": {
         "role": "assistant",
-        "content": "SND 214 is {{e4}}, with a score of {{e3}}. The worse end is the {{e8}}. The visibility forecast there is {{e9}}, which is below the sample minimum. Gusts are forecast at {{e11}}. Riyadh is first below the sample minimum at {{e17}} and last at {{e18}}."
+        "content": "SND 214 is {{e5}}, with a score of {{e4}}. The worse end is the {{e8}}. The visibility forecast there is {{e9}}, which is below the sample minimum. Gusts are forecast at {{e11}}. Riyadh is first below the sample minimum at {{e16}} and last at {{e17}}."
        },
        "finish_reason": "stop"
       }

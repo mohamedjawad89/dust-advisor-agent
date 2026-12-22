@@ -179,9 +179,13 @@ def ask(link, settings, prefix, question, until, used):
                 except KeyError:
                     raise Failed("tool_failed") from None
                 one["request"]["first_evidence_id"] = len(evidence) + 1
+                new = {}
                 for e in one["result"]["evidence"]:
-                    e["evidence_id"] = "e%d" % (len(evidence) + 1)
+                    new[e["evidence_id"]] = "e%d" % (len(evidence) + 1)
+                    e["evidence_id"] = new[e["evidence_id"]]
                     evidence[e["evidence_id"]] = e
+                for o in one["result"].get("options", []):           # the options cite the same values
+                    o["evidence_ids"] = [new[i] for i in o["evidence_ids"]]
                 made.append(one)
                 content = {"evidence": one["result"]["evidence"]}
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(content)})

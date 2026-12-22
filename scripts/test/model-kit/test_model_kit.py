@@ -9,7 +9,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fake_endpoint, run_case
 
-CASES = {"normal", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down", "rejected-answer", "unknown-model",
+CASES = {"normal", "alternate", "timeout", "slow-body", "rate-limited", "bad-key", "forbidden", "redirect", "malformed-reply", "invalid-tool-call", "invalid-tool-call-twice", "both-down", "rejected-answer", "unknown-model",
          "shared-key-refused", "model-key-refused", "no-second-model", "fails-in-last-round"}
 FILES = {n: fake_endpoint.load(n) for n in CASES}
 
@@ -117,12 +117,12 @@ class InMemory(Safe):
                            lambda b, p, n: b["tools"][0]["function"].update(strict=one), lambda b, p, n: b["tools"].append(b["tools"][0])):
                 self.refused("normal", "the tools are not those", change)
             for text in ("Rejected context " + one, "Rejected context " + json.dumps(one), "Rejected: %s=%s" % (k, v), "Rejected: %s %s" % (k, v),
-                         "Rejected " + json.dumps({"a": "x\n" + k}) if k != "replay_time" else "replay_time: 11:00", "Rejected " + one.replace("_", "\\u005f")):
+                         "Rejected " + json.dumps({"a": "x\n" + k}) if k != "replay_time" else "replay_time: 20:00", "Rejected " + one.replace("_", "\\u005f")):
                 self.refused("invalid-tool-call", see, error(text))
             for edit in (lambda c: c.update(source={k: v}), lambda c: c.update(more={"source": {k: v}}), lambda c: c["evidence"][0].update(more={"source": {k: v}}),
                          lambda c: c["evidence"][0]["source"].update({k: v}), lambda c: c["evidence"][0]["source"].update(more={k: v}), lambda c: c.update(error="Late " + one)):
                 self.refused("normal", see, result(edit))
-        self.refused("normal", see, result(lambda c: [e["source"].update(rule_version="1.0, replay at 11:00") for e in c["evidence"] if "rule_version" in e["source"]]))
+        self.refused("normal", see, result(lambda c: [e["source"].update(rule_version="2.0, replay at 20:00") for e in c["evidence"] if "rule_version" in e["source"]]))
         self.refused("normal", see, result(lambda c: c.update(note="For " + snapshot["request_id"])))
         for k in ("scenario_id", "replay_time", "forecast_issue", "request_id"):
             self.refused("invalid-tool-call", see, error("Rejected for %s." % snapshot[k]))
@@ -130,12 +130,12 @@ class InMemory(Safe):
     def test_a_name_given_twice_hides_nothing(self):
         def twice(b, p, n):
             for m in tool_messages(b):
-                m["content"] = '{"evidence": [{"replay_time": "11:00"}], ' + m["content"][1:]
+                m["content"] = '{"evidence": [{"replay_time": "20:00"}], ' + m["content"][1:]
         self.refused("normal", "the request is not valid", twice)
 
         def arguments(b, p, n):
             for c in b["messages"][1]["tool_calls"] if n == 2 else []:
-                c["function"]["arguments"] = '{"flight": "replay_time 11:00", ' + c["function"]["arguments"][1:]
+                c["function"]["arguments"] = '{"flight": "replay_time 20:00", ' + c["function"]["arguments"][1:]
         self.refused("normal", "the history is not", arguments)
 
     def test_errors_that_name_the_refused_argument_pass(self):
@@ -156,7 +156,7 @@ class InMemory(Safe):
             self.assertEqual(run_case.run("normal", memory=True)[0], [])
             self.assertEqual(run_case.run("invalid-tool-call", memory=True)[0], [])
         self.assertTrue(any('"rule_version"' in x for x in seen) and any("error" in json.loads(x) and "replay_time" in x for x in seen), "the test shows neither case")
-        self.refused("normal", "the history is not", lambda b, p, n: b["messages"][1].update(content="It is 11:00.") if n == 2 else None)
+        self.refused("normal", "the history is not", lambda b, p, n: b["messages"][1].update(content="It is 20:00.") if n == 2 else None)
 
     def test_a_call_without_a_name_gets_no_correction(self):
         for name, word, asked in (("", "malformed_reply", 1), ("  ", "malformed_reply", 1), ("cancel_flight", None, 3)):
@@ -202,7 +202,7 @@ class InMemory(Safe):
                 ("does not hold the result", second(lambda b: edit_result(b, lambda c: c.clear()))),
                 ("does not hold the result", second(lambda b: edit_result(b, lambda c: c.update(evidence=[])))),
                 ("does not hold the result", second(lambda b: set_first(b, value=0.1))),
-                ("does not hold the result", second(lambda b: set_first(b, valid_time="2026-04-15T06:00:00+03:00"))),
+                ("does not hold the result", second(lambda b: set_first(b, valid_time="2015-04-01T15:00:00+03:00"))),
                 ("does not hold the result", second(lambda b: set_first(b, subject={"type": "flight", "id": "SND 305"})))):
             self.refused("normal", reason, change)
 
@@ -220,7 +220,7 @@ class InMemory(Safe):
                 ("needs one user message with the reason", lambda m: m[-1].update(role="system")),
                 ("needs one user message with the reason", lambda m: m[-1].update(content="Why is SND 214 red?")),
                 ("the history is not", lambda m: m.pop(-2)),
-                ("the history is not", lambda m: m[-2].update(content="SND 214 is {{e4}}.")),
+                ("the history is not", lambda m: m[-2].update(content="SND 214 is {{e5}}.")),
                 ("exactly one tool message", lambda m: m.pop(2)),
                 ("after the expected ones", lambda m: m.append({"role": "user", "content": "go on"}))):
             self.refused("rejected-answer", reason, third(change))

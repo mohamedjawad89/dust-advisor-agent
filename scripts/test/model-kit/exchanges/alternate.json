@@ -1,0 +1,94 @@
+{
+ "title": "A question about the alternate, with the alert and the aircraft",
+ "origin": "Written by hand. No provider was called, and this is not a recording of one.",
+ "question": "Should SND 214 use its alternate?",
+ "primary": {
+  "exchanges": [
+   {
+    "status": 200,
+    "body": {
+     "id": "chatcmpl-kit",
+     "object": "chat.completion",
+     "created": 1776240000,
+     "model": "fake-granite-primary",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+         {
+          "id": "call_1",
+          "type": "function",
+          "function": {
+           "name": "flight_options",
+           "arguments": "{\"flight\": \"SND 214\"}"
+          }
+         },
+         {
+          "id": "call_2",
+          "type": "function",
+          "function": {
+           "name": "gust_front_alert",
+           "arguments": "{\"airport\": \"DMM\"}"
+          }
+         },
+         {
+          "id": "call_3",
+          "type": "function",
+          "function": {
+           "name": "aircraft_exposure",
+           "arguments": "{\"aircraft_or_flight\": \"SND 214\"}"
+          }
+         }
+        ]
+       },
+       "finish_reason": "tool_calls"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 900,
+      "completion_tokens": 60,
+      "total_tokens": 960
+     }
+    }
+   },
+   {
+    "status": 200,
+    "body": {
+     "id": "chatcmpl-kit",
+     "object": "chat.completion",
+     "created": 1776240000,
+     "model": "fake-granite-primary",
+     "choices": [
+      {
+       "index": 0,
+       "message": {
+        "role": "assistant",
+        "content": "SND 214 can use its alternate {{e6}}. Visibility there is forecast at {{e7}} when it would land, but falls to {{e8}} in the hours after, which is below the sample minimum. Its aircraft has {{e13}} so far. The dispatcher decides."
+       },
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 900,
+      "completion_tokens": 60,
+      "total_tokens": 960
+     }
+    }
+   }
+  ]
+ },
+ "fallback": {
+  "exchanges": []
+ },
+ "expected": {
+  "outcome": "answer",
+  "model": "fake-granite-primary",
+  "requests": {
+   "primary": 2,
+   "fallback": 0
+  }
+ }
+}

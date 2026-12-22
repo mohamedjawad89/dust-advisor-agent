@@ -46,7 +46,7 @@ def make_certificate(folder):
 
 
 def examples():
-    """The tool results of the contract, by tool and arguments. For the calls the cases make, all are at 11:00."""
+    """The tool results of the contract, by tool and arguments. For the calls the cases make, all are at 20:00."""
     out = {}
     for p in sorted((HERE.parents[2] / "contracts/fixtures/tools").glob("*.json")):
         d = json.loads(p.read_text())
@@ -102,7 +102,7 @@ def facts(evidence):
 SNAPSHOT = list(check.SCHEMA["$defs"]["snapshot"]["properties"]) + ["first_evidence_id"]
 # the names as written in JSON, with dashes or in camel case; not as two plain words, which a sentence may well hold
 SNAPSHOT_NAME = re.compile("(?<![a-z])(%s)(?![a-z])" % "|".join(n.replace("_", "[_-]?") for n in SNAPSHOT), re.I)
-# the values that cannot be anything else; "1.0" or an epoch of 1 could be
+# the values that cannot be anything else; "2.0" or an epoch of 1 could be
 SNAPSHOT_VALUES = {d["request"]["snapshot"][n] for d in EXAMPLES.values() for n in ("scenario_id", "replay_time", "forecast_issue", "request_id")}
 
 

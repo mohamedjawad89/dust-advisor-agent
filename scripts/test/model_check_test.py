@@ -11,7 +11,7 @@ import fake_endpoint  # noqa: E402
 from fake_endpoint import MODELS  # noqa: E402
 
 QUESTION = "Why is SND 214 red?"
-ANSWER = "SND 214 is {{e4}}, with a score of {{e3}}."
+ANSWER = "SND 214 is {{e5}}, with a score of {{e4}}."
 MARK = "reply-text-that-must-not-show"
 # In one place: a traceback shows the lines of a test, and model-check-test.sh withholds all output that holds a key.
 FROM_ENVIRONMENT, OTHER_KEY = (fake_endpoint.KEY_START + n for n in ("from-the-environment", "x"))
