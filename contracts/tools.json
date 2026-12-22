@@ -1,5 +1,5 @@
 {
- "contract": "1",
+ "contract": "2",
  "note": "name, description and arguments are what the model is given. fields lists every value a result may carry; decimals is how the backend prints it, and times print as HH:MM. time says which valid_time a value has, airport where it was read, given when it must be there. options lists the evidence an available option needs.",
  "tools": [
   {
@@ -22,7 +22,10 @@
        "AHB",
        "TUU",
        "ELQ",
-       "DXB"
+       "DXB",
+       "BAH",
+       "KWI",
+       "DOH"
       ]
      }
     }
@@ -67,7 +70,7 @@
   },
   {
    "name": "dust_forecast",
-   "description": "Sample dust forecast for up to eight airports: the value at one time, and the highest value from now to the end of the forecast.",
+   "description": "Sample dust forecast for up to eleven airports: the value at one time, and the highest value from now to the end of the forecast.",
    "read_only": true,
    "arguments": {
     "type": "object",
@@ -80,7 +83,7 @@
      "airports": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 8,
+      "maxItems": 11,
       "uniqueItems": true,
       "items": {
        "enum": [
@@ -91,14 +94,17 @@
         "AHB",
         "TUU",
         "ELQ",
-        "DXB"
+        "DXB",
+        "BAH",
+        "KWI",
+        "DOH"
        ]
       }
      },
      "time": {
       "type": "string",
       "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
-      "description": "Time of the sample day, HH:MM. A time between two forecast steps uses the next step."
+      "description": "Time in the sample storm, HH:MM. It runs from 15:00 past midnight to 09:00. A time between two forecast steps uses the next step."
      }
     }
    },
@@ -125,7 +131,7 @@
   },
   {
    "name": "visibility_forecast",
-   "description": "Sample visibility forecast for up to eight airports: the lowest value from now to the end of the forecast, when it is below the sample minimum, and the value at one time if a time is given.",
+   "description": "Sample visibility forecast for up to eleven airports: the lowest value from now to the end of the forecast, when it is below the sample minimum, and the value at one time if a time is given.",
    "read_only": true,
    "arguments": {
     "type": "object",
@@ -137,7 +143,7 @@
      "airports": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 8,
+      "maxItems": 11,
       "uniqueItems": true,
       "items": {
        "enum": [
@@ -148,14 +154,17 @@
         "AHB",
         "TUU",
         "ELQ",
-        "DXB"
+        "DXB",
+        "BAH",
+        "KWI",
+        "DOH"
        ]
       }
      },
      "time": {
       "type": "string",
       "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
-      "description": "Time of the sample day, HH:MM. A time between two forecast steps uses the next step."
+      "description": "Time in the sample storm, HH:MM. It runs from 15:00 past midnight to 09:00. A time between two forecast steps uses the next step."
      }
     }
    },
@@ -214,7 +223,7 @@
   },
   {
    "name": "flight_risk_score",
-   "description": "Risk score of one flight from the written rule, with its level, its three contributions and the inputs of the worse end.",
+   "description": "Risk score of one flight from the written rule: the worse of take-off and landing. With its level, its two contributions and the inputs of the worse end.",
    "read_only": true,
    "arguments": {
     "type": "object",
@@ -231,6 +240,14 @@
     }
    },
    "fields": [
+    {
+     "field": "aircraft",
+     "unit": "text",
+     "subject": "flight",
+     "source": "schedule",
+     "time": "none",
+     "given": "always"
+    },
     {
      "field": "departure",
      "unit": "time",
@@ -283,15 +300,6 @@
      "given": "when_scored"
     },
     {
-     "field": "contribution_route_dust",
-     "unit": "score",
-     "subject": "flight",
-     "source": "rule",
-     "decimals": 2,
-     "time": "route",
-     "given": "when_scored"
-    },
-    {
      "field": "worst_end",
      "unit": "text",
      "subject": "flight",
@@ -327,15 +335,6 @@
      "time": "worst_end",
      "airport": "worst_end",
      "given": "when_scored"
-    },
-    {
-     "field": "highest_route_dust_index",
-     "unit": "index",
-     "subject": "flight",
-     "source": "forecast",
-     "decimals": 2,
-     "time": "route",
-     "given": "when_scored"
     }
    ]
   },
@@ -358,6 +357,14 @@
     }
    },
    "fields": [
+    {
+     "field": "aircraft",
+     "unit": "text",
+     "subject": "flight",
+     "source": "schedule",
+     "time": "none",
+     "given": "always"
+    },
     {
      "field": "connections_at_risk",
      "unit": "count",
@@ -417,6 +424,14 @@
     }
    },
    "fields": [
+    {
+     "field": "aircraft",
+     "unit": "text",
+     "subject": "flight",
+     "source": "schedule",
+     "time": "none",
+     "given": "always"
+    },
     {
      "field": "departure_visibility",
      "unit": "km",
@@ -515,7 +530,26 @@
      "subject": "flight",
      "source": "forecast",
      "decimals": 1,
-     "time": "arrival",
+     "time": "diverted_arrival",
+     "airport": "alternate",
+     "given": "with_alternate"
+    },
+    {
+     "field": "alternate_lowest_visibility_3h",
+     "unit": "km",
+     "subject": "flight",
+     "source": "forecast",
+     "decimals": 1,
+     "time": "alternate_window",
+     "airport": "alternate",
+     "given": "with_alternate"
+    },
+    {
+     "field": "alternate_below_sample_minimum_3h",
+     "unit": "flag",
+     "subject": "flight",
+     "source": "forecast",
+     "time": "alternate_window_end",
      "airport": "alternate",
      "given": "with_alternate"
     }
@@ -542,6 +576,8 @@
      "needs": [
       "alternate",
       "alternate_visibility",
+      "alternate_lowest_visibility_3h",
+      "alternate_below_sample_minimum_3h",
       "arrival_visibility"
      ],
      "may_cite": [
@@ -563,6 +599,126 @@
       "arrival_visibility",
       "arrival_below_sample_minimum"
      ]
+    }
+   ]
+  },
+  {
+   "name": "gust_front_alert",
+   "description": "Sample gust front alert for one airport, from the forecast: whether the gust rises sharply in the next 60 minutes, when, and to what.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "airport"
+    ],
+    "properties": {
+     "airport": {
+      "enum": [
+       "RUH",
+       "JED",
+       "DMM",
+       "MED",
+       "AHB",
+       "TUU",
+       "ELQ",
+       "DXB",
+       "BAH",
+       "KWI",
+       "DOH"
+      ]
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "alert",
+     "unit": "flag",
+     "subject": "airport",
+     "source": "sample_rule",
+     "time": "now",
+     "given": "always"
+    },
+    {
+     "field": "gust_now",
+     "unit": "kt",
+     "subject": "airport",
+     "source": "forecast",
+     "decimals": 0,
+     "time": "now",
+     "given": "always"
+    },
+    {
+     "field": "expected_time",
+     "unit": "time",
+     "subject": "airport",
+     "source": "sample_rule",
+     "time": "own_value",
+     "given": "with_alert"
+    },
+    {
+     "field": "gust_expected",
+     "unit": "kt",
+     "subject": "airport",
+     "source": "forecast",
+     "decimals": 0,
+     "time": "expected",
+     "given": "with_alert"
+    }
+   ]
+  },
+  {
+   "name": "aircraft_exposure",
+   "description": "Sample dust units one aircraft has collected so far, from the reports, and whether that is over the sample limit. Ask by aircraft, or by flight for the aircraft of that flight.",
+   "read_only": true,
+   "arguments": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "aircraft_or_flight"
+    ],
+    "properties": {
+     "aircraft_or_flight": {
+      "type": "string",
+      "pattern": "^(Aircraft 0[1-8]|SND \\d{3})$",
+      "description": "Aircraft name, for example Aircraft 05, or flight name, for example SND 214."
+     }
+    }
+   },
+   "fields": [
+    {
+     "field": "aircraft",
+     "unit": "text",
+     "subject": "flight",
+     "source": "schedule",
+     "time": "none",
+     "given": "with_flight"
+    },
+    {
+     "field": "dust_dose",
+     "unit": "dust_units",
+     "subject": "aircraft",
+     "source": "sample_rule",
+     "decimals": 2,
+     "time": "now",
+     "given": "always"
+    },
+    {
+     "field": "sample_limit",
+     "unit": "dust_units",
+     "subject": "aircraft",
+     "source": "sample_rule",
+     "decimals": 0,
+     "time": "none",
+     "given": "always"
+    },
+    {
+     "field": "over_sample_limit",
+     "unit": "flag",
+     "subject": "aircraft",
+     "source": "sample_rule",
+     "time": "now",
+     "given": "always"
     }
    ]
   }

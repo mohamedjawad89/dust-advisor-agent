@@ -1,0 +1,18 @@
+{
+  "rule_id": "exposure",
+  "version": "1.0",
+  "title": "Dust exposure (sample rule)",
+  "change": "First version.",
+  "sample": true,
+  "notice": "Sample rule for a demo. The limit is invented. It says nothing about the state of an aircraft.",
+  "sample_limit": 10,
+  "take_off_or_landing_factor": 2,
+  "text": [
+    "From observed values, for one aircraft, from the start of the replay up to the replay time.",
+    "Each whole quarter hour on the ground adds the dust index of that airport at its end.",
+    "Each departure and each arrival adds twice the dust index of that airport at its step; between two steps, the next step.",
+    "The cruise adds nothing.",
+    "Over the sample limit: more than 10 sample dust units.",
+    "Any input missing: no value."
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "rule_id": "gust-front",
+  "version": "1.0",
+  "title": "Gust front alert (sample rule)",
+  "change": "First version.",
+  "sample": true,
+  "notice": "Sample rule for a demo. It adds nothing to an airport's own wind shear systems or to cockpit alerts.",
+  "look_ahead_minutes": 60,
+  "rise_kt": 15,
+  "reaches_kt": 35,
+  "text": [
+    "From the pinned forecast, for one airport at the replay time: the alert is on when a step in the next 60 minutes has a gust at least 15 kt above the gust now, or of 35 kt or more while the gust now is below 35 kt.",
+    "Expected time = the first such step. The step now does not count.",
+    "It is not part of the risk score.",
+    "Any input missing: no answer, never \"no alert\"."
+  ]
+}

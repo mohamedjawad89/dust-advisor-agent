@@ -1,0 +1,64 @@
+{
+ "request": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "2",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "rule_version": "2.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "gust_front_alert",
+  "first_evidence_id": 36,
+  "arguments": {
+   "airport": "DMM"
+  }
+ },
+ "result": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "2",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "rule_version": "2.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "gust_front_alert",
+  "status": "ok",
+  "evidence": [
+   {
+    "evidence_id": "e36",
+    "subject": {
+     "type": "airport",
+     "id": "DMM"
+    },
+    "field": "alert",
+    "value": false,
+    "unit": "flag",
+    "valid_time": "2015-04-01T20:00:00+03:00",
+    "source": {
+     "type": "sample_rule",
+     "rule": "gust-front-1.0",
+     "issue": "2015-04-01T18:00:00+03:00"
+    }
+   },
+   {
+    "evidence_id": "e37",
+    "subject": {
+     "type": "airport",
+     "id": "DMM"
+    },
+    "field": "gust_now",
+    "value": 13,
+    "unit": "kt",
+    "valid_time": "2015-04-01T20:00:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2015-04-01T18:00:00+03:00"
+    }
+   }
+  ]
+ }
+}

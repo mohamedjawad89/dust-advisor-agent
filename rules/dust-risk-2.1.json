@@ -1,6 +1,6 @@
 {
   "rule_id": "dust-risk",
-  "version": "1.1",
+  "version": "2.1",
   "title": "Dust risk rule",
   "change": "Visibility starts to count below 8 km instead of 5 km. Nothing else changes.",
   "sample": true,
@@ -16,19 +16,15 @@
     "full_at_kt": 35,
     "weight": 0.25
   },
-  "score": {
-    "end_weight": 0.9,
-    "route_weight": 0.1
-  },
   "levels": {
     "amber_from": 0.3,
     "red_from": 0.6
   },
   "text": [
     "V = clamp((8 - visibility) / (8 - 1.5)); G = clamp((gust - 15) / 20); clamp limits to 0..1.",
-    "End score, for departure and for arrival: 0.75 V + 0.25 G. The worse end counts; after take-off only arrival counts.",
-    "R = highest dust index along the remaining planned track.",
-    "Score = 0.9 x worse end + 0.1 x R. Levels use the unrounded score: below 0.3 green, from 0.3 amber, from 0.6 red.",
+    "End score: 0.75 V + 0.25 G. Departure end: the departure airport at the departure time. Arrival end: the arrival airport at the arrival time.",
+    "Score = the worse end. Equal ends name the arrival. After take-off only the arrival end counts. The cruise is not scored.",
+    "Levels use the unrounded score: below 0.3 green, from 0.3 amber, from 0.6 red.",
     "Between forecast steps, use the next step.",
     "Arrival after the end of the newest forecast, or any input missing: Not scored, never green."
   ]

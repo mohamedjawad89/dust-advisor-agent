@@ -1,12 +1,12 @@
 {
  "scenario_id": "sample-dust-storm",
- "scenario_version": "1",
+ "scenario_version": "2",
  "note": "Calculated by contracts/calculator/risk.py. Scores are rounded to four decimals; levels use the unrounded score.",
  "results": [
   {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T06:00:00+03:00",
-   "forecast_issue": "2026-04-15T06:00:00+03:00",
+   "rule_version": "2.0",
+   "replay_time": "2015-04-01T15:00:00+03:00",
+   "forecast_issue": "2015-04-01T15:00:00+03:00",
    "flights": {
     "SND 214": {
      "status": "not_scored",
@@ -25,27 +25,38 @@
      "reason": "arrival_beyond_forecast"
     },
     "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
      "status": "scored",
-     "score": 0.0313,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0113,
-      "route": 0.02
+      "gust": 0.0
      },
-     "worst_end": "departure"
-    },
-    "SND 731": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "worst_end": "arrival"
     },
     "SND 090": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
     },
     "SND 650": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
     },
     "SND 233": {
      "status": "not_scored",
@@ -61,19 +72,17 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
     "SND 808": {
      "status": "scored",
-     "score": 0.0355,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0225,
-      "route": 0.013
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -83,8 +92,7 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -94,211 +102,69 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     }
    }
   },
   {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T09:00:00+03:00",
-   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "2.0",
+   "replay_time": "2015-04-01T19:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
    "flights": {
     "SND 214": {
      "status": "scored",
-     "score": 0.9798,
+     "score": 0.9875,
      "level": "red",
      "parts": {
-      "visibility": 0.675,
-      "gust": 0.2138,
-      "route": 0.091
+      "visibility": 0.75,
+      "gust": 0.2375
      },
      "worst_end": "arrival"
     },
     "SND 305": {
      "status": "scored",
-     "score": 0.996,
+     "score": 1.0,
      "level": "red",
      "parts": {
-      "visibility": 0.675,
-      "gust": 0.225,
-      "route": 0.096
+      "visibility": 0.75,
+      "gust": 0.25
      },
      "worst_end": "departure"
     },
     "SND 118": {
-     "status": "scored",
-     "score": 0.4234,
-     "level": "amber",
-     "parts": {
-      "visibility": 0.2121,
-      "gust": 0.1463,
-      "route": 0.065
-     },
-     "worst_end": "arrival"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 422": {
-     "status": "scored",
-     "score": 0.076,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.076
-     },
-     "worst_end": "arrival"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 560": {
-     "status": "scored",
-     "score": 0.007,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.007
-     },
-     "worst_end": "arrival"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 731": {
-     "status": "scored",
-     "score": 0.021,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.021
-     },
-     "worst_end": "arrival"
-    },
-    "SND 090": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 650": {
-     "status": "scored",
-     "score": 0.024,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.024
-     },
-     "worst_end": "arrival"
-    },
-    "SND 233": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 377": {
-     "status": "scored",
-     "score": 0.038,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.038
-     },
-     "worst_end": "arrival"
-    },
-    "SND 412": {
-     "status": "landed"
-    },
-    "SND 808": {
-     "status": "landed"
-    },
-    "SND 515": {
      "status": "scored",
      "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
-     },
-     "worst_end": "arrival"
-    },
-    "SND 620": {
-     "status": "landed"
-    }
-   }
-  },
-  {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T11:00:00+03:00",
-   "forecast_issue": "2026-04-15T09:00:00+03:00",
-   "flights": {
-    "SND 214": {
-     "status": "scored",
-     "score": 0.9798,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.2138,
-      "route": 0.091
-     },
-     "worst_end": "arrival"
-    },
-    "SND 305": {
-     "status": "scored",
-     "score": 0.996,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.225,
-      "route": 0.096
-     },
-     "worst_end": "departure"
-    },
-    "SND 118": {
-     "status": "scored",
-     "score": 0.4234,
-     "level": "amber",
-     "parts": {
-      "visibility": 0.2121,
-      "gust": 0.1463,
-      "route": 0.065
-     },
-     "worst_end": "arrival"
-    },
-    "SND 422": {
-     "status": "scored",
-     "score": 0.041,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.041
-     },
-     "worst_end": "arrival"
-    },
-    "SND 560": {
-     "status": "landed"
-    },
-    "SND 731": {
-     "status": "scored",
-     "score": 0.021,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.021
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
     "SND 090": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "status": "landed"
     },
     "SND 650": {
      "status": "scored",
-     "score": 0.024,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.024
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -307,13 +173,161 @@
      "reason": "arrival_beyond_forecast"
     },
     "SND 377": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "2.0",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "flights": {
+    "SND 214": {
      "status": "scored",
-     "score": 0.038,
+     "score": 0.9875,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.2375
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 422": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.038
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "2.0",
+   "replay_time": "2015-04-01T21:00:00+03:00",
+   "forecast_issue": "2015-04-01T21:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.4036,
+     "level": "amber",
+     "parts": {
+      "visibility": 0.2786,
+      "gust": 0.125
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
      },
      "worst_end": "arrival"
     },
@@ -332,42 +346,90 @@
    }
   },
   {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T12:00:00+03:00",
-   "forecast_issue": "2026-04-15T12:00:00+03:00",
+   "rule_version": "2.0",
+   "replay_time": "2015-04-02T00:00:00+03:00",
+   "forecast_issue": "2015-04-02T00:00:00+03:00",
    "flights": {
     "SND 214": {
-     "status": "scored",
-     "score": 0.9798,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.2138,
-      "route": 0.091
-     },
-     "worst_end": "arrival"
+     "status": "landed"
     },
     "SND 305": {
-     "status": "scored",
-     "score": 0.996,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.225,
-      "route": 0.096
-     },
-     "worst_end": "departure"
+     "status": "landed"
     },
     "SND 118": {
      "status": "scored",
-     "score": 0.4234,
+     "score": 0.4036,
      "level": "amber",
      "parts": {
-      "visibility": 0.2121,
-      "gust": 0.1463,
-      "route": 0.065
+      "visibility": 0.2786,
+      "gust": 0.125
      },
      "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "departure"
+    },
+    "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "2.0",
+   "replay_time": "2015-04-02T03:00:00+03:00",
+   "forecast_issue": "2015-04-02T03:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "landed"
     },
     "SND 422": {
      "status": "scored",
@@ -375,136 +437,36 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
     "SND 560": {
-     "status": "landed"
-    },
-    "SND 731": {
      "status": "scored",
-     "score": 0.021,
+     "score": 0.075,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.021
-     },
-     "worst_end": "arrival"
-    },
-    "SND 090": {
-     "status": "scored",
-     "score": 0.133,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.09,
-      "route": 0.043
-     },
-     "worst_end": "arrival"
-    },
-    "SND 650": {
-     "status": "scored",
-     "score": 0.024,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.024
-     },
-     "worst_end": "arrival"
-    },
-    "SND 233": {
-     "status": "scored",
-     "score": 0.3097,
-     "level": "amber",
-     "parts": {
-      "visibility": 0.1157,
-      "gust": 0.135,
-      "route": 0.059
+      "gust": 0.075
      },
      "worst_end": "departure"
     },
-    "SND 377": {
-     "status": "scored",
-     "score": 0.038,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.038
-     },
-     "worst_end": "arrival"
-    },
-    "SND 412": {
-     "status": "landed"
-    },
-    "SND 808": {
-     "status": "landed"
-    },
-    "SND 515": {
-     "status": "landed"
-    },
-    "SND 620": {
-     "status": "landed"
-    }
-   }
-  },
-  {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T14:15:00+03:00",
-   "forecast_issue": "2026-04-15T12:00:00+03:00",
-   "flights": {
-    "SND 214": {
-     "status": "landed"
-    },
-    "SND 305": {
-     "status": "landed"
-    },
-    "SND 118": {
-     "status": "scored",
-     "score": 0.4234,
-     "level": "amber",
-     "parts": {
-      "visibility": 0.2121,
-      "gust": 0.1463,
-      "route": 0.065
-     },
-     "worst_end": "arrival"
-    },
-    "SND 422": {
-     "status": "landed"
-    },
-    "SND 560": {
-     "status": "landed"
-    },
     "SND 731": {
      "status": "landed"
     },
     "SND 090": {
-     "status": "scored",
-     "score": 0.133,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.09,
-      "route": 0.043
-     },
-     "worst_end": "arrival"
+     "status": "landed"
     },
     "SND 650": {
      "status": "landed"
     },
     "SND 233": {
      "status": "scored",
-     "score": 0.3097,
-     "level": "amber",
+     "score": 0.0875,
+     "level": "green",
      "parts": {
-      "visibility": 0.1157,
-      "gust": 0.135,
-      "route": 0.059
+      "visibility": 0.0,
+      "gust": 0.0875
      },
      "worst_end": "departure"
     },
@@ -526,9 +488,9 @@
    }
   },
   {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T15:00:00+03:00",
-   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "rule_version": "2.0",
+   "replay_time": "2015-04-02T06:00:00+03:00",
+   "forecast_issue": "2015-04-02T03:00:00+03:00",
    "flights": {
     "SND 214": {
      "status": "landed"
@@ -543,33 +505,31 @@
      "status": "landed"
     },
     "SND 560": {
-     "status": "landed"
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
     },
     "SND 731": {
      "status": "landed"
     },
     "SND 090": {
-     "status": "scored",
-     "score": 0.1168,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0788,
-      "route": 0.038
-     },
-     "worst_end": "arrival"
+     "status": "landed"
     },
     "SND 650": {
      "status": "landed"
     },
     "SND 233": {
      "status": "scored",
-     "score": 0.046,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.046
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -591,97 +551,59 @@
    }
   },
   {
-   "rule_version": "1.0",
-   "replay_time": "2026-04-15T18:00:00+03:00",
-   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "rule_version": "2.1",
+   "replay_time": "2015-04-01T15:00:00+03:00",
+   "forecast_issue": "2015-04-01T15:00:00+03:00",
    "flights": {
     "SND 214": {
-     "status": "landed"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 305": {
-     "status": "landed"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 118": {
-     "status": "landed"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 422": {
-     "status": "landed"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 560": {
-     "status": "landed"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 731": {
-     "status": "landed"
-    },
-    "SND 090": {
-     "status": "landed"
-    },
-    "SND 650": {
-     "status": "landed"
-    },
-    "SND 233": {
-     "status": "landed"
-    },
-    "SND 377": {
-     "status": "landed"
-    },
-    "SND 412": {
-     "status": "landed"
-    },
-    "SND 808": {
-     "status": "landed"
-    },
-    "SND 515": {
-     "status": "landed"
-    },
-    "SND 620": {
-     "status": "landed"
-    }
-   }
-  },
-  {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T06:00:00+03:00",
-   "forecast_issue": "2026-04-15T06:00:00+03:00",
-   "flights": {
-    "SND 214": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 305": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 118": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 422": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 560": {
      "status": "scored",
-     "score": 0.0313,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0113,
-      "route": 0.02
+      "gust": 0.0
      },
-     "worst_end": "departure"
-    },
-    "SND 731": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "worst_end": "arrival"
     },
     "SND 090": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
     },
     "SND 650": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
     },
     "SND 233": {
      "status": "not_scored",
@@ -697,19 +619,17 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
     "SND 808": {
      "status": "scored",
-     "score": 0.0355,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0225,
-      "route": 0.013
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -719,8 +639,7 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -730,211 +649,69 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     }
    }
   },
   {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T09:00:00+03:00",
-   "forecast_issue": "2026-04-15T09:00:00+03:00",
+   "rule_version": "2.1",
+   "replay_time": "2015-04-01T19:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
    "flights": {
     "SND 214": {
      "status": "scored",
-     "score": 0.9798,
+     "score": 0.9875,
      "level": "red",
      "parts": {
-      "visibility": 0.675,
-      "gust": 0.2138,
-      "route": 0.091
+      "visibility": 0.75,
+      "gust": 0.2375
      },
      "worst_end": "arrival"
     },
     "SND 305": {
      "status": "scored",
-     "score": 0.996,
+     "score": 1.0,
      "level": "red",
      "parts": {
-      "visibility": 0.675,
-      "gust": 0.225,
-      "route": 0.096
+      "visibility": 0.75,
+      "gust": 0.25
      },
      "worst_end": "departure"
     },
     "SND 118": {
-     "status": "scored",
-     "score": 0.637,
-     "level": "red",
-     "parts": {
-      "visibility": 0.4258,
-      "gust": 0.1463,
-      "route": 0.065
-     },
-     "worst_end": "arrival"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 422": {
-     "status": "scored",
-     "score": 0.076,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.076
-     },
-     "worst_end": "arrival"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 560": {
-     "status": "scored",
-     "score": 0.007,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.007
-     },
-     "worst_end": "arrival"
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
     },
     "SND 731": {
-     "status": "scored",
-     "score": 0.021,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.021
-     },
-     "worst_end": "arrival"
-    },
-    "SND 090": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 650": {
-     "status": "scored",
-     "score": 0.024,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.024
-     },
-     "worst_end": "arrival"
-    },
-    "SND 233": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
-    },
-    "SND 377": {
-     "status": "scored",
-     "score": 0.038,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.038
-     },
-     "worst_end": "arrival"
-    },
-    "SND 412": {
-     "status": "landed"
-    },
-    "SND 808": {
-     "status": "landed"
-    },
-    "SND 515": {
      "status": "scored",
      "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
-     },
-     "worst_end": "arrival"
-    },
-    "SND 620": {
-     "status": "landed"
-    }
-   }
-  },
-  {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T11:00:00+03:00",
-   "forecast_issue": "2026-04-15T09:00:00+03:00",
-   "flights": {
-    "SND 214": {
-     "status": "scored",
-     "score": 0.9798,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.2138,
-      "route": 0.091
-     },
-     "worst_end": "arrival"
-    },
-    "SND 305": {
-     "status": "scored",
-     "score": 0.996,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.225,
-      "route": 0.096
-     },
-     "worst_end": "departure"
-    },
-    "SND 118": {
-     "status": "scored",
-     "score": 0.637,
-     "level": "red",
-     "parts": {
-      "visibility": 0.4258,
-      "gust": 0.1463,
-      "route": 0.065
-     },
-     "worst_end": "arrival"
-    },
-    "SND 422": {
-     "status": "scored",
-     "score": 0.041,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.041
-     },
-     "worst_end": "arrival"
-    },
-    "SND 560": {
-     "status": "landed"
-    },
-    "SND 731": {
-     "status": "scored",
-     "score": 0.021,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.021
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
     "SND 090": {
-     "status": "not_scored",
-     "reason": "arrival_beyond_forecast"
+     "status": "landed"
     },
     "SND 650": {
      "status": "scored",
-     "score": 0.024,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.024
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -943,13 +720,161 @@
      "reason": "arrival_beyond_forecast"
     },
     "SND 377": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "2.1",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "flights": {
+    "SND 214": {
      "status": "scored",
-     "score": 0.038,
+     "score": 0.9875,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.2375
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "departure"
+    },
+    "SND 118": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 422": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "scored",
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.038
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "2.1",
+   "replay_time": "2015-04-01T21:00:00+03:00",
+   "forecast_issue": "2015-04-01T21:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "arrival"
+    },
+    "SND 305": {
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
+    },
+    "SND 118": {
+     "status": "scored",
+     "score": 0.6212,
+     "level": "red",
+     "parts": {
+      "visibility": 0.4962,
+      "gust": 0.125
+     },
+     "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
      },
      "worst_end": "arrival"
     },
@@ -968,42 +893,90 @@
    }
   },
   {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T12:00:00+03:00",
-   "forecast_issue": "2026-04-15T12:00:00+03:00",
+   "rule_version": "2.1",
+   "replay_time": "2015-04-02T00:00:00+03:00",
+   "forecast_issue": "2015-04-02T00:00:00+03:00",
    "flights": {
     "SND 214": {
-     "status": "scored",
-     "score": 0.9798,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.2138,
-      "route": 0.091
-     },
-     "worst_end": "arrival"
+     "status": "landed"
     },
     "SND 305": {
-     "status": "scored",
-     "score": 0.996,
-     "level": "red",
-     "parts": {
-      "visibility": 0.675,
-      "gust": 0.225,
-      "route": 0.096
-     },
-     "worst_end": "departure"
+     "status": "landed"
     },
     "SND 118": {
      "status": "scored",
-     "score": 0.637,
+     "score": 0.6212,
      "level": "red",
      "parts": {
-      "visibility": 0.4258,
-      "gust": 0.1463,
-      "route": 0.065
+      "visibility": 0.4962,
+      "gust": 0.125
      },
      "worst_end": "arrival"
+    },
+    "SND 422": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "departure"
+    },
+    "SND 560": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 731": {
+     "status": "landed"
+    },
+    "SND 090": {
+     "status": "landed"
+    },
+    "SND 650": {
+     "status": "landed"
+    },
+    "SND 233": {
+     "status": "not_scored",
+     "reason": "arrival_beyond_forecast"
+    },
+    "SND 377": {
+     "status": "scored",
+     "score": 1.0,
+     "level": "red",
+     "parts": {
+      "visibility": 0.75,
+      "gust": 0.25
+     },
+     "worst_end": "arrival"
+    },
+    "SND 412": {
+     "status": "landed"
+    },
+    "SND 808": {
+     "status": "landed"
+    },
+    "SND 515": {
+     "status": "landed"
+    },
+    "SND 620": {
+     "status": "landed"
+    }
+   }
+  },
+  {
+   "rule_version": "2.1",
+   "replay_time": "2015-04-02T03:00:00+03:00",
+   "forecast_issue": "2015-04-02T03:00:00+03:00",
+   "flights": {
+    "SND 214": {
+     "status": "landed"
+    },
+    "SND 305": {
+     "status": "landed"
+    },
+    "SND 118": {
+     "status": "landed"
     },
     "SND 422": {
      "status": "scored",
@@ -1011,136 +984,36 @@
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.0
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
     "SND 560": {
-     "status": "landed"
-    },
-    "SND 731": {
      "status": "scored",
-     "score": 0.021,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.021
-     },
-     "worst_end": "arrival"
-    },
-    "SND 090": {
-     "status": "scored",
-     "score": 0.3407,
+     "score": 0.3288,
      "level": "amber",
      "parts": {
-      "visibility": 0.2077,
-      "gust": 0.09,
-      "route": 0.043
-     },
-     "worst_end": "arrival"
-    },
-    "SND 650": {
-     "status": "scored",
-     "score": 0.024,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.024
-     },
-     "worst_end": "arrival"
-    },
-    "SND 233": {
-     "status": "scored",
-     "score": 0.5678,
-     "level": "amber",
-     "parts": {
-      "visibility": 0.3738,
-      "gust": 0.135,
-      "route": 0.059
+      "visibility": 0.2538,
+      "gust": 0.075
      },
      "worst_end": "departure"
     },
-    "SND 377": {
-     "status": "scored",
-     "score": 0.038,
-     "level": "green",
-     "parts": {
-      "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.038
-     },
-     "worst_end": "arrival"
-    },
-    "SND 412": {
-     "status": "landed"
-    },
-    "SND 808": {
-     "status": "landed"
-    },
-    "SND 515": {
-     "status": "landed"
-    },
-    "SND 620": {
-     "status": "landed"
-    }
-   }
-  },
-  {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T14:15:00+03:00",
-   "forecast_issue": "2026-04-15T12:00:00+03:00",
-   "flights": {
-    "SND 214": {
-     "status": "landed"
-    },
-    "SND 305": {
-     "status": "landed"
-    },
-    "SND 118": {
-     "status": "scored",
-     "score": 0.637,
-     "level": "red",
-     "parts": {
-      "visibility": 0.4258,
-      "gust": 0.1463,
-      "route": 0.065
-     },
-     "worst_end": "arrival"
-    },
-    "SND 422": {
-     "status": "landed"
-    },
-    "SND 560": {
-     "status": "landed"
-    },
     "SND 731": {
      "status": "landed"
     },
     "SND 090": {
-     "status": "scored",
-     "score": 0.3407,
-     "level": "amber",
-     "parts": {
-      "visibility": 0.2077,
-      "gust": 0.09,
-      "route": 0.043
-     },
-     "worst_end": "arrival"
+     "status": "landed"
     },
     "SND 650": {
      "status": "landed"
     },
     "SND 233": {
      "status": "scored",
-     "score": 0.5678,
+     "score": 0.3875,
      "level": "amber",
      "parts": {
-      "visibility": 0.3738,
-      "gust": 0.135,
-      "route": 0.059
+      "visibility": 0.3,
+      "gust": 0.0875
      },
      "worst_end": "departure"
     },
@@ -1162,9 +1035,9 @@
    }
   },
   {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T15:00:00+03:00",
-   "forecast_issue": "2026-04-15T15:00:00+03:00",
+   "rule_version": "2.1",
+   "replay_time": "2015-04-02T06:00:00+03:00",
+   "forecast_issue": "2015-04-02T03:00:00+03:00",
    "flights": {
     "SND 214": {
      "status": "landed"
@@ -1179,33 +1052,31 @@
      "status": "landed"
     },
     "SND 560": {
-     "status": "landed"
+     "status": "scored",
+     "score": 0.0,
+     "level": "green",
+     "parts": {
+      "visibility": 0.0,
+      "gust": 0.0
+     },
+     "worst_end": "arrival"
     },
     "SND 731": {
      "status": "landed"
     },
     "SND 090": {
-     "status": "scored",
-     "score": 0.2829,
-     "level": "green",
-     "parts": {
-      "visibility": 0.1662,
-      "gust": 0.0788,
-      "route": 0.038
-     },
-     "worst_end": "arrival"
+     "status": "landed"
     },
     "SND 650": {
      "status": "landed"
     },
     "SND 233": {
      "status": "scored",
-     "score": 0.046,
+     "score": 0.0,
      "level": "green",
      "parts": {
       "visibility": 0.0,
-      "gust": 0.0,
-      "route": 0.046
+      "gust": 0.0
      },
      "worst_end": "arrival"
     },
@@ -1225,53 +1096,686 @@
      "status": "landed"
     }
    }
+  }
+ ],
+ "alerts": [
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-01T18:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": true,
+     "gust_now": 13,
+     "expected_time": "2015-04-01T18:45:00+03:00",
+     "gust_expected": 39
+    },
+    "JED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DMM": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
   },
   {
-   "rule_version": "1.1",
-   "replay_time": "2026-04-15T18:00:00+03:00",
-   "forecast_issue": "2026-04-15T15:00:00+03:00",
-   "flights": {
-    "SND 214": {
-     "status": "landed"
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-01T15:00:00+03:00",
+   "forecast_issue": "2015-04-01T15:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 305": {
-     "status": "landed"
+    "JED": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 118": {
-     "status": "landed"
+    "DMM": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 422": {
-     "status": "landed"
+    "MED": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 560": {
-     "status": "landed"
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 731": {
-     "status": "landed"
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 090": {
-     "status": "landed"
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 650": {
-     "status": "landed"
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 233": {
-     "status": "landed"
+    "BAH": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 377": {
-     "status": "landed"
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 412": {
-     "status": "landed"
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
+  },
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-01T19:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 35
     },
-    "SND 808": {
-     "status": "landed"
+    "JED": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 515": {
-     "status": "landed"
+    "DMM": {
+     "alert": false,
+     "gust_now": 13
     },
-    "SND 620": {
-     "status": "landed"
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
+  },
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 43
+    },
+    "JED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DMM": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
+  },
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-01T21:00:00+03:00",
+   "forecast_issue": "2015-04-01T21:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 39
+    },
+    "JED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DMM": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
+  },
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-02T00:00:00+03:00",
+   "forecast_issue": "2015-04-02T00:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 31
+    },
+    "JED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DMM": {
+     "alert": true,
+     "gust_now": 31,
+     "expected_time": "2015-04-02T00:30:00+03:00",
+     "gust_expected": 44
+    },
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
+  },
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-02T03:00:00+03:00",
+   "forecast_issue": "2015-04-02T03:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 24
+    },
+    "JED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DMM": {
+     "alert": false,
+     "gust_now": 28
+    },
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 35
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 13
+    }
+   }
+  },
+  {
+   "rule": "gust-front-1.0",
+   "replay_time": "2015-04-02T06:00:00+03:00",
+   "forecast_issue": "2015-04-02T03:00:00+03:00",
+   "airports": {
+    "RUH": {
+     "alert": false,
+     "gust_now": 20
+    },
+    "JED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DMM": {
+     "alert": false,
+     "gust_now": 22
+    },
+    "MED": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "AHB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "TUU": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "ELQ": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DXB": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "BAH": {
+     "alert": false,
+     "gust_now": 24
+    },
+    "KWI": {
+     "alert": false,
+     "gust_now": 13
+    },
+    "DOH": {
+     "alert": false,
+     "gust_now": 38
+    }
+   }
+  }
+ ],
+ "exposure": [
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-01T15:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 02": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 03": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 04": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 06": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 07": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 0.0,
+     "over_sample_limit": false
+    }
+   }
+  },
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-01T19:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 0.36,
+     "over_sample_limit": false
+    },
+    "Aircraft 02": {
+     "dust_dose": 0.48,
+     "over_sample_limit": false
+    },
+    "Aircraft 03": {
+     "dust_dose": 0.45,
+     "over_sample_limit": false
+    },
+    "Aircraft 04": {
+     "dust_dose": 0.39,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 0.48,
+     "over_sample_limit": false
+    },
+    "Aircraft 06": {
+     "dust_dose": 0.39,
+     "over_sample_limit": false
+    },
+    "Aircraft 07": {
+     "dust_dose": 0.36,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 0.48,
+     "over_sample_limit": false
+    }
+   }
+  },
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 0.48,
+     "over_sample_limit": false
+    },
+    "Aircraft 02": {
+     "dust_dose": 0.6,
+     "over_sample_limit": false
+    },
+    "Aircraft 03": {
+     "dust_dose": 1.76,
+     "over_sample_limit": false
+    },
+    "Aircraft 04": {
+     "dust_dose": 0.39,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 1.79,
+     "over_sample_limit": false
+    },
+    "Aircraft 06": {
+     "dust_dose": 1.7,
+     "over_sample_limit": false
+    },
+    "Aircraft 07": {
+     "dust_dose": 0.42,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 0.6,
+     "over_sample_limit": false
+    }
+   }
+  },
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-01T21:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 0.6,
+     "over_sample_limit": false
+    },
+    "Aircraft 02": {
+     "dust_dose": 0.72,
+     "over_sample_limit": false
+    },
+    "Aircraft 03": {
+     "dust_dose": 6.76,
+     "over_sample_limit": false
+    },
+    "Aircraft 04": {
+     "dust_dose": 0.45,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 5.79,
+     "over_sample_limit": false
+    },
+    "Aircraft 06": {
+     "dust_dose": 5.7,
+     "over_sample_limit": false
+    },
+    "Aircraft 07": {
+     "dust_dose": 0.54,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 0.72,
+     "over_sample_limit": false
+    }
+   }
+  },
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-02T00:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 9.25,
+     "over_sample_limit": false
+    },
+    "Aircraft 02": {
+     "dust_dose": 1.08,
+     "over_sample_limit": false
+    },
+    "Aircraft 03": {
+     "dust_dose": 7.27,
+     "over_sample_limit": false
+    },
+    "Aircraft 04": {
+     "dust_dose": 0.81,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 17.44,
+     "over_sample_limit": true
+    },
+    "Aircraft 06": {
+     "dust_dose": 17.35,
+     "over_sample_limit": true
+    },
+    "Aircraft 07": {
+     "dust_dose": 1.11,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 1.05,
+     "over_sample_limit": false
+    }
+   }
+  },
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-02T03:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 17.86,
+     "over_sample_limit": true
+    },
+    "Aircraft 02": {
+     "dust_dose": 4.35,
+     "over_sample_limit": false
+    },
+    "Aircraft 03": {
+     "dust_dose": 17.74,
+     "over_sample_limit": true
+    },
+    "Aircraft 04": {
+     "dust_dose": 1.17,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 26.05,
+     "over_sample_limit": true
+    },
+    "Aircraft 06": {
+     "dust_dose": 25.96,
+     "over_sample_limit": true
+    },
+    "Aircraft 07": {
+     "dust_dose": 6.87,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 10.55,
+     "over_sample_limit": true
+    }
+   }
+  },
+  {
+   "rule": "exposure-1.0",
+   "replay_time": "2015-04-02T06:00:00+03:00",
+   "aircraft": {
+    "Aircraft 01": {
+     "dust_dose": 23.77,
+     "over_sample_limit": true
+    },
+    "Aircraft 02": {
+     "dust_dose": 10.26,
+     "over_sample_limit": true
+    },
+    "Aircraft 03": {
+     "dust_dose": 25.01,
+     "over_sample_limit": true
+    },
+    "Aircraft 04": {
+     "dust_dose": 1.53,
+     "over_sample_limit": false
+    },
+    "Aircraft 05": {
+     "dust_dose": 30.28,
+     "over_sample_limit": true
+    },
+    "Aircraft 06": {
+     "dust_dose": 31.49,
+     "over_sample_limit": true
+    },
+    "Aircraft 07": {
+     "dust_dose": 7.23,
+     "over_sample_limit": false
+    },
+    "Aircraft 08": {
+     "dust_dose": 17.82,
+     "over_sample_limit": true
     }
    }
   }

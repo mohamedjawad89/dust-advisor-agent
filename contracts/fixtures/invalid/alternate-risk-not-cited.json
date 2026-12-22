@@ -1,0 +1,215 @@
+{
+ "why": "The alternate is offered without its forecast for the three hours after.",
+ "expect": "options",
+ "calls": [
+  {
+   "request": {
+    "snapshot": {
+     "scenario_id": "sample-dust-storm",
+     "scenario_version": "2",
+     "replay_time": "2015-04-01T20:00:00+03:00",
+     "forecast_issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0",
+     "session_epoch": 1,
+     "request_id": "req-example-1"
+    },
+    "tool": "flight_options",
+    "first_evidence_id": 27,
+    "arguments": {
+     "flight": "SND 214"
+    }
+   },
+   "result": {
+    "snapshot": {
+     "scenario_id": "sample-dust-storm",
+     "scenario_version": "2",
+     "replay_time": "2015-04-01T20:00:00+03:00",
+     "forecast_issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0",
+     "session_epoch": 1,
+     "request_id": "req-example-1"
+    },
+    "tool": "flight_options",
+    "status": "ok",
+    "evidence": [
+     {
+      "evidence_id": "e27",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "aircraft",
+      "value": "Aircraft 01",
+      "unit": "text",
+      "valid_time": null,
+      "source": {
+       "type": "schedule"
+      }
+     },
+     {
+      "evidence_id": "e28",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "departure_visibility",
+      "value": 9.7,
+      "unit": "km",
+      "valid_time": "2015-04-01T20:30:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "JED"
+     },
+     {
+      "evidence_id": "e29",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "departure_below_sample_minimum",
+      "value": false,
+      "unit": "flag",
+      "valid_time": "2015-04-01T20:30:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "JED"
+     },
+     {
+      "evidence_id": "e30",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "arrival_visibility",
+      "value": 0.8,
+      "unit": "km",
+      "valid_time": "2015-04-01T22:15:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "RUH"
+     },
+     {
+      "evidence_id": "e31",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "arrival_below_sample_minimum",
+      "value": true,
+      "unit": "flag",
+      "valid_time": "2015-04-01T22:15:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "RUH"
+     },
+     {
+      "evidence_id": "e32",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "alternate",
+      "value": "Dammam (DMM)",
+      "unit": "text",
+      "valid_time": null,
+      "source": {
+       "type": "schedule"
+      },
+      "airport": "DMM"
+     },
+     {
+      "evidence_id": "e33",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "alternate_visibility",
+      "value": 9.7,
+      "unit": "km",
+      "valid_time": "2015-04-01T23:00:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "DMM"
+     },
+     {
+      "evidence_id": "e34",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "alternate_lowest_visibility_3h",
+      "value": 1.1,
+      "unit": "km",
+      "valid_time": "2015-04-02T00:00:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "DMM"
+     },
+     {
+      "evidence_id": "e35",
+      "subject": {
+       "type": "flight",
+       "id": "SND 214"
+      },
+      "field": "alternate_below_sample_minimum_3h",
+      "value": true,
+      "unit": "flag",
+      "valid_time": "2015-04-02T00:00:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      },
+      "airport": "DMM"
+     }
+    ],
+    "options": [
+     {
+      "option": "delay",
+      "available": false,
+      "label": "Illustrative option, not a dispatch clearance",
+      "evidence_ids": [
+       "e28",
+       "e29",
+       "e30",
+       "e31"
+      ],
+      "reason": "none_in_forecast_window"
+     },
+     {
+      "option": "use_alternate",
+      "available": true,
+      "label": "Illustrative option, not a dispatch clearance",
+      "evidence_ids": [
+       "e32",
+       "e33",
+       "e34",
+       "e30",
+       "e31"
+      ]
+     },
+     {
+      "option": "hold",
+      "available": true,
+      "label": "Illustrative option, not a dispatch clearance",
+      "evidence_ids": [
+       "e30",
+       "e31"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

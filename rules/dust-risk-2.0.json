@@ -1,8 +1,8 @@
 {
   "rule_id": "dust-risk",
-  "version": "1.0",
+  "version": "2.0",
   "title": "Dust risk rule",
-  "change": "First version.",
+  "change": "Only take-off and landing are scored: the route part is gone. The score is the worse end.",
   "sample": true,
   "notice": "Sample rule for a demo. The values are not official minima and not for real flight decisions.",
   "sample_minimum_km": 1.5,
@@ -16,19 +16,15 @@
     "full_at_kt": 35,
     "weight": 0.25
   },
-  "score": {
-    "end_weight": 0.9,
-    "route_weight": 0.1
-  },
   "levels": {
     "amber_from": 0.3,
     "red_from": 0.6
   },
   "text": [
     "V = clamp((5 - visibility) / (5 - 1.5)); G = clamp((gust - 15) / 20); clamp limits to 0..1.",
-    "End score, for departure and for arrival: 0.75 V + 0.25 G. The worse end counts; after take-off only arrival counts.",
-    "R = highest dust index along the remaining planned track.",
-    "Score = 0.9 x worse end + 0.1 x R. Levels use the unrounded score: below 0.3 green, from 0.3 amber, from 0.6 red.",
+    "End score: 0.75 V + 0.25 G. Departure end: the departure airport at the departure time. Arrival end: the arrival airport at the arrival time.",
+    "Score = the worse end. Equal ends name the arrival. After take-off only the arrival end counts. The cruise is not scored.",
+    "Levels use the unrounded score: below 0.3 green, from 0.3 amber, from 0.6 red.",
     "Between forecast steps, use the next step.",
     "Arrival after the end of the newest forecast, or any input missing: Not scored, never green."
   ]

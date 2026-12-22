@@ -2,14 +2,14 @@
 """Checks tool calls against the contract: the schema, the tool list and the rules a schema cannot express.
 
 Each value is tied to its field, airport and time, and compared with the sample day. So this checks calls of the sample
-scenario only. Scores are compared with calculator/risk.py.
+scenario only. Scores, alerts and doses are compared with calculator/risk.py.
 
   contracts/check.py FILE...    each file holds {"request", "result"}, or {"calls": [...]} for the calls of one answer
 
 Python 3.9 or later, standard library only. The schema reader covers the keywords this contract uses and refuses any other.
 """
 import json, pathlib, re, sys
-from datetime import datetime, timedelta
+from datetime import timedelta
 from fractions import Fraction
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -24,6 +24,8 @@ TYPES = {"object": lambda v: isinstance(v, dict), "array": lambda v: isinstance(
          "integer": lambda v: not isinstance(v, bool) and (isinstance(v, int) or isinstance(v, float) and v.is_integer())}
 KNOWN = {"$ref", "$defs", "$schema", "$id", "title", "description", "type", "enum", "const", "required", "properties", "additionalProperties",
          "items", "minItems", "maxItems", "uniqueItems", "pattern", "minLength", "maxLength", "minimum", "maximum", "anyOf", "allOf", "if", "then", "else"}
+
+RULE_OF = {"gust_front_alert": "gust-front-1.0", "aircraft_exposure": "exposure-1.0"}
 
 
 def same(a, b):
@@ -90,7 +92,12 @@ class Facts:
         self.day, self.tool, self.args = day, tool, arguments
         self.now, self.fc, self.rule = risk.when(snap["replay_time"]), risk.newest_issue(day, risk.when(snap["replay_time"])), risk.rule_file(snap["rule_version"])
         self.end, self.minimum = risk.when(self.fc["valid_to"]), self.rule["sample_minimum_km"]
-        self.flight = next((f for f in day["flights"] if f["flight"] == arguments.get("flight")), None)
+        name = arguments.get("flight", arguments.get("aircraft_or_flight"))
+        self.flight = next((f for f in day["flights"] if f["flight"] == name), None)
+        self.aircraft = self.flight["aircraft"] if self.flight else next((a["aircraft"] for a in day["aircraft"] if a["aircraft"] == name), None)
+        self.front = risk.gust_front(risk.rule_file("1.0", "gust-front"), self.fc, arguments["airport"], self.now) if tool == "gust_front_alert" else {}
+        self.limit = risk.rule_file("1.0", "exposure")
+        self.dose = risk.exposure(self.limit, day, self.aircraft, self.now) if tool == "aircraft_exposure" and self.aircraft else {}
         if self.flight:
             self.dep, self.arr = risk.when(self.flight["departure"]), risk.when(self.flight["arrival"])
             self.result = risk.score(self.rule, self.flight, self.fc, self.now)
@@ -115,6 +122,18 @@ class Facts:
             late += risk.STEP
         return None
 
+    def alternate_window(self, place):
+        """(lowest visibility and its step, below the minimum, the last step looked at) at the alternate after a diverted arrival.
+
+        A forecast that ends inside the window can show that visibility falls below the minimum, never that it does not."""
+        first = risk.next_step(self.arr + timedelta(minutes=int(self.day["diversion_minutes"])))
+        last = first + timedelta(minutes=int(self.day["alternate_window_minutes"]))
+        rows = [(r["visibility"], risk.when(r["valid_time"])) for r in self.fc["airports"].get(place, []) if first <= risk.when(r["valid_time"]) <= last and r["visibility"] is not None]
+        v, t = min(rows, key=lambda r: r[0]) if rows else (None, None)
+        if v is None or v >= self.minimum and last > self.end:
+            return None, None, None, None
+        return v, t, v < self.minimum, min(last, self.end)
+
     def option_reason(self, option):
         """Why an option is not available, or None when it is."""
         if self.result["status"] != "scored":
@@ -130,7 +149,9 @@ class Facts:
     def missing_reason(self):
         """The only reason a missing value of this call may give."""
         if self.tool in ("flight_risk_score", "flight_options"):
-            return self.result.get("reason", self.result["status"])
+            return "not_in_window" if self.result["status"] == "scored" else self.result.get("reason", self.result["status"])
+        if self.tool in ("gust_front_alert", "aircraft_exposure"):
+            return self.front.get("reason", self.dose.get("reason"))
         return {"connection_check": "no_sample_data", "dust_forecast": "not_in_window", "visibility_forecast": "not_in_window"}.get(self.tool)
 
     def airport(self, role):
@@ -147,8 +168,15 @@ class Facts:
         if self.tool == "get_airport_report":
             row = max((r for r in self.day["observed"]["airports"][subject] if risk.when(r["valid_time"]) <= self.now), key=lambda r: risk.when(r["valid_time"]))
             return risk.when(row["valid_time"]), low(row["visibility"]) if below else row[name]
+        if name == "aircraft":
+            return None, self.aircraft
+        if self.tool == "gust_front_alert":
+            t = self.front.get("expected_time")
+            return {"now": self.now, "own_value": t, "expected": t}[f["time"]], {"expected_time": t}.get(name, self.front.get(name))
+        if self.tool == "aircraft_exposure":
+            return (None, self.limit["sample_limit"]) if name == "sample_limit" else (self.now, self.dose.get("dose" if name == "dust_dose" else "over"))
         if f["time"] == "asked":
-            t = risk.next_step(datetime.combine(self.now.date(), datetime.strptime(self.args["time"], "%H:%M").time(), self.now.tzinfo))
+            t = risk.next_step(risk.moment(self.day, self.args["time"]))
             v = self.forecast(subject, t, "visibility" if below else name)
             return t, low(v) if below else v
         if name in ("lowest_visibility", "highest_dust_index"):
@@ -169,11 +197,11 @@ class Facts:
             r = self.result
             if r["status"] != "scored":
                 return None, None
-            t = r["route_step"] if f["time"] == "route" else r["worst"]["valid_time"]
+            t = r["worst"]["valid_time"]
             if name.startswith("contribution_"):
-                return t, r["parts"][{"route_dust": "route"}.get(name[13:], name[13:])]
+                return t, r["parts"][name[13:]]
             return t, {"score": r["score"], "level": r["level"], "worst_end": r["worst"]["name"], "worst_end_visibility": r["worst"]["visibility"], "worst_end_gust": r["worst"]["gust"],
-                       "worst_end_below_sample_minimum": low(r["worst"]["visibility"]), "highest_route_dust_index": r["route_dust"]}[name]
+                       "worst_end_below_sample_minimum": low(r["worst"]["visibility"])}[name]
         if self.tool == "flight_options":
             late = self.delay or None                                # zero means no delay is needed
             if name == "alternate":
@@ -181,7 +209,12 @@ class Facts:
                 return None, a and "%s (%s)" % (a["name"], a["code"])
             if f["time"] == "none":
                 return None, None if late is None else {"delay": late.seconds // 60, "new_departure": self.dep + late, "new_arrival": self.arr + late}[name]
+            if name.startswith("alternate_") and name != "alternate_visibility":
+                v, t, under, last = self.alternate_window(place)
+                return (t, v) if name == "alternate_lowest_visibility_3h" else (last, under)
             t = self.dep if "departure" in name else self.arr
+            if name == "alternate_visibility":
+                t += timedelta(minutes=int(self.day["diversion_minutes"]))
             if name.startswith("new_"):
                 if late is None:
                     return None, None
@@ -281,15 +314,16 @@ def check_calls(calls, day=None):
             say("options", "options belong to flight_options, and it always returns them")
             continue
         asked, facts = q["arguments"], Facts(day, snap, q["tool"], q["arguments"])
-        if "flight" in asked and not facts.flight:
-            say("arguments", "no such flight, so the result must be an error")
+        if ("flight" in asked or "aircraft_or_flight" in asked) and not facts.aircraft:
+            say("arguments", "no such flight or aircraft, so the result must be an error")
             continue
-        wanted = [asked["flight"]] if "flight" in asked else asked.get("airports", [asked["airport"]] if "airport" in asked else [])
+        wanted = {"flight": [facts.flight["flight"]] if facts.flight else [], "aircraft": [facts.aircraft] if q["tool"] == "aircraft_exposure" else [],
+                  "airport": asked.get("airports", [asked["airport"]] if "airport" in asked else [])}      # per kind of subject
         fields, found = {f["field"]: f for f in tool["fields"]}, set()
         scored = "flight" not in asked or facts.result["status"] == "scored"
         offered = lambda option: "options" in tool and facts.option_reason(option) is None
         given = {"always": True, "with_time": "time" in asked, "when_scored": scored, "before_departure": bool(scored and facts.flight and facts.now < facts.dep),
-                 "with_delay": offered("delay"), "with_alternate": offered("use_alternate")}    # a field is there exactly when this says so
+                 "with_alert": bool(facts.front.get("alert")), "with_flight": facts.flight is not None, "with_delay": offered("delay"), "with_alternate": offered("use_alternate")}    # a field is there exactly when this says so
         for e in r["evidence"]:
             f, src, name = fields.get(e["field"]), e["source"], e["evidence_id"] + " " + e["field"]
             if not f:
@@ -303,18 +337,20 @@ def check_calls(calls, day=None):
                 say("unit", "%s is in %s, not %s" % (name, e["unit"], f["unit"]))
             if e["subject"]["type"] != f["subject"] or src["type"] != f["source"]:
                 say("subject", name + " has the wrong kind of subject or source")
-            elif wanted and e["subject"]["id"] not in wanted:
+            elif e["subject"]["type"] in wanted and e["subject"]["id"] not in wanted[e["subject"]["type"]]:
                 say("subject", name + " is about something the call did not ask for")
             if src.get("issue", snap["forecast_issue"]) != snap["forecast_issue"] or src.get("rule_version", snap["rule_version"]) != snap["rule_version"]:
                 say("old_source", name + " comes from another forecast or rule version than the snapshot")
+            if src.get("rule", RULE_OF.get(q["tool"])) != RULE_OF.get(q["tool"]):
+                say("old_source", name + " comes from another sample rule than the tool's")
             if len(out) == before and not given[f["given"]]:
                 say("field", name + " was not asked for, or does not apply here")
             elif len(out) == before:
                 check_evidence(facts, f, e, say, name)
-        other = any(x not in wanted or f not in fields for x, f in found)    # already reported above
+        other = any(f not in fields or x not in wanted.get(fields[f]["subject"], [x]) for x, f in found)    # already reported above
         for f in tool["fields"]:
             if given[f["given"]] and not other:
-                for x in wanted:
+                for x in wanted.get(f["subject"], []):
                     if (x, f["field"]) not in found:
                         say("field", "%s is missing for %s" % (f["field"], x))
         if "options" in r:

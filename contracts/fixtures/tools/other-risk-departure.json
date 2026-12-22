@@ -1,0 +1,203 @@
+{
+ "request": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "2",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "rule_version": "2.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "flight_risk_score",
+  "first_evidence_id": 1,
+  "arguments": {
+   "flight": "SND 305"
+  }
+ },
+ "result": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "2",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "rule_version": "2.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "flight_risk_score",
+  "status": "ok",
+  "evidence": [
+   {
+    "evidence_id": "e1",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "aircraft",
+    "value": "Aircraft 03",
+    "unit": "text",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    }
+   },
+   {
+    "evidence_id": "e2",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "departure",
+    "value": "2015-04-01T20:45:00+03:00",
+    "unit": "time",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    }
+   },
+   {
+    "evidence_id": "e3",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "arrival",
+    "value": "2015-04-01T22:00:00+03:00",
+    "unit": "time",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    }
+   },
+   {
+    "evidence_id": "e4",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "score",
+    "value": 1.0,
+    "unit": "score",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0"
+    }
+   },
+   {
+    "evidence_id": "e5",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "level",
+    "value": "red",
+    "unit": "text",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0"
+    }
+   },
+   {
+    "evidence_id": "e6",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "contribution_visibility",
+    "value": 0.75,
+    "unit": "score",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0"
+    }
+   },
+   {
+    "evidence_id": "e7",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "contribution_gust",
+    "value": 0.25,
+    "unit": "score",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0"
+    }
+   },
+   {
+    "evidence_id": "e8",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "worst_end",
+    "value": "departure",
+    "unit": "text",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "rule",
+     "issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0"
+    }
+   },
+   {
+    "evidence_id": "e9",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "worst_end_visibility",
+    "value": 0.8,
+    "unit": "km",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2015-04-01T18:00:00+03:00"
+    },
+    "airport": "RUH"
+   },
+   {
+    "evidence_id": "e10",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "worst_end_below_sample_minimum",
+    "value": true,
+    "unit": "flag",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2015-04-01T18:00:00+03:00"
+    },
+    "airport": "RUH"
+   },
+   {
+    "evidence_id": "e11",
+    "subject": {
+     "type": "flight",
+     "id": "SND 305"
+    },
+    "field": "worst_end_gust",
+    "value": 38,
+    "unit": "kt",
+    "valid_time": "2015-04-01T20:45:00+03:00",
+    "source": {
+     "type": "forecast",
+     "issue": "2015-04-01T18:00:00+03:00"
+    },
+    "airport": "RUH"
+   }
+  ]
+ }
+}

@@ -1,0 +1,92 @@
+{
+ "request": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "2",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "rule_version": "2.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "aircraft_exposure",
+  "first_evidence_id": 38,
+  "arguments": {
+   "aircraft_or_flight": "SND 214"
+  }
+ },
+ "result": {
+  "snapshot": {
+   "scenario_id": "sample-dust-storm",
+   "scenario_version": "2",
+   "replay_time": "2015-04-01T20:00:00+03:00",
+   "forecast_issue": "2015-04-01T18:00:00+03:00",
+   "rule_version": "2.0",
+   "session_epoch": 1,
+   "request_id": "req-example-1"
+  },
+  "tool": "aircraft_exposure",
+  "status": "ok",
+  "evidence": [
+   {
+    "evidence_id": "e38",
+    "subject": {
+     "type": "flight",
+     "id": "SND 214"
+    },
+    "field": "aircraft",
+    "value": "Aircraft 01",
+    "unit": "text",
+    "valid_time": null,
+    "source": {
+     "type": "schedule"
+    }
+   },
+   {
+    "evidence_id": "e39",
+    "subject": {
+     "type": "aircraft",
+     "id": "Aircraft 01"
+    },
+    "field": "dust_dose",
+    "value": 0.48,
+    "unit": "dust_units",
+    "valid_time": "2015-04-01T20:00:00+03:00",
+    "source": {
+     "type": "sample_rule",
+     "rule": "exposure-1.0"
+    }
+   },
+   {
+    "evidence_id": "e40",
+    "subject": {
+     "type": "aircraft",
+     "id": "Aircraft 01"
+    },
+    "field": "sample_limit",
+    "value": 10,
+    "unit": "dust_units",
+    "valid_time": null,
+    "source": {
+     "type": "sample_rule",
+     "rule": "exposure-1.0"
+    }
+   },
+   {
+    "evidence_id": "e41",
+    "subject": {
+     "type": "aircraft",
+     "id": "Aircraft 01"
+    },
+    "field": "over_sample_limit",
+    "value": false,
+    "unit": "flag",
+    "valid_time": "2015-04-01T20:00:00+03:00",
+    "source": {
+     "type": "sample_rule",
+     "rule": "exposure-1.0"
+    }
+   }
+  ]
+ }
+}

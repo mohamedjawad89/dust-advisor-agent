@@ -1,0 +1,100 @@
+{
+ "why": "The alert does not say which forecast it comes from.",
+ "expect": "schema",
+ "calls": [
+  {
+   "request": {
+    "snapshot": {
+     "scenario_id": "sample-dust-storm",
+     "scenario_version": "2",
+     "replay_time": "2015-04-01T18:00:00+03:00",
+     "forecast_issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0",
+     "session_epoch": 1,
+     "request_id": "req-example-1"
+    },
+    "tool": "gust_front_alert",
+    "first_evidence_id": 1,
+    "arguments": {
+     "airport": "RUH"
+    }
+   },
+   "result": {
+    "snapshot": {
+     "scenario_id": "sample-dust-storm",
+     "scenario_version": "2",
+     "replay_time": "2015-04-01T18:00:00+03:00",
+     "forecast_issue": "2015-04-01T18:00:00+03:00",
+     "rule_version": "2.0",
+     "session_epoch": 1,
+     "request_id": "req-example-1"
+    },
+    "tool": "gust_front_alert",
+    "status": "ok",
+    "evidence": [
+     {
+      "evidence_id": "e1",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "alert",
+      "value": true,
+      "unit": "flag",
+      "valid_time": "2015-04-01T18:00:00+03:00",
+      "source": {
+       "type": "sample_rule",
+       "rule": "gust-front-1.0"
+      }
+     },
+     {
+      "evidence_id": "e2",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "gust_now",
+      "value": 13,
+      "unit": "kt",
+      "valid_time": "2015-04-01T18:00:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      }
+     },
+     {
+      "evidence_id": "e3",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "expected_time",
+      "value": "2015-04-01T18:45:00+03:00",
+      "unit": "time",
+      "valid_time": "2015-04-01T18:45:00+03:00",
+      "source": {
+       "type": "sample_rule",
+       "rule": "gust-front-1.0",
+       "issue": "2015-04-01T18:00:00+03:00"
+      }
+     },
+     {
+      "evidence_id": "e4",
+      "subject": {
+       "type": "airport",
+       "id": "RUH"
+      },
+      "field": "gust_expected",
+      "value": 39,
+      "unit": "kt",
+      "valid_time": "2015-04-01T18:45:00+03:00",
+      "source": {
+       "type": "forecast",
+       "issue": "2015-04-01T18:00:00+03:00"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}
