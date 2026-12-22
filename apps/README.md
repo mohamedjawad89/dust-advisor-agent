@@ -2,7 +2,7 @@
 
 | Service | Port | What it does |
 |---|---|---|
-| `tools/` | 8081 | Answers the seven tools of `contracts/tools.json`. It has no clock, no session and no model. |
+| `tools/` | 8081 | Answers the nine tools of `contracts/tools.json`. It has no clock, no session and no model. |
 | `advisor/` | 8080 | Holds the one replay clock, calls the tools and the model, and checks who may do what |
 
 Both listen on this machine only. In the cluster (`gitops/apps/demo.yaml`) the sign-in proxy has a pod of its own. By network policy only that pod reaches the advisor, over TLS, and only the advisor reaches the tool server.
@@ -18,9 +18,10 @@ Both listen on this machine only. In the cluster (`gitops/apps/demo.yaml`) the s
 ## Tool server
 
 - `POST /call` takes a `toolRequest` and returns a `toolResult`, both of `contracts/advisor.schema.json`. A body that is not a tool request gets HTTP 400. A wrong flight, airport, argument or snapshot gets a result with status `error` and no values.
-- `GET /scenario` gives the schedule, airports, forecast issues and rule versions, without any forecast.
+- `GET /scenario` gives the schedule, airports, aircraft with their place at the start, forecast issues and rule versions, without any forecast.
 - The snapshot in the request decides everything, so two callers cannot get each other's moment. A snapshot must name the newest forecast at its replay time.
-- The rule is calculated with exact fractions. A missing value or a wrong unit gives "not scored", never a zero. A quarter hour without a forecast row counts as missing too: then there is no lowest or highest value, and no statement that visibility never goes below the sample minimum.
+- The gust front alert and the dust exposure are sample rules of their own (`rules/gust-front-1.0.json`, `rules/exposure-1.0.json`). The first reads the forecast of the snapshot, the second only reports up to the replay time. A time of day before 15:00 is on the second day.
+- The rules are calculated with exact numbers. A missing value or a wrong unit gives "not scored", never a zero. A quarter hour without a forecast row counts as missing too: then there is no lowest or highest value, and no statement that visibility never goes below the sample minimum.
 - The data comes from `rules/`, `scenario/`, `contracts/tools.json` and `contracts/fixtures/sample-day.json`. The build packs them; there is no second copy.
 
 ## Advisor

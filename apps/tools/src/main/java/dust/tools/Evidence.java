@@ -19,13 +19,14 @@ final class Evidence {
     final ArrayNode items = JSON.arrayNode();
     private final Map<String, String> ids = new LinkedHashMap<>();
     private final Map<String, JsonNode> fields = new LinkedHashMap<>();
-    private final String issue, ruleVersion;
+    private final String issue, ruleVersion, sampleRule;
     private final int first;
 
-    Evidence(JsonNode tool, String issue, String ruleVersion, int first) {
+    Evidence(JsonNode tool, String issue, String ruleVersion, String sampleRule, int first) {
         tool.path("fields").forEach(f -> fields.put(f.path("field").textValue(), f));
         this.issue = issue;
         this.ruleVersion = ruleVersion;
+        this.sampleRule = sampleRule;
         this.first = first;
     }
 
@@ -68,6 +69,12 @@ final class Evidence {
         switch (source) {
             case "forecast" -> s.put("issue", issue);
             case "rule" -> s.put("issue", issue).put("rule_version", ruleVersion);
+            case "sample_rule" -> {
+                s.put("rule", sampleRule);
+                if (sampleRule.startsWith("gust-front-")) {                       // the exposure rule reads reports, not a forecast
+                    s.put("issue", issue);
+                }
+            }
             case "manual" -> s.put("section", subject);
             default -> {
             }

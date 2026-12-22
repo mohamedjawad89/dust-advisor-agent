@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -22,7 +23,7 @@ import dust.tools.SampleDay.Forecast;
 import dust.tools.SampleDay.Reading;
 
 /**
- * The seven read-only tools. Each call brings its own snapshot, and the answer depends on nothing else: the server has
+ * The nine read-only tools. Each call brings its own snapshot, and the answer depends on nothing else: the server has
  * no clock and no session, so it cannot mix the snapshots of two callers.
  */
 final class Tools {
@@ -30,6 +31,7 @@ final class Tools {
     private static final Pattern AIRPORT = Pattern.compile("[A-Z]{3}");
     private static final Pattern QUARTER = Pattern.compile("\\d{4}-\\d\\d-\\d\\dT([01]\\d|2[0-3]):(00|15|30|45):00[+-]\\d\\d:\\d\\d");
     private static final List<String> DEPARTURE = List.of("departure_visibility", "departure_below_sample_minimum");
+    private static final List<String> ALTERNATE = List.of("alternate", "alternate_visibility", "alternate_lowest_visibility_3h", "alternate_below_sample_minimum_3h");
     private static final List<String> ARRIVAL = List.of("arrival_visibility", "arrival_below_sample_minimum");
 
     /** The request is not a tool request of the contract, so there is no result to give. */
@@ -55,30 +57,35 @@ final class Tools {
     private final SampleDay day;
     private final Map<String, RiskRule> rules = new LinkedHashMap<>();
     private final Map<String, JsonNode> tools = new LinkedHashMap<>();
+    private final GustFrontRule gustFront;
+    private final ExposureRule exposure;
     private final JsonNode manual;
 
-    Tools(SampleDay day, List<RiskRule> rules, JsonNode toolList, JsonNode manual) {
+    Tools(SampleDay day, List<RiskRule> rules, GustFrontRule gustFront, ExposureRule exposure, JsonNode toolList, JsonNode manual) {
         this.day = day;
         rules.forEach(r -> this.rules.put(r.version, r));
         toolList.path("tools").forEach(t -> tools.put(t.path("name").textValue(), t));
+        this.gustFront = gustFront;
+        this.exposure = exposure;
         this.manual = manual;
     }
 
     static Tools load(List<String> ruleVersions) {
         return new Tools(new SampleDay(SampleDay.resource("sample-day.json")),
                 ruleVersions.stream().map(v -> new RiskRule(SampleDay.resource("rules/dust-risk-" + v + ".json"))).toList(),
+                new GustFrontRule(SampleDay.resource("rules/gust-front-1.0.json")), new ExposureRule(SampleDay.resource("rules/exposure-1.0.json")),
                 SampleDay.resource("tools.json"), SampleDay.resource("manual.json"));
     }
 
     /** What the advisor needs for its clock and schedule. No forecast and no report. */
     ObjectNode scenario() {
         ObjectNode out = JsonNodeFactory.instance.objectNode();
-        for (String k : List.of("sample", "notice", "scenario_id", "scenario_version", "replay_from", "replay_to", "airports")) {
+        for (String k : List.of("sample", "label", "notice", "scenario_id", "scenario_version", "replay_from", "replay_to", "airports", "aircraft")) {
             out.set(k, day.raw.get(k));
         }
         ArrayNode flights = out.putArray("flights");
         for (Flight f : day.flights.values()) {
-            flights.addObject().put("flight", f.name()).put("from", f.from()).put("to", f.to())
+            flights.addObject().put("flight", f.name()).put("aircraft", f.aircraft()).put("from", f.from()).put("to", f.to())
                     .put("departure", SampleDay.text(f.departure())).put("arrival", SampleDay.text(f.arrival()));
         }
         ArrayNode issues = out.putArray("forecast_issues");
@@ -172,7 +179,7 @@ final class Tools {
             forecast = now == null ? null : day.newestForecast(now);
             // The newest forecast at the replay time, and no other: an older one is stale, a later one is not issued yet.
             if (forecast == null || !SampleDay.text(forecast.issued()).equals(snap.get("forecast_issue").textValue())) {
-                throw new ToolError("unknown_snapshot", "The replay time or its forecast does not exist in the sample day.");
+                throw new ToolError("unknown_snapshot", "The replay time or its forecast does not exist in the sample storm.");
             }
             unknownAirport(args.path("airport"));
             args.path("airports").forEach(this::unknownAirport);
@@ -180,7 +187,7 @@ final class Tools {
             if (problem != null) {
                 throw new ToolError("invalid_arguments", "Not a valid call: " + problem + ".");
             }
-            out = new Evidence(spec, SampleDay.text(forecast.issued()), rule.version, first);
+            out = new Evidence(spec, SampleDay.text(forecast.issued()), rule.version, tool.equals("gust_front_alert") ? gustFront.name : exposure.name, first);
         }
 
         /** The time, when it is one of the replay's own, written the way the scenario writes it. */
@@ -207,6 +214,8 @@ final class Tools {
                 case "flight_risk_score" -> risk(flight());
                 case "connection_check" -> connections(flight());
                 case "search_ops_manual" -> manual(args.get("query").textValue());
+                case "gust_front_alert" -> gustFront(args.get("airport").textValue());
+                case "aircraft_exposure" -> exposure(args.get("aircraft_or_flight").textValue());
                 case "flight_options" -> {
                     return options(flight());
                 }
@@ -216,10 +225,16 @@ final class Tools {
         }
 
         private Flight flight() {
-            Flight f = day.flights.get(args.get("flight").textValue());
+            return flight(args.get("flight").textValue());
+        }
+
+        /** Every result about a flight names its aircraft first. */
+        private Flight flight(String name) {
+            Flight f = day.flights.get(name);
             if (f == null) {
-                throw new ToolError("unknown_flight", "No flight " + args.get("flight").textValue() + " in the sample schedule.");
+                throw new ToolError("unknown_flight", "No flight " + name + " in the sample schedule.");
             }
+            out.add(name, "aircraft", f.aircraft(), null);
             return f;
         }
 
@@ -233,7 +248,7 @@ final class Tools {
         }
 
         private OffsetDateTime asked() {
-            return now.with(LocalTime.parse(args.get("time").textValue()));
+            return day.moment(LocalTime.parse(args.get("time").textValue()));
         }
 
         private void report(String airport) {
@@ -320,12 +335,10 @@ final class Tools {
             out.add(n, "level", p.level(), w.time());
             out.add(n, "contribution_visibility", p.visibility(), w.time());
             out.add(n, "contribution_gust", p.gust(), w.time());
-            out.add(n, "contribution_route_dust", p.route(), p.routeTime());
             out.add(n, "worst_end", w.name(), w.time());
             out.reading(n, w.airport(), "worst_end_visibility", visibility);
             out.below(n, w.airport(), "worst_end_below_sample_minimum", visibility, rule.sampleMinimum);
             out.reading(n, w.airport(), "worst_end_gust", new Reading(w.gust(), w.time(), null));
-            out.add(n, "highest_route_dust_index", p.routeDust(), p.routeTime());
         }
 
         private void connections(Flight f) {
@@ -333,6 +346,35 @@ final class Tools {
                 out.missing(f.name(), null, "connections_at_risk", "no_sample_data");
             } else {
                 out.add(f.name(), "connections_at_risk", f.connections(), null);
+            }
+        }
+
+        private void gustFront(String airport) {
+            GustFrontRule.Result r = gustFront.look(airport, forecast, now);
+            if (r.missing() != null) {
+                out.missing(airport, null, "alert", r.missing());
+            } else {
+                out.add(airport, "alert", r.expected() != null, now);
+            }
+            out.reading(airport, null, "gust_now", r.now());
+            if (r.expected() != null) {
+                out.add(airport, "expected_time", r.expected().time(), r.expected().time());
+                out.reading(airport, null, "gust_expected", r.expected());
+            }
+        }
+
+        private void exposure(String asked) {
+            String aircraft = day.aircraft.containsKey(asked) || !asked.startsWith("SND ") ? asked : flight(asked).aircraft();
+            if (!day.aircraft.containsKey(aircraft)) {
+                throw new ToolError("unknown_aircraft", "No aircraft " + aircraft + " in the sample.");
+            }
+            Reading dose = exposure.dose(day, aircraft, now);
+            out.reading(aircraft, null, "dust_dose", dose);
+            out.add(aircraft, "sample_limit", exposure.limit, null);
+            if (dose.value() == null) {
+                out.missing(aircraft, null, "over_sample_limit", dose.missing());
+            } else {
+                out.add(aircraft, "over_sample_limit", dose.value().compareTo(exposure.limit) > 0, now);
             }
         }
 
@@ -412,23 +454,41 @@ final class Tools {
             }
             String name = day.airports.get(f.alternate()).name() + " (" + f.alternate() + ")";
             out.add(f.name(), f.alternate(), "alternate", name, null, null);
-            out.reading(f.name(), f.alternate(), "alternate_visibility", forecastAt(f.alternate(), f.arrival(), "visibility"));
+            OffsetDateTime there = SampleDay.nextStep(f.arrival().plusMinutes(day.diversionMinutes)), last = there.plusMinutes(day.alternateWindowMinutes);
+            out.reading(f.name(), f.alternate(), "alternate_visibility", forecastAt(f.alternate(), there, "visibility"));
+            afterDiversion(f, there, last);
             return null;
+        }
+
+        /** The alternate in the hours after the diverted arrival. A forecast that ends inside them can show a fall below the minimum, never that there is none. */
+        private void afterDiversion(Flight f, OffsetDateTime there, OffsetDateTime last) {
+            boolean cut = last.isAfter(forecast.validTo());
+            OffsetDateTime end = cut ? forecast.validTo() : last;
+            List<Reading> seen = forecast.airports().between(f.alternate(), there, end, "visibility");
+            Reading lowest = extreme(seen, -1);
+            boolean below = seen.stream().anyMatch(r -> r.value() != null && r.value().compareTo(rule.sampleMinimum) < 0);
+            if (lowest.value() != null && !below && cut) {
+                lowest = Reading.none("not_in_window");
+            }
+            out.reading(f.name(), f.alternate(), "alternate_lowest_visibility_3h", lowest);
+            if (below || lowest.value() != null) {
+                out.add(f.name(), f.alternate(), "alternate_below_sample_minimum_3h", below, end, null);
+            } else {
+                out.missing(f.name(), f.alternate(), "alternate_below_sample_minimum_3h", lowest.missing());
+            }
         }
 
         /** All three options, always and in this order. A null reason means the option is available. */
         private ArrayNode list(String delay, String alternate, String hold) {
             ArrayNode options = JsonNodeFactory.instance.arrayNode();
-            option(options, "delay", delay, List.of("delay", "new_departure", "new_arrival", "new_departure_visibility", "new_arrival_visibility"), both());
-            option(options, "use_alternate", alternate, List.of("alternate", "alternate_visibility", ARRIVAL.get(0), ARRIVAL.get(1)), ARRIVAL);
+            option(options, "delay", delay, List.of("delay", "new_departure", "new_arrival", "new_departure_visibility", "new_arrival_visibility"), joined(DEPARTURE, ARRIVAL));
+            option(options, "use_alternate", alternate, joined(ALTERNATE, ARRIVAL), ARRIVAL);
             option(options, "hold", hold, ARRIVAL, ARRIVAL);
             return options;
         }
 
-        private List<String> both() {
-            List<String> b = new ArrayList<>(DEPARTURE);
-            b.addAll(ARRIVAL);
-            return b;
+        private List<String> joined(List<String> a, List<String> b) {
+            return Stream.concat(a.stream(), b.stream()).toList();
         }
 
         private void option(ArrayNode options, String name, String reason, List<String> offered, List<String> refused) {

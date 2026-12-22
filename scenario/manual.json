@@ -1,8 +1,10 @@
 {
  "notice": "Invented sample manual. Not an operations manual of any airline and not for real flight decisions.",
  "sections": [
-  {"section": "1.1", "words": [], "text": "Sample manual. It covers a delay, the sample alternate, holding, what amber and red mean, and who decides. It covers nothing else."},
+  {"section": "1.1", "words": [], "text": "Sample manual. It covers what amber and red mean, the gust front alert, dust exposure, a delay, the sample alternate, holding, and who decides. It covers nothing else."},
   {"section": "2.1", "words": ["amber", "red", "green", "level", "score", "watch"], "text": "Sample manual. Amber means keep watching the flight. Red means look at the options before the next step. The level comes from a written sample rule."},
+  {"section": "3.1", "words": ["gust", "gusts", "front", "wind", "alert"], "text": "Sample manual. A gust front alert says that much stronger gusts are forecast soon. The dust usually follows the gusts. It is a sample rule and adds nothing to the warning systems of an airport."},
+  {"section": "3.2", "words": ["exposure", "dose", "limit", "aircraft", "units"], "text": "Sample manual. Each aircraft collects sample dust units on the ground and at each departure and arrival. The units and their limit are invented and say nothing about the state of an aircraft."},
   {"section": "4.2", "words": ["delay", "late", "later", "dust", "arrival", "minimum", "visibility"], "text": "Sample manual. When the destination forecast is below the sample minimum at the arrival time, consider a delay first."},
   {"section": "4.3", "words": ["alternate", "divert", "diversion"], "text": "Sample manual. Plan with the sample alternate before departure, or divert to it once the flight is in the air. Look at the forecast for the alternate first."},
   {"section": "4.4", "words": ["hold", "holding", "wait"], "text": "Sample manual. Holding is an option when visibility at the destination is forecast to improve soon. This sample has no fuel figures."},

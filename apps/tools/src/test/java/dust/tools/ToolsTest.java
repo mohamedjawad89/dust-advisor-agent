@@ -22,8 +22,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 /** The tools against the examples and the separately calculated scores in contracts/fixtures. */
 class ToolsTest {
     private static final Path FIXTURES = Path.of("../../contracts/fixtures");
-    private static final String NOW = "2026-04-15T11:00:00+03:00", ISSUE = "2026-04-15T09:00:00+03:00";
-    private final Tools tools = Tools.load(List.of("1.0", "1.1"));
+    private static final String NOW = "2015-04-01T20:00:00+03:00", ISSUE = "2015-04-01T18:00:00+03:00";
+    private final Tools tools = Tools.load(List.of("2.0", "2.1"));
 
     @Test
     void everyExampleOfTheContractComesOutTheSame() throws IOException {
@@ -35,7 +35,7 @@ class ToolsTest {
                 n++;
             }
         }
-        assertEquals(20, n);
+        assertEquals(27, n);
     }
 
     @Test
@@ -53,11 +53,10 @@ class ToolsTest {
                     same(where, want.get("worst_end"), value(got, "worst_end"));
                     same(where, want.at("/parts/visibility"), value(got, "contribution_visibility"));
                     same(where, want.at("/parts/gust"), value(got, "contribution_gust"));
-                    same(where, want.at("/parts/route"), value(got, "contribution_route_dust"));
                 } else {
                     assertTrue(value(got, "score").isNull(), where);
                     assertEquals(want.path("reason").asText("landed"), item(got, "score").get("missing_reason").textValue(), where);
-                    assertEquals(4, got.get("evidence").size(), where);
+                    assertEquals(5, got.get("evidence").size(), where);
                 }
             }
         }
@@ -65,25 +64,100 @@ class ToolsTest {
     }
 
     @Test
-    void theTwoHandCalculatedFlights() {       // contracts/worked-example.md
-        assertEquals(new BigDecimal("0.9798"), value(risk("SND 214", "1.0"), "score").decimalValue());
-        assertEquals("red", value(risk("SND 214", "1.0"), "level").textValue());
-        assertEquals("amber", value(risk("SND 118", "1.0"), "level").textValue());
-        assertEquals("red", value(risk("SND 118", "1.1"), "level").textValue());
+    void alertsAndDosesMatchTheSeparateCalculation() throws IOException {
+        JsonNode expected = SampleDay.JSON.readTree(FIXTURES.resolve("expected-scores.json").toFile());
+        int alerts = 0, over = 0;
+        for (JsonNode at : expected.get("alerts")) {
+            for (var a : at.get("airports").properties()) {
+                JsonNode want = a.getValue(), got = tools.call(request("gust_front_alert", at.get("replay_time").textValue(), at.get("forecast_issue").textValue(), "2.0", "airport", a.getKey()));
+                String where = at.get("replay_time").textValue() + " " + a.getKey();
+                alerts += want.get("alert").booleanValue() ? 1 : 0;
+                assertEquals(want.size(), got.get("evidence").size(), where);
+                want.properties().forEach(f -> same(where, f.getValue(), value(got, f.getKey())));
+            }
+        }
+        for (JsonNode at : expected.get("exposure")) {
+            String now = at.get("replay_time").textValue(), issue = SampleDay.text(new SampleDay(day()).newestForecast(SampleDay.time(now)).issued());
+            for (var a : at.get("aircraft").properties()) {
+                JsonNode got = tools.call(request("aircraft_exposure", now, issue, "2.0", "aircraft_or_flight", a.getKey()));
+                over += a.getValue().get("over_sample_limit").booleanValue() ? 1 : 0;
+                a.getValue().properties().forEach(f -> same(now + " " + a.getKey(), f.getValue(), value(got, f.getKey())));
+            }
+        }
+        assertTrue(alerts >= 2 && over > 5, alerts + " alerts, " + over + " over the limit");
+    }
+
+    @Test
+    void theAlertStartsBelow35OrRisesBy15AndLooksOneHourAhead() {
+        assertEquals("false 0", alert(20, 34, 34, 34, 34));
+        assertEquals("true 35", alert(20, 34, 35, 40, 34));
+        assertEquals("false 0", alert(35, 36, 49, 40, 40));
+        assertEquals("true 50", alert(35, 36, 50, 40, 40));
+        assertEquals("true 25", alert(10, 24, 25, 40, 40));
+        assertEquals("true 40", alert(10, 10, 10, 10, 40));
+        assertEquals("false 0", alert(10, 10, 10, 10, 10, 40));
+        assertEquals("missing_input", alert(10, 40, 10, 10, null));
+        assertEquals("missing_input", alert(null, 40, 10, 10, 10));
+    }
+
+    @Test
+    void aMissingReportIsNeverADoseOfZero() {
+        ObjectNode day = day();
+        assertEquals("ok", dose(day, "Aircraft 05"));
+        reports(day, "RUH").forEach(row -> {
+            if (row.get("valid_time").textValue().equals("2015-04-01T16:00:00+03:00")) {
+                ((ObjectNode) row).putNull("dust_index");
+            }
+        });
+        assertEquals("missing_input", dose(day, "Aircraft 05"));
+        assertEquals("ok", dose(day, "Aircraft 02"), "it never was at Riyadh");
+        ((ObjectNode) day.at("/observed/units")).put("dust_index", "percent");
+        assertEquals("unit_mismatch", dose(day, "Aircraft 02"));
+    }
+
+    @Test
+    void theAlternateIsFollowedOnlyAsFarAsTheForecastReaches() {
+        // at 20:00 the forecast ends at 00:00, the three hours after the diverted arrival at 02:00
+        assertEquals("not_in_window not_in_window", after(d -> each(d, "DMM", row -> row.put("visibility", 6))));
+        assertEquals("1.4 true", after(d -> {
+            each(d, "DMM", row -> row.put("visibility", 6));
+            row(d, "DMM", "2015-04-01T23:30:00+03:00").put("visibility", new BigDecimal("1.4"));
+        }));
+        assertEquals("missing_input missing_input", after(d -> {
+            each(d, "DMM", row -> row.put("visibility", 6));
+            row(d, "DMM", "2015-04-01T23:30:00+03:00").putNull("visibility");
+        }));
+        assertEquals("missing_input true", after(d -> row(d, "DMM", "2015-04-01T23:30:00+03:00").putNull("visibility")), "one value below is proof, also beside a gap");
+    }
+
+    @Test
+    void aTimeAfterMidnightIsOnTheSecondDay() {
+        ObjectNode r = request("visibility_forecast", "2015-04-01T21:00:00+03:00", "2015-04-01T21:00:00+03:00", "2.0", "time", "00:30");
+        ((ObjectNode) r.get("arguments")).putArray("airports").add("DMM");
+        assertEquals("2015-04-02T00:30:00+03:00", item(tools.call(r), "visibility").get("valid_time").textValue());
+    }
+
+    @Test
+    void theFlightsAndTheAircraftWorkedByHand() {       // contracts/worked-example.md
+        assertEquals(new BigDecimal("0.9875"), value(risk("SND 214", "2.0"), "score").decimalValue());
+        assertEquals("red", value(risk("SND 214", "2.0"), "level").textValue());
+        String nine = "2015-04-01T21:00:00+03:00";
+        assertEquals("amber", value(tools.call(request("flight_risk_score", nine, nine, "2.0", "flight", "SND 118")), "level").textValue());
+        assertEquals("red", value(tools.call(request("flight_risk_score", nine, nine, "2.1", "flight", "SND 118")), "level").textValue());
+        assertEquals(new BigDecimal("6.76"), value(tools.call(request("aircraft_exposure", nine, nine, "2.0", "aircraft_or_flight", "Aircraft 03")), "dust_dose").decimalValue());
     }
 
     @Test
     void aScoreExactlyOnAThresholdHasTheHigherLevel() {
-        // full gust (0.225) and route dust 0.75 (0.075) make exactly 0.3
+        // V = 0.4 gives 0.3, without gusts
         ObjectNode day = day();
-        arrival(day, 35, "10");
-        route(day, "0.75");
-        JsonNode r = with(day).call(request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214"));
+        arrival(day, 15, "3.6");
+        JsonNode r = with(day).call(request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214"));
         assertEquals("amber", value(r, "level").textValue());
         assertEquals(new BigDecimal("0.3000"), value(r, "score").decimalValue());
-        route(day, "0.7499");
-        r = with(day).call(request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214"));
-        assertEquals("green", value(r, "level").textValue(), "0.29999 is printed as 0.3000 and is still green");
+        arrival(day, 15, "3.6001");
+        r = with(day).call(request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214"));
+        assertEquals("green", value(r, "level").textValue(), "0.29998 is printed as 0.3000 and is still green");
         assertEquals(new BigDecimal("0.3000"), value(r, "score").decimalValue());
     }
 
@@ -95,7 +169,7 @@ class ToolsTest {
         assertEquals("unit_mismatch", item(r, "score").get("missing_reason").textValue());
         ObjectNode day = day();
         ((ObjectNode) forecast(day).get("units")).put("visibility", "mi");
-        r = with(day).call(request("flight_options", NOW, ISSUE, "1.0", "flight", "SND 214"));
+        r = with(day).call(request("flight_options", NOW, ISSUE, "2.0", "flight", "SND 214"));
         for (JsonNode o : r.get("options")) {
             assertEquals("not_scored", o.get("reason").textValue());
         }
@@ -107,7 +181,7 @@ class ToolsTest {
 
     @Test
     void aGapInTheForecastIsNeverAnAssurance() {
-        String at = "2026-04-15T11:30:00+03:00";
+        String at = "2015-04-01T20:30:00+03:00";
         List<Consumer<ObjectNode>> gaps = List.of(
                 d -> row(d, at).putNull("visibility").putNull("dust_index"),
                 d -> row(d, at).remove(List.of("visibility", "dust_index")),
@@ -124,18 +198,18 @@ class ToolsTest {
                 assertEquals("missing_input", item(r, field).path("missing_reason").textValue(), field + " " + i);
             }
             ObjectNode dust = airports("dust_forecast", "RUH");
-            ((ObjectNode) dust.get("arguments")).put("time", "12:00");
+            ((ObjectNode) dust.get("arguments")).put("time", "21:00");
             assertEquals("missing_input", item(with(day).call(dust), "highest_dust_index").path("missing_reason").textValue(), "" + i);
         }
     }
 
     @Test
     void aGapHidesOnlyTheTimeItCouldMove() {
-        // below the minimum at 12:00 and 13:00
-        below("11:30", null, "2026-04-15T13:00:00+03:00");
-        below("12:30", "2026-04-15T12:00:00+03:00", "2026-04-15T13:00:00+03:00");
-        below("15:00", "2026-04-15T12:00:00+03:00", null);
-        below("10:45", "2026-04-15T12:00:00+03:00", "2026-04-15T13:00:00+03:00");              // already past
+        // below the minimum at 21:00 and 22:00
+        below("2015-04-01T20:30", null, "2015-04-01T22:00:00+03:00");
+        below("2015-04-01T21:30", "2015-04-01T21:00:00+03:00", "2015-04-01T22:00:00+03:00");
+        below("2015-04-02T00:00", "2015-04-01T21:00:00+03:00", null);
+        below("2015-04-01T19:45", "2015-04-01T21:00:00+03:00", "2015-04-01T22:00:00+03:00");              // already past
     }
 
     @Test
@@ -144,8 +218,7 @@ class ToolsTest {
         for (int i = 0; i <= 40; i++) {
             ObjectNode day = day();
             arrival(day, 10 + i, new BigDecimal("10").subtract(new BigDecimal(i).multiply(new BigDecimal("0.25"))).toString());
-            route(day, new BigDecimal(i).multiply(new BigDecimal("0.025")).toString());
-            BigDecimal now = value(with(day).call(request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214")), "score").decimalValue();
+            BigDecimal now = value(with(day).call(request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214")), "score").decimalValue();
             assertTrue(before == null || now.compareTo(before) >= 0, "step " + i);
             before = now;
         }
@@ -154,31 +227,35 @@ class ToolsTest {
 
     @Test
     void wrongArgumentsGiveAnErrorWithoutValues() {
-        error("unknown_flight", request("flight_options", NOW, ISSUE, "1.0", "flight", "SND 999"));
-        error("invalid_arguments", request("flight_options", NOW, ISSUE, "1.0", "flight", "snd 214"));
-        error("invalid_arguments", request("flight_options", NOW, ISSUE, "1.0", "airport", "RUH"));
-        error("unknown_airport", request("get_airport_report", NOW, ISSUE, "1.0", "airport", "LHR"));
-        error("invalid_arguments", request("get_airport_report", NOW, ISSUE, "1.0", "airport", "Riyadh"));
+        error("unknown_flight", request("flight_options", NOW, ISSUE, "2.0", "flight", "SND 999"));
+        error("invalid_arguments", request("flight_options", NOW, ISSUE, "2.0", "flight", "snd 214"));
+        error("invalid_arguments", request("flight_options", NOW, ISSUE, "2.0", "airport", "RUH"));
+        error("unknown_airport", request("get_airport_report", NOW, ISSUE, "2.0", "airport", "LHR"));
+        error("invalid_arguments", request("get_airport_report", NOW, ISSUE, "2.0", "airport", "Riyadh"));
         error("unknown_airport", airports("visibility_forecast", "RUH", "LHR"));
         error("invalid_arguments", airports("visibility_forecast", "RUH", "RUH"));
         error("invalid_arguments", airports("visibility_forecast"));
         error("invalid_arguments", airports("dust_forecast", "RUH"));                          // the time is missing
-        error("invalid_arguments", request("search_ops_manual", NOW, ISSUE, "1.0", "query", ""));
-        error("invalid_arguments", request("search_ops_manual", NOW, ISSUE, "1.0", "query", "x".repeat(201)));
-        ObjectNode r = request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214");
-        ((ObjectNode) r.get("arguments")).put("rule_version", "1.1");                          // the model cannot choose the rule
+        error("invalid_arguments", request("search_ops_manual", NOW, ISSUE, "2.0", "query", ""));
+        error("invalid_arguments", request("search_ops_manual", NOW, ISSUE, "2.0", "query", "x".repeat(201)));
+        error("invalid_arguments", request("aircraft_exposure", NOW, ISSUE, "2.0", "aircraft_or_flight", "Aircraft 09"));
+        error("invalid_arguments", request("aircraft_exposure", NOW, ISSUE, "2.0", "aircraft_or_flight", "03"));
+        error("unknown_flight", request("aircraft_exposure", NOW, ISSUE, "2.0", "aircraft_or_flight", "SND 999"));
+        error("unknown_airport", request("gust_front_alert", NOW, ISSUE, "2.0", "airport", "LHR"));
+        ObjectNode r = request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214");
+        ((ObjectNode) r.get("arguments")).put("rule_version", "2.1");                          // the model cannot choose the rule
         error("invalid_arguments", r);
     }
 
     @Test
     void onlyASnapshotOfTheSampleDayIsAnswered() {
-        error("unknown_snapshot", request("flight_risk_score", NOW, "2026-04-15T06:00:00+03:00", "1.0", "flight", "SND 214"));    // an older forecast
-        error("unknown_snapshot", request("flight_risk_score", NOW, "2026-04-15T12:00:00+03:00", "1.0", "flight", "SND 214"));    // not issued yet
-        error("unknown_snapshot", request("flight_risk_score", "2026-04-15T18:15:00+03:00", "2026-04-15T15:00:00+03:00", "1.0", "flight", "SND 214"));
-        error("unknown_snapshot", request("flight_risk_score", "2026-04-15T05:45:00+03:00", ISSUE, "1.0", "flight", "SND 214"));
-        error("unknown_snapshot", request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214"));
-        ObjectNode r = request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214");
-        ((ObjectNode) r.get("snapshot")).put("scenario_version", "2");
+        error("unknown_snapshot", request("flight_risk_score", NOW, "2015-04-01T15:00:00+03:00", "2.0", "flight", "SND 214"));    // an older forecast
+        error("unknown_snapshot", request("flight_risk_score", NOW, "2015-04-01T21:00:00+03:00", "2.0", "flight", "SND 214"));    // not issued yet
+        error("unknown_snapshot", request("flight_risk_score", "2015-04-02T06:15:00+03:00", "2015-04-02T03:00:00+03:00", "2.0", "flight", "SND 214"));
+        error("unknown_snapshot", request("flight_risk_score", "2015-04-01T14:45:00+03:00", ISSUE, "2.0", "flight", "SND 214"));
+        error("unknown_snapshot", request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214"));
+        ObjectNode r = request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214");
+        ((ObjectNode) r.get("snapshot")).put("scenario_version", "1");
         error("unknown_snapshot", r);
     }
 
@@ -194,7 +271,7 @@ class ToolsTest {
         refused(r -> ((ObjectNode) r.get("snapshot")).put("session_epoch", 0));
         refused(r -> ((ObjectNode) r.get("snapshot")).put("session_epoch", 1.5));
         refused(r -> ((ObjectNode) r.get("snapshot")).put("user", "x"));
-        refused(r -> ((ObjectNode) r.get("snapshot")).put("replay_time", "2026-04-15T11:07:00+03:00"));
+        refused(r -> ((ObjectNode) r.get("snapshot")).put("replay_time", "2015-04-01T20:07:00+03:00"));
         assertThrows(Tools.BadRequest.class, () -> tools.call(SampleDay.JSON.createArrayNode()));
     }
 
@@ -202,6 +279,8 @@ class ToolsTest {
     void theManualAnswersWithOneOfItsOwnSections() {
         assertEquals("4.3", section("Can it divert to the alternate?"));
         assertEquals("5.1", section("who decides"));
+        assertEquals("3.1", section("what is a gust front"));
+        assertEquals("3.2", section("how much dust exposure is over the limit"));
         assertEquals("1.1", section("lost luggage"));
         assertEquals("1.1", section("214 ???"));
         JsonNode manual = SampleDay.resource("manual.json");
@@ -214,7 +293,7 @@ class ToolsTest {
     // ---- helpers ----
 
     private String section(String query) {
-        JsonNode r = tools.call(request("search_ops_manual", NOW, ISSUE, "1.0", "query", query));
+        JsonNode r = tools.call(request("search_ops_manual", NOW, ISSUE, "2.0", "query", query));
         assertEquals(1, r.get("evidence").size());
         return r.at("/evidence/0/source/section").textValue();
     }
@@ -226,9 +305,9 @@ class ToolsTest {
     private static void below(String gap, String first, String last) {
         ObjectNode day = day();
         arrival(day, 10, "5");
-        row(day, "2026-04-15T12:00:00+03:00").put("visibility", new BigDecimal("0.5"));
-        row(day, "2026-04-15T13:00:00+03:00").put("visibility", new BigDecimal("0.5"));
-        remove(day, "2026-04-15T" + gap + ":00+03:00");
+        row(day, "2015-04-01T21:00:00+03:00").put("visibility", new BigDecimal("0.5"));
+        row(day, "2015-04-01T22:00:00+03:00").put("visibility", new BigDecimal("0.5"));
+        remove(day, gap + ":00+03:00");
         JsonNode r = with(day).call(airports("visibility_forecast", "RUH"));
         assertTrue(value(r, "goes_below_sample_minimum").booleanValue(), gap);
         assertEquals(first, value(r, "first_below_sample_minimum").textValue(), gap);
@@ -236,7 +315,11 @@ class ToolsTest {
     }
 
     private static ObjectNode row(ObjectNode day, String time) {
-        for (JsonNode row : forecast(day).at("/airports/RUH")) {
+        return row(day, "RUH", time);
+    }
+
+    private static ObjectNode row(ObjectNode day, String airport, String time) {
+        for (JsonNode row : forecast(day).at("/airports/" + airport)) {
             if (row.get("valid_time").textValue().equals(time)) {
                 return (ObjectNode) row;
             }
@@ -256,7 +339,7 @@ class ToolsTest {
     }
 
     private void refused(Consumer<ObjectNode> change) {
-        ObjectNode r = request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214");
+        ObjectNode r = request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214");
         change.accept(r);
         assertThrows(Tools.BadRequest.class, () -> tools.call(r), r.toString());
     }
@@ -271,7 +354,7 @@ class ToolsTest {
     }
 
     private static ObjectNode airports(String tool, String... codes) {
-        ObjectNode r = request(tool, NOW, ISSUE, "1.0", "airports", "");
+        ObjectNode r = request(tool, NOW, ISSUE, "2.0", "airports", "");
         var list = ((ObjectNode) r.get("arguments")).putArray("airports");
         for (String c : codes) {
             list.add(c);
@@ -281,7 +364,7 @@ class ToolsTest {
 
     private static ObjectNode request(String tool, String now, String issue, String rule, String argument, String value) {
         ObjectNode r = SampleDay.JSON.createObjectNode();
-        r.putObject("snapshot").put("scenario_id", "sample-dust-storm").put("scenario_version", "1").put("replay_time", now).put("forecast_issue", issue)
+        r.putObject("snapshot").put("scenario_id", "sample-dust-storm").put("scenario_version", "2").put("replay_time", now).put("forecast_issue", issue)
                 .put("rule_version", rule).put("session_epoch", 1).put("request_id", "test");
         r.put("tool", tool).put("first_evidence_id", 1).putObject("arguments").put(argument, value);
         return r;
@@ -292,18 +375,19 @@ class ToolsTest {
     }
 
     private static Tools with(ObjectNode day) {
-        return new Tools(new SampleDay(day), List.of(new RiskRule(SampleDay.resource("rules/dust-risk-1.0.json"))), SampleDay.resource("tools.json"),
+        return new Tools(new SampleDay(day), List.of(new RiskRule(SampleDay.resource("rules/dust-risk-2.0.json"))),
+                new GustFrontRule(SampleDay.resource("rules/gust-front-1.0.json")), new ExposureRule(SampleDay.resource("rules/exposure-1.0.json")), SampleDay.resource("tools.json"),
                 SampleDay.resource("manual.json"));
     }
 
     private static JsonNode altered(Consumer<ObjectNode> change) {
         ObjectNode day = day();
         change.accept(day);
-        return with(day).call(request("flight_risk_score", NOW, ISSUE, "1.0", "flight", "SND 214"));
+        return with(day).call(request("flight_risk_score", NOW, ISSUE, "2.0", "flight", "SND 214"));
     }
 
     private static JsonNode forecast(JsonNode day) {
-        return day.get("forecasts").get(1);                                             // the one issued 09:00
+        return day.get("forecasts").get(1);                                             // the one issued 18:00
     }
 
     /** The weather at Riyadh, where SND 214 lands. */
@@ -313,10 +397,42 @@ class ToolsTest {
         }
     }
 
-    private static void route(ObjectNode day, String dust) {
-        for (JsonNode row : forecast(day).at("/routes/SND 214")) {
-            ((ObjectNode) row).put("dust_index", new BigDecimal(dust));
+    private static void each(ObjectNode day, String airport, Consumer<ObjectNode> change) {
+        forecast(day).at("/airports/" + airport).forEach(row -> change.accept((ObjectNode) row));
+    }
+
+    private static JsonNode reports(ObjectNode day, String airport) {
+        return day.at("/observed/airports/" + airport);
+    }
+
+    /** The alert for these gusts at Riyadh, from the replay time on: whether there is one, and the gust it expects. */
+    private static String alert(Integer... gusts) {
+        ObjectNode day = day();
+        int i = -1;
+        for (JsonNode row : forecast(day).at("/airports/RUH")) {
+            i = row.get("valid_time").textValue().equals(NOW) || i >= 0 ? i + 1 : -1;
+            if (i >= 0) {
+                ((ObjectNode) row).put("gust", i < gusts.length ? gusts[i] : Integer.valueOf(10));
+            }
         }
+        JsonNode r = with(day).call(request("gust_front_alert", NOW, ISSUE, "2.0", "airport", "RUH")), alert = item(r, "alert");
+        return alert.get("value").isNull() ? alert.get("missing_reason").textValue() : alert.get("value") + " " + (r.get("evidence").size() == 4 ? value(r, "gust_expected") : "0");
+    }
+
+    /** "ok", or the one reason both fields give. */
+    private static String dose(ObjectNode day, String aircraft) {
+        JsonNode r = with(day).call(request("aircraft_exposure", NOW, ISSUE, "2.0", "aircraft_or_flight", aircraft));
+        assertEquals(item(r, "dust_dose").path("missing_reason"), item(r, "over_sample_limit").path("missing_reason"));
+        return item(r, "dust_dose").path("missing_reason").asText("ok");
+    }
+
+    /** The two fields about the hours after the diverted arrival of SND 214: value or reason. */
+    private static String after(Consumer<ObjectNode> change) {
+        ObjectNode day = day();
+        change.accept(day);
+        JsonNode r = with(day).call(request("flight_options", NOW, ISSUE, "2.0", "flight", "SND 214"));
+        return Stream.of("alternate_lowest_visibility_3h", "alternate_below_sample_minimum_3h").map(f -> item(r, f))
+                .map(e -> e.get("value").isNull() ? e.get("missing_reason").textValue() : e.get("value").asText()).collect(java.util.stream.Collectors.joining(" "));
     }
 
     private static JsonNode item(JsonNode result, String field) {

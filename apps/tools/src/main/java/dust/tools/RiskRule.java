@@ -15,7 +15,7 @@ final class RiskRule {
     record End(String name, String airport, OffsetDateTime time, BigDecimal visibility, BigDecimal gust, Ratio visibilityPart, Ratio gustPart, Ratio score) {
     }
 
-    record Parts(Ratio score, String level, Ratio visibility, Ratio gust, Ratio route, End worst, BigDecimal routeDust, OffsetDateTime routeTime) {
+    record Parts(Ratio score, String level, Ratio visibility, Ratio gust, End worst) {
     }
 
     /** Status scored, not_scored or landed. Not scored always has a reason; parts are there only when scored. */
@@ -27,7 +27,7 @@ final class RiskRule {
 
     final String version;
     final BigDecimal sampleMinimum;
-    private final Ratio visibilityStart, visibilityFull, visibilityWeight, gustStart, gustFull, gustWeight, endWeight, routeWeight, amber, red;
+    private final Ratio visibilityStart, visibilityFull, visibilityWeight, gustStart, gustFull, gustWeight, amber, red;
 
     RiskRule(JsonNode r) {
         version = r.path("version").asText();
@@ -38,8 +38,6 @@ final class RiskRule {
         gustStart = number(r, "gust", "starts_above_kt");
         gustFull = number(r, "gust", "full_at_kt");
         gustWeight = number(r, "gust", "weight");
-        endWeight = number(r, "score", "end_weight");
-        routeWeight = number(r, "score", "route_weight");
         amber = number(r, "levels", "amber_from");
         red = number(r, "levels", "red_from");
     }
@@ -52,34 +50,14 @@ final class RiskRule {
             return new Result("not_scored", "arrival_beyond_forecast", null);
         }
         try {
-            boolean flying = !now.isBefore(flight.departure());
             End worst = end("arrival", flight.to(), flight.arrival(), forecast);
-            if (!flying) {                                              // after take-off only the arrival counts
+            if (now.isBefore(flight.departure())) {                     // after take-off only the arrival counts
                 End departure = end("departure", flight.from(), flight.departure(), forecast);
                 worst = departure.score().compareTo(worst.score()) > 0 ? departure : worst;
             }
-            BigDecimal dust = null;
-            OffsetDateTime dustTime = null;
-            OffsetDateTime last = SampleDay.nextStep(flight.arrival());
-            for (OffsetDateTime t = SampleDay.nextStep(flight.departure()); !t.isAfter(last); t = t.plusMinutes(SampleDay.STEP_MINUTES)) {
-                if (flying && !t.isAfter(now)) {                        // this part of the track is behind the flight
-                    continue;
-                }
-                BigDecimal d = needed(forecast.routes().at(flight.name(), t, "dust_index"));
-                if (dust == null || d.compareTo(dust) > 0) {
-                    dust = d;
-                    dustTime = t;
-                }
-            }
-            if (dust == null) {
-                throw new NotScored("missing_input");
-            }
-            Ratio visibility = endWeight.times(visibilityWeight).times(worst.visibilityPart());
-            Ratio gust = endWeight.times(gustWeight).times(worst.gustPart());
-            Ratio route = routeWeight.times(Ratio.of(dust).clamp());
-            Ratio total = visibility.plus(gust).plus(route);
+            Ratio visibility = visibilityWeight.times(worst.visibilityPart()), gust = gustWeight.times(worst.gustPart()), total = visibility.plus(gust);
             String level = total.compareTo(red) >= 0 ? "red" : total.compareTo(amber) >= 0 ? "amber" : "green";
-            return new Result("scored", null, new Parts(total, level, visibility, gust, route, worst, dust, dustTime));
+            return new Result("scored", null, new Parts(total, level, visibility, gust, worst));
         } catch (NotScored e) {
             return new Result("not_scored", e.getMessage(), null);
         }
