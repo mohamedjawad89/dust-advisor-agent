@@ -37,7 +37,7 @@ public class AdvisorResource {
         return advisor.describe().put("presenter", request.<Caller>get(SignIn.CALLER).presenter());
     }
 
-    /** Presenter only: moves the clock on to {"session_epoch": ..., "time": "11:00"}. */
+    /** Presenter only: moves the clock on to {"session_epoch": ..., "time": "20:00"}. */
     @POST
     @Path("clock")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -53,7 +53,7 @@ public class AdvisorResource {
         return advisor.reset(body);
     }
 
-    /** One moment: the live clock, or a view fixed with at and rule, for example ?at=11:00&rule=1.1 */
+    /** One moment: the live clock, or a view fixed with at and rule, for example ?at=20:00&rule=2.1 */
     @GET
     @Path("view")
     public ObjectNode view(@QueryParam("at") String at, @QueryParam("rule") String rule) {

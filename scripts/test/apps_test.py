@@ -23,7 +23,7 @@ sys.path[:0] = [str(ROOT / "contracts"), str(ROOT / "contracts/calculator")]
 import check  # noqa: E402
 
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # never through a proxy
-STEPS = ["%02d:%02d" % (m // 60, m % 60) for m in range(6 * 60, 18 * 60 + 1, 15)]
+STEPS = ["%02d:%02d" % (m // 60, m % 60) for m in (n % (24 * 60) for n in range(15 * 60, 30 * 60 + 1, 15))]
 FIXTURES = ROOT / "contracts/fixtures"
 servers, urls, inside, logs = {}, {}, {}, tempfile.TemporaryDirectory()
 
@@ -110,26 +110,26 @@ def risk_table(view):
             r = {"status": "landed"} if why == "landed" else {"status": "not_scored", "reason": why}
         else:
             r = {"status": "scored", "score": e["score"]["value"], "level": e["level"]["value"], "worst_end": e["worst_end"]["value"],
-                 "parts": {k: e["contribution_" + n]["value"] for k, n in (("visibility", "visibility"), ("gust", "gust"), ("route", "route_dust"))}}
+                 "parts": {k: e["contribution_" + n]["value"] for k, n in (("visibility", "visibility"), ("gust", "gust"))}}
         out[c["request"]["arguments"]["flight"]] = r
     return out
 
 
 class Tools(unittest.TestCase):
     def test_every_moment_keeps_the_contract(self):
-        """All 49 replay times with both rules: 36 calls each, checked value by value."""
+        """All 61 replay times with both rules: 74 calls each, checked value by value."""
         def one(at_rule):
             status, v = http("advisor", "/api/view?at=%s&rule=%s" % at_rule)
             return at_rule, status, v
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            views = list(pool.map(one, [(t, r) for t in STEPS for r in ("1.0", "1.1")]))
+            views = list(pool.map(one, [(t, r) for t in STEPS for r in ("2.0", "2.1")]))
         day = check.sample_day()
-        self.assertEqual(98, len(views))
+        self.assertEqual(122, len(views))
         for (at, rule), status, v in views:
             with self.subTest(at=at, rule=rule):
                 self.assertEqual(200, status)
                 self.assertEqual((at, rule), (v["snapshot"]["replay_time"][11:16], v["snapshot"]["rule_version"]))
-                self.assertEqual(10 + 3 * len(day["flights"]), len(v["calls"]))
+                self.assertEqual(2 + 2 * len(day["airports"]) + len(day["aircraft"]) + 3 * len(day["flights"]), len(v["calls"]))
                 self.assertEqual({"ok"}, {c["result"]["status"] for c in v["calls"]})
                 self.assertEqual([], check.check_calls(v["calls"], day))
 
@@ -142,14 +142,20 @@ class Tools(unittest.TestCase):
                 self.assertEqual(want["forecast_issue"], v["snapshot"]["forecast_issue"])
                 self.assertEqual(want["flights"], risk_table(v))
             seen.add((at, rule))
-        self.assertLessEqual({(t, r) for t in ("06:00", "09:00", "11:00", "14:15") for r in ("1.0", "1.1")}, seen)
+        for kind, tool, about in (("alerts", "gust_front_alert", "airports"), ("exposure", "aircraft_exposure", "aircraft")):
+            for want in json.loads((FIXTURES / "expected-scores.json").read_text())[kind]:
+                v = http("advisor", "/api/view?at=" + want["replay_time"][11:16])[1]
+                got = {next(iter(c["request"]["arguments"].values())): {e["field"]: e["value"] for e in c["result"]["evidence"]} for c in v["calls"] if c["request"]["tool"] == tool}
+                self.assertEqual(want[about].keys(), got.keys())
+                self.assertEqual(want[about], {k: {f: got[k][f] for f in w} for k, w in want[about].items()}, (kind, want["replay_time"]))
+        self.assertLessEqual({(t, r) for t in ("15:00", "19:00", "20:00", "21:00", "00:00", "03:00", "06:00") for r in ("2.0", "2.1")}, seen)
 
     def test_asked_times_and_the_manual(self):
         """Calls that the view does not make: a time that is asked for, also between two steps and after the forecast."""
-        snap = http("advisor", "/api/view?at=11:00")[1]["snapshot"]
+        snap = http("advisor", "/api/view?at=20:00")[1]["snapshot"]
         calls, first = [], 1
-        for tool, args in [("visibility_forecast", {"airports": ["RUH", "DMM"], "time": t}) for t in ("11:00", "13:15", "13:20", "15:00", "17:00", "08:00")] + \
-                          [("dust_forecast", {"airports": ["RUH"], "time": t}) for t in ("12:31", "15:05")] + \
+        for tool, args in [("visibility_forecast", {"airports": ["RUH", "DMM"], "time": t}) for t in ("20:00", "22:15", "22:20", "00:00", "02:00", "17:00")] + \
+                          [("dust_forecast", {"airports": ["RUH"], "time": t}) for t in ("21:31", "00:05")] + \
                           [("search_ops_manual", {"query": q}) for q in ("delay dust arrival", "hold or divert?", "x")]:
             q = {"snapshot": snap, "tool": tool, "first_evidence_id": first, "arguments": args}
             status, r = http("tools", "/call", q)
@@ -174,31 +180,33 @@ class Session(unittest.TestCase):
 
     def test_the_replay(self):
         s = http("advisor", "/api/session")[1]
-        self.assertEqual("As of 06:00, forecast issued 06:00, rule v1.0", s["as_of"])
-        self.assertEqual(200, move(self.epoch, "11:00")[0])
+        self.assertEqual("As of 15:00, forecast issued 15:00, rule v2.0", s["as_of"])
+        self.assertEqual(200, move(self.epoch, "20:00")[0])
         v = http("advisor", "/api/view")[1]
-        self.assertEqual(("As of 11:00, forecast issued 09:00, rule v1.0", False), (v["as_of"], v["fixed"]))
-        fixed = http("advisor", "/api/view?at=14:15&rule=1.1")[1]
-        self.assertEqual(("As of 14:15, forecast issued 12:00, rule v1.1", True), (fixed["as_of"], fixed["fixed"]))
-        self.assertEqual("As of 11:00, forecast issued 09:00, rule v1.0", http("advisor", "/api/session")[1]["as_of"])
-        self.assertEqual((409, "earlier_time"), (lambda r: (r[0], r[1]["error"]))(move(self.epoch, "10:45")))
+        self.assertEqual(("As of 20:00, forecast issued 18:00, rule v2.0", False), (v["as_of"], v["fixed"]))
+        fixed = http("advisor", "/api/view?at=00:15&rule=2.1")[1]
+        self.assertEqual(("As of 00:15, forecast issued 00:00, rule v2.1", True), (fixed["as_of"], fixed["fixed"]))
+        self.assertEqual("As of 20:00, forecast issued 18:00, rule v2.0", http("advisor", "/api/session")[1]["as_of"])
+        self.assertEqual((409, "earlier_time"), (lambda r: (r[0], r[1]["error"]))(move(self.epoch, "19:45")))
+        self.assertEqual("2015-04-02T00:15:00+03:00", move(self.epoch, "00:15")[1]["snapshot"]["replay_time"], "past midnight is later")
+        self.assertEqual(409, move(self.epoch, "20:00")[0])
         new = reset()
         self.assertGreater(new, self.epoch)
-        self.assertEqual((409, "stale_session"), (lambda r: (r[0], r[1]["error"]))(move(self.epoch, "11:15")))
-        self.assertEqual("06:00", http("advisor", "/api/session")[1]["snapshot"]["replay_time"][11:16])
+        self.assertEqual((409, "stale_session"), (lambda r: (r[0], r[1]["error"]))(move(self.epoch, "20:15")))
+        self.assertEqual("15:00", http("advisor", "/api/session")[1]["snapshot"]["replay_time"][11:16])
 
     def test_wrong_calls_change_nothing(self):
-        for path, body in (("/api/clock", {}), ("/api/clock", {"session_epoch": self.epoch}), ("/api/clock", {"session_epoch": str(self.epoch), "time": "07:00"}),
-                           ("/api/clock", {"session_epoch": self.epoch, "time": "07:10"}), ("/api/clock", {"session_epoch": self.epoch, "time": "19:00"}),
-                           ("/api/clock", {"session_epoch": self.epoch, "time": "07:00", "x": 1}), ("/api/clock", []), ("/api/reset", {}), ("/api/reset", b""), ("/api/clock", b"null"), ("/api/clock", b"{")):
+        for path, body in (("/api/clock", {}), ("/api/clock", {"session_epoch": self.epoch}), ("/api/clock", {"session_epoch": str(self.epoch), "time": "16:00"}),
+                           ("/api/clock", {"session_epoch": self.epoch, "time": "16:10"}), ("/api/clock", {"session_epoch": self.epoch, "time": "07:00"}),
+                           ("/api/clock", {"session_epoch": self.epoch, "time": "16:00", "x": 1}), ("/api/clock", []), ("/api/reset", {}), ("/api/reset", b""), ("/api/clock", b"null"), ("/api/clock", b"{")):
             self.assertEqual(400, http("advisor", path, body)[0], (path, body))
         # a form on another web site can send these, but not JSON
         for kind in ("text/plain", "application/x-www-form-urlencoded"):
             self.assertEqual(415, http("advisor", "/api/reset", json.dumps({"session_epoch": self.epoch}).encode(), kind)[0])
-        for query in ("at=11:07", "at=25:00", "at=noon", "rule=2.0", "at=05:45"):
+        for query in ("at=20:07", "at=25:00", "at=noon", "rule=1.0", "at=14:45", "at=06:15"):
             self.assertEqual(400, http("advisor", "/api/view?" + query)[0], query)
         s = http("advisor", "/api/session")[1]["snapshot"]
-        self.assertEqual((self.epoch, "06:00"), (s["session_epoch"], s["replay_time"][11:16]))
+        self.assertEqual((self.epoch, "15:00"), (s["session_epoch"], s["replay_time"][11:16]))
 
     def test_two_viewers_while_the_presenter_moves_and_resets(self):
         """Each view is one moment and keeps the contract. A view that a reset overtakes is refused."""
@@ -259,10 +267,10 @@ class Session(unittest.TestCase):
         self.assertEqual(503, http("advisor", "/api/session")[0])
         start("tools")
         stop("advisor")
-        start("advisor", DUST_TOOLS_URL=urls["tools"], DUST_RULE_VERSION="1.1")
+        start("advisor", DUST_TOOLS_URL=urls["tools"], DUST_RULE_VERSION="2.1")
         s = http("advisor", "/api/session")[1]
         self.assertGreater(s["snapshot"]["session_epoch"], self.epoch)
-        self.assertEqual("As of 06:00, forecast issued 06:00, rule v1.1", s["as_of"])
+        self.assertEqual("As of 15:00, forecast issued 15:00, rule v2.1", s["as_of"])
         stop("advisor")                                                  # as before, for the other tests
         start("advisor", DUST_TOOLS_URL=urls["tools"])
 
@@ -313,7 +321,7 @@ class Page(unittest.TestCase):
         self.assertIsNotNone(node, "this test needs node")
         scenario = http("advisor", "/api/session")[1]["scenario"]
         cases = []
-        for at, rule in (("06:00", None), ("09:00", None), ("11:00", None), ("14:15", None), ("11:00", "1.1")):
+        for at, rule in (("15:00", None), ("19:00", None), ("20:00", None), ("00:15", None), ("21:00", "2.1")):
             status, view = http("advisor", "/api/view?at=%s%s" % (at, "&rule=" + rule if rule else ""))
             self.assertEqual(200, status)
             cases.append(view)

@@ -3,7 +3,7 @@
    only its own origin. */
 'use strict';
 (function () {
-  const SET = ['Why is SND 214 red?', 'Should I delay or divert SND 214?', 'Which airports go under minimum in the next 4 hours?'];
+  const SET = ['Why is SND 214 red?', 'Should SND 214 use its alternate?', 'Which airports go below the sample minimum in the next 4 hours?'];
   const LEVEL = {red: ['High', 3], amber: ['Medium', 2], green: ['Low', 1]};
   const MISSING = {landed: 'Landed', not_scored: 'Not scored', arrival_beyond_forecast: 'Not scored yet'};
   const WHY = {not_scored: 'an input is missing', arrival_beyond_forecast: 'it lands after the end of the newest forecast'};

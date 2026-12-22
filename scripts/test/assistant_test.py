@@ -12,6 +12,7 @@ import check, fake_endpoint  # noqa: E402
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 QUESTION = "Why is SND 214 red?"
 EVERYWHERE = check.TOOLS["get_airport_report"]["arguments"]["properties"]["airport"]["enum"]
+ANSWERS = {"alternate": r"^SND 214 can use its alternate Dammam \(DMM\)\. Visibility there is forecast at 9\.7 km when it would land\. It falls to 1\.1 km in the time after, which is below the sample minimum\. Its aircraft has 0\.48 sample dust units so far\."}
 SENTENCE = "I can only answer questions about the sample flights and the sample dust storm."
 CASES = [(c, s) for s in (False, True) for c in fake_endpoint.cases(s)]
 
@@ -63,7 +64,7 @@ class Service:
         self.file.close()
 
 
-def advisor(settings, cert, at="11:00", **env):
+def advisor(settings, cert, at="20:00", **env):
     limits = {"ADVISOR_LIMIT_TOTAL": "6S", "ADVISOR_LIMIT_FIRST": "3.6S", "ADVISOR_LIMIT_SECOND": "2S"}
     a = Service("advisor", **{**limits, "DUST_TOOLS_URL": tools.url, **({"ADVISOR_CA_FILE": cert} if cert else {}), **settings, **env})
     status, s = a.call("/api/session")
@@ -83,9 +84,9 @@ def case(*primary, fallback=None):
 
 
 LOOK = reply(calls=[("flight_risk_score", {"flight": "SND 214"})])
-GOOD = reply("SND 214 is {{e4}}, with a score of {{e3}}.")
-GOOD_WITHOUT_TOOLS = reply("SND 214 is {{e4}}.")
-OWN_NUMBER = reply("SND 214 is {{e4}}, with a score of 0.98.")
+GOOD = reply("SND 214 is {{e5}}, with a score of {{e4}}.")
+GOOD_WITHOUT_TOOLS = reply("SND 214 is {{e5}}.")
+OWN_NUMBER = reply("SND 214 is {{e5}}, with a score of 0.99.")
 
 
 def setUpModule():
@@ -130,13 +131,13 @@ class Assistant(unittest.TestCase):
             self.assertEqual(not all(wrong), ready["ready"])
             if want["outcome"] == "answer":
                 self.assertEqual("Numbers matched to tool results", out["message"])
-                self.assertRegex("".join(p["text"] for p in out["text"]), r"^SND 214 is red, with a score of 0\.98\. The worse end is the arrival\. The visibility forecast there is 1\.3 km, which is below the sample minimum\.")
+                self.assertRegex("".join(p["text"] for p in out["text"]), ANSWERS.get(name) or r"^SND 214 is red, with a score of 0\.99\. The worse end is the arrival\. The visibility forecast there is 0\.8 km, which is below the sample minimum\.")
                 self.assertEqual([], [c for c, _ in check.check_calls(out["calls"])])
                 values = {e["evidence_id"]: e for c in out["calls"] for e in c["result"]["evidence"]}
                 self.assertTrue(all(p["evidence_id"] in values for p in out["text"] if "evidence_id" in p))
             else:
                 self.assertNotIn("text", out)
-            self.assertEqual("As of 11:00, forecast issued 09:00, rule v1.0", out["as_of"])
+            self.assertEqual("As of 20:00, forecast issued 18:00, rule v2.0", out["as_of"])
         with ThreadPoolExecutor(4) as pool:
             done = list(zip(CASES, [pool.submit(one, x) for x in CASES]))
         for x, f in done:
@@ -148,7 +149,7 @@ class Assistant(unittest.TestCase):
         self.assertEqual((200, "withheld", "Explanation withheld: check failed", 3), (status, out["outcome"], out["message"], len(asked)))
         self.assertNotIn("text", out)
         self.assertEqual("flight_risk_score", out["calls"][0]["request"]["tool"], "the tool results stay")
-        self.assertNotIn("0.98", json.dumps(out["message"]) + log)
+        self.assertNotIn("0.99", json.dumps(out["message"]) + log)
 
     def test_a_question_that_is_not_about_the_demo(self):
         for first in ([], [LOOK]):
@@ -160,10 +161,10 @@ class Assistant(unittest.TestCase):
         self.assertEqual(("withheld", 2), (out["outcome"], len(asked)), "in a longer reply it is only a word")
 
     def test_replies_that_cannot_be_used(self):
-        cut = reply("SND 214 is {{e4}}.", finish_reason="length")
+        cut = reply("SND 214 is {{e5}}.", finish_reason="length")
         for bad, word in ((cut, "malformed_reply"), (dict(GOOD, body=dict(GOOD["body"], more="y" * (1 << 20))), "malformed_reply"), ({"status": 418, "body": {}}, "rejected"),
                           ({"status": 400, "body": {"error": {"message": "invalid model name"}}}, "unknown_model"), (reply(calls=[("connection_check", {"flight": "SND 214"})] * 9), "too_many_tool_calls"),
-                          (reply(calls=[("visibility_forecast", {"airports": sorted(EVERYWHERE), "time": "13:15"})] * 3), "too_long")):
+                          (reply(calls=[("visibility_forecast", {"airports": sorted(EVERYWHERE), "time": "22:15"})] * 3), "too_long")):
             _, out, _, _, _ = self.play(case(LOOK, bad))
             self.assertEqual(("unavailable", word), (out["outcome"], out["failed"][0]["reason"]))
 
@@ -193,9 +194,9 @@ class Assistant(unittest.TestCase):
                 self.assertEqual(400, a.call("/api/ask", bad)[0], bad)
 
     def test_a_recorded_answer(self):
-        good = {"question": QUESTION, "scenario_version": check.sample_day()["scenario_version"], "replay_time": "2026-04-15T11:00:00+03:00", "rule_version": "1.0", "model": "Label", "model_in_reply": "fake-granite",
+        good = {"question": QUESTION, "scenario_version": check.sample_day()["scenario_version"], "replay_time": "2015-04-01T20:00:00+03:00", "rule_version": "2.0", "model": "Label", "model_in_reply": "fake-granite",
                 "calls": [{"tool": "flight_risk_score", "arguments": {"flight": "SND 214"}}], "text": GOOD["body"]["choices"][0]["message"]["content"]}
-        others = [dict(good, **{k: v}) for k, v in (("question", QUESTION + " "), ("scenario_version", "0"), ("replay_time", "2026-04-15T11:15:00+03:00"), ("rule_version", "1.1"), ("text", "SND 214 is {{e4}}, with a score of 0.98."))]
+        others = [dict(good, **{k: v}) for k, v in (("question", QUESTION + " "), ("scenario_version", "0"), ("replay_time", "2015-04-01T20:15:00+03:00"), ("rule_version", "2.1"), ("text", "SND 214 is {{e5}}, with a score of 0.99."))]
         down = {"status": 503, "body": {}}
         with tempfile.TemporaryDirectory() as folder:
             for entries, outcome in (([good], "recorded"), (others[:4], "unavailable"), (others[4:], "unavailable")):
@@ -206,7 +207,7 @@ class Assistant(unittest.TestCase):
                 self.assertEqual(outcome, self.traces(log)[0]["outcome"])
                 if outcome == "recorded":
                     self.assertEqual(("Recorded answer", "Label", "fake-granite"), (out["message"], out["model"], out["model_in_reply"]))
-                    self.assertEqual("SND 214 is red, with a score of 0.98.", "".join(p["text"] for p in out["text"]))
+                    self.assertEqual("SND 214 is red, with a score of 0.99.", "".join(p["text"] for p in out["text"]))
                     self.assertEqual([], check.check_calls(out["calls"]))
                 else:
                     self.assertEqual((["The assistant is unavailable.", []]), [out["message"], out["calls"]])
@@ -254,7 +255,7 @@ class Assistant(unittest.TestCase):
             for i, c in enumerate(out["body"]["choices"][0]["message"].get("tool_calls", [])):
                 c["id"] = mark + str(i)
             return out
-        good = said("Hello zqmarker. SND 214 is {{e4}}, with a score of {{e3}}.")
+        good = said("Hello zqmarker. SND 214 is {{e5}}, with a score of {{e4}}.")
         for exchanges, outcome in (([said(mark, [("flight_risk_score", {"flight": "SND 214"}), ("search_ops_manual", {"query": mark}), ("flight_risk_score", {"flight": "SND 999"}), ("dust_forecast", {"airports": ["RUH"], "time": "12:34"})]), said(mark + " 7"), good], "answer"),
                                    ([said(mark, [(mark, {mark: mark})]), said(calls=[("flight_risk_score", {"flight": mark})])], "unavailable"), ([said(mark, [("flight_risk_score", {mark: mark})]), said(mark), said(mark)], "withheld"),
                                    ([{"status": 500, "body": {"error": mark}}], "unavailable"), ([said(mark, finish_reason=mark), said(mark + " SND 999")], "withheld")):

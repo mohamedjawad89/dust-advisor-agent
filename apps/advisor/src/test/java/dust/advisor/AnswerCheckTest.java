@@ -23,11 +23,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-/** The check of an answer, with the example tool results of the contract at 11:00. */
+/** The check of an answer, with the example tool results of the contract, most of them at 20:00. */
 class AnswerCheckTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Path CONTRACTS = Path.of("../../contracts/fixtures");
-    private static final AnswerCheck CHECK = new AnswerCheck(new Scenario(read("sample-day.json"), null, null, null, null, null, null, null, null));
+    private static final AnswerCheck CHECK = new AnswerCheck(new Scenario(read("sample-day.json"), null, null, null, null, null, null, null, null, null));
     /** The values of one answer. The names in a test text, such as {{214.score}}, stand for the ids. */
     private static final Map<String, Evidence> VALUES = new LinkedHashMap<>();
     private static final Map<String, String> IDS = new LinkedHashMap<>();
@@ -39,10 +39,15 @@ class AnswerCheckTest {
         add("manual", "manual");
         add("dust", "dust-forecast");
         add("214", "connections-snd214");
-        add("118", "other-risk-snd118-rule-1.0");
-        add("305", "other-options-snd305-11.00");
+        add("118", "other-risk-snd118-rule-2.0");
+        add("305", "other-options-departure-in-dust");
         add("all", "other-visibility-all-airports");
         add("landed", "other-options-landed");
+        add("422", "other-options-delay");
+        add("214", "exposure-snd214");
+        add("A05", "other-exposure-over-the-limit");
+        add("DMM", "gust-front-dmm");
+        add("RUH", "other-gust-front-on");
     }
 
     private static void add(String prefix, String file) {
@@ -78,12 +83,14 @@ class AnswerCheckTest {
 
     @Test
     void valuesComeFromTheEvidence() {
-        assertEquals("SND 214 is red, with a score of 0.98. The worse end is the arrival. The visibility forecast there is 1.3 km, which is below the sample minimum. Gusts are forecast at 34 kt. "
-                + "Riyadh is first below the sample minimum at 12:00 and last at 13:15.",
+        assertEquals("SND 214 is red, with a score of 0.99. The worse end is the arrival. The visibility forecast there is 0.8 km, which is below the sample minimum. Gusts are forecast at 34 kt. "
+                + "Riyadh is first below the sample minimum at 20:00 and last at 23:15.",
                 shown("SND 214 is {{214.level}}, with a score of {{214.score}}. The worse end is the {{214.worst_end}}. The visibility forecast there is {{214.worst_end_visibility}}, which is below the sample minimum. "
                         + "Gusts are forecast at {{214.worst_end_gust}}. Riyadh is first below the sample minimum at {{RUH.first_below_sample_minimum}} and last at {{RUH.last_below_sample_minimum}}."));
-        assertEquals("1. Delay SND 214 by 75 min, to 12:45.\n2. Or plan with Qassim (ELQ), where 9.9 km is forecast.",
-                shown("1. **Delay** SND 214 by {{214.delay}}, to {{214.new_departure}}.\n2. Or plan with {{214.alternate}}, where {{214.alternate_visibility}} is forecast."));
+        assertEquals("1. Delay SND 422 by 120 min, to 03:00.\n2. SND 214 can plan with Dammam (DMM), where 9.7 km is forecast.",
+                shown("1. **Delay** SND 422 by {{422.delay}}, to {{422.new_departure}}.\n2. SND 214 can plan with {{214.alternate}}, where {{214.alternate_visibility}} is forecast."));
+        assertEquals("Aircraft 01 flies SND 214. It has 0.48 sample dust units, not over the sample limit of 10 sample dust units.",
+                shown("{{214.aircraft}} flies SND 214. It has {{214.dust_dose}}, not over the sample limit of {{214.sample_limit}}."));
         List<AnswerCheck.Part> parts = check("SND 214 has {{214.connections_at_risk}} connections at risk.").parts();
         assertEquals(List.of("SND 214 has ", "23", " connections at risk."), parts.stream().map(AnswerCheck.Part::text).toList());
         assertEquals(IDS.get("214.connections_at_risk"), parts.get(1).evidence());
@@ -93,20 +100,30 @@ class AnswerCheckTest {
     @ValueSource(strings = {
             "SND 214 is red: its score is {{214.score}}.",
             "SND 214 departs from Jeddah and arrives in Riyadh at {{214.arrival}}.",
-            "SND 214 can use Qassim as its alternate, where {{214.alternate_visibility}} is forecast.",
+            "SND 214 can use Dammam as its alternate, where {{214.alternate_visibility}} is forecast.",
             "Instead of Riyadh, SND 214 can divert to {{214.alternate}} with a forecast of {{214.alternate_visibility}}.",
             "SND 214 has a score of {{214.score}} and SND 118 has {{118.score}}.",
             "SND 118 is amber. Its score is {{118.score}}.",
             "Riyadh drops to {{RUH.lowest_visibility}}, below the sample minimum. The lowest value there is {{RUH.lowest_visibility}}.",
             "SND 214 leaves Jeddah with {{214.departure_visibility}}, which is not below the sample minimum.",
             "SND 214 leaves with {{214.departure_visibility}}, above the sample minimum.",
-            "SND 214 could leave later, at {{214.new_departure}}.",
+            "SND 422 could leave later, at {{422.new_departure}}.",
             "SND 214 arrives in Riyadh below the sample minimum. Its visibility there is {{214.arrival_visibility}}.",
             "Is Riyadh below the sample minimum at {{RUH.visibility}}? {{RUH.below_sample_minimum}}.",
             "SND 214 is red. The manual says: {{manual.section_text}} Red means look at the options.", "SND 214 is red and SND 118 is amber, with {{118.score}}.", "SND 214 {{214.score}}, SND 118 {{118.score}}.",
             "The manual says: {{manual.section_text}} Red means look at the options.",
             "SND\u00a0214\u2019s score is {{214.score}}.",
-            "Jeddah has {{JED.all.lowest_visibility}} and Riyadh has {{RUH.all.lowest_visibility}}.", "Jeddah (JED) has {{JED.all.lowest_visibility}} and Riyadh (RUH) has {{RUH.all.lowest_visibility}}." })
+            "Jeddah has {{JED.all.lowest_visibility}} and Riyadh has {{RUH.all.lowest_visibility}}.", "Jeddah (JED) has {{JED.all.lowest_visibility}} and Riyadh (RUH) has {{RUH.all.lowest_visibility}}.",
+            // the alternate in the hours after the diverted arrival
+            "SND 214 can use {{214.alternate}}. Its visibility falls to {{214.alternate_lowest_visibility_3h}} in the time after, which is below the sample minimum.",
+            "SND 214 can use Dammam as its alternate, but the lowest forecast there is {{214.alternate_lowest_visibility_3h}}, below the sample minimum.",
+            // aircraft
+            "Aircraft 05 has {{A05.dust_dose}}. It is over the sample limit of {{A05.sample_limit}}.", "Aircraft 05 passed the sample dust limit, with {{A05.dust_dose}}.", "aircraft 05 has {{A05.dust_dose}}.",
+            "The aircraft of SND 214 has {{214.dust_dose}}, which is not over the sample limit.", "SND 214 is {{214.level}}. Its aircraft has {{214.dust_dose}}.", "SND 214 flies with Aircraft 01, which has {{214.dust_dose}}.",
+            "Aircraft 05 has {{A05.dust_dose}} and Aircraft 01 has {{214.dust_dose}}.", "The sample limit for Aircraft 05 is {{A05.sample_limit}}.", "SND 214 is flown by {{214.aircraft}}, with {{214.dust_dose}} within the sample limit.",
+            // gust front alerts
+            "There is a gust front alert for Riyadh. The gust now is {{RUH.gust_now}}, and {{RUH.gust_expected}} is expected at {{RUH.expected_time}}.", "Dammam has no gust front alert, with gusts of {{DMM.gust_now}}.",
+            "The manual says: {{manual.section_text}} An alert says that gusts are forecast." })
     void passes(String text) {
         shown(text);
     }
@@ -114,7 +131,7 @@ class AnswerCheckTest {
     @ParameterizedTest
     @ValueSource(strings = {
             // numbers of its own
-            "SND 214 has a score of 0.98 and is {{214.level}}.", "SND 214 is {{214.level}} from one kilometre on.", "SND 214 is {{214.level}} at twenty-five.", "SND 214 is {{214.level}}, twice.",
+            "SND 214 has a score of 0.99 and is {{214.level}}.", "SND 214 is {{214.level}} from one kilometre on.", "SND 214 is {{214.level}} at twenty-five.", "SND 214 is {{214.level}}, twice.",
             "SND 214 is {{214.level}} at noon.", "SND 214 is {{214.level}} at \u0661\u0663.", "SND 214 is {{214.level}} at \uff11.", "SND 214 is {{214.level}} at \u2460.", "SND 214 is {{214.level}} at tw\u200belve.", "SND 214 is {{214.level}} at t**wel**ve.",
             "SND 214 is {{214.level}} at \u043ene.", "SND 214 is {{214.level}} at twentyfive.", "SND 214 is {{214.level}}, half of it dust.", "3. SND 214 is {{214.level}}.", "SND 2145 is {{214.level}}.", "SND 999 is {{214.level}}.", "Flight 214 is {{214.level}}.",
             "SND 214 is {{214.level}} at {{e1}", "SND 214 scores -{{214.score}}.", "SND 214 scores {{214.score}}{{214.level}}.", "SND 214 scores {{214.score}}5.", "SND 214 scores {{214.score}}%.",
@@ -123,19 +140,19 @@ class AnswerCheckTest {
             // a flight or airport that the value is not about
             "SND 305 is {{214.level}}.", "SND 214 is {{214.level}} and SND 118 is {{214.level}}.", "SND 214 and SND 118 are {{214.level}} and {{118.level}}.", "The flight is {{214.level}}.", "SND 214 is here. SND 118 too. Its score is {{214.score}}.",
             "SND 214 and SND 118 fly. The score is {{118.score}}.", "Jeddah has {{RUH.visibility}}.", "Riyadh has {{JED.all.lowest_visibility}} and Jeddah has {{RUH.all.lowest_visibility}}.", "The visibility is {{RUH.visibility}}.",
-            "SND 214 arrives in Jeddah with {{214.arrival_visibility}}.", "SND 214 is {{214.level}} and could go to Dubai.", "SND 214 is {{214.level}} and could go to Qassim.", "SND 214 leaves Dammam, which has {{DMM.all.lowest_visibility}}.",
+            "SND 214 arrives in Jeddah with {{214.arrival_visibility}}.", "SND 214 is {{214.level}} and could go to Dubai.", "SND 214 is {{214.level}} and could go to Dammam.", "SND 214 leaves Dammam, which has {{DMM.all.lowest_visibility}}.",
             "SND 214 arrives. {{RUH.visibility}} is forecast.",
-            "SND 214 can use {{214.alternate}}, which has {{ELQ.all.lowest_visibility}}.", "SND 214 and SND 118 fly. The score is {{214.score}}.", "SND 214 is {{214.level}}. SND 999 flies too.",
+            "SND 214 can use {{214.alternate}}, which has {{DMM.all.lowest_visibility}}.", "SND 214 and SND 118 fly. The score is {{214.score}}.", "SND 214 is {{214.level}}. SND 999 flies too.",
             // units
-            "SND 214 arrives with {{214.worst_end_visibility}} knots.", "SND 214 is late by {{214.delay}} hours.", "SND 214 loses {{214.score}} percent.",
+            "SND 214 arrives with {{214.worst_end_visibility}} knots.", "SND 422 is late by {{422.delay}} hours.", "SND 214 loses {{214.score}} percent.",
             // comparisons and arithmetic
-            "SND 214 leaves with {{214.departure_visibility}}, below the sample minimum.", "SND 214 arrives with {{214.arrival_visibility}}, not below the sample minimum.", "SND 214 arrives with {{214.new_arrival_visibility}}, above the sample minimum.",
+            "SND 214 leaves with {{214.departure_visibility}}, below the sample minimum.", "SND 214 arrives with {{214.arrival_visibility}}, not below the sample minimum.", "SND 422 arrives with {{422.new_arrival_visibility}}, above the sample minimum.",
             "SND 214 leaves with {{214.departure_visibility}} and arrives with {{214.arrival_visibility}}, below the sample minimum.", "SND 214 is below the sample minimum, with a score of {{214.score}}.", "SND 214 reaches the sample minimum with {{214.score}}.",
             "SND 214 flies below the sample minimum. Its score is {{214.score}}.",   // true for its arrival only
-            "SND 214 arrives with {{214.arrival_visibility}}, or after a delay with {{214.new_arrival_visibility}}, below the sample minimum.",
+            "SND 422 leaves with {{422.departure_visibility}}, or after a delay with {{422.new_departure_visibility}}, below the sample minimum.",
             "SND 305 arrives with {{305.arrival_visibility}}, below the minimum.", "SND 214 scores more than SND 118, {{118.score}}.", "SND 214 arrives earlier, at {{214.arrival}}.", "SND 214 has {{214.arrival_visibility}}, above the limit.",
             "SND 214 arrives with below {{214.arrival_visibility}}.", "SND 214 arrives with about {{214.arrival_visibility}}.", "SND 214 is {{214.level}} mainly because of dust.", "SND 214 has its highest score, {{214.score}}.",
-            "SND 214 scores {{214.contribution_visibility}} plus {{214.contribution_gust}}.", "SND 214 scores {{214.contribution_visibility}} + {{214.contribution_gust}}.", "SND 214 improves to {{214.new_arrival_visibility}}.", "SND 214 leaves later, with {{214.departure_visibility}}.",
+            "SND 214 scores {{214.contribution_visibility}} plus {{214.contribution_gust}}.", "SND 214 scores {{214.contribution_visibility}} + {{214.contribution_gust}}.", "SND 422 improves to {{422.new_arrival_visibility}}.", "SND 214 leaves later, with {{214.departure_visibility}}.",
             // levels
             "SND 214 is green with {{214.score}}.", "SND 214 is {{214.level}}. It was amber.", "SND 305 is red with {{305.arrival_visibility}}.",
             // verdicts
@@ -144,7 +161,26 @@ class AnswerCheckTest {
             "SND 214 has {{214.score}}. Green means a look at the options.", "The flight is green. The manual says {{manual.section_text}}.", "Red means look at the options for SND 118: {{118.score}}.",
             // one value or level for two flights or airports
             "SND 118 and SND 214 are red with {{214.score}}.", "SND 118 and SND 214 are red. The manual says {{manual.section_text}}", "SND 118, SND 214 have {{214.score}}.", "Jeddah (JED) and Riyadh have {{RUH.visibility}}.", "Jeddah and Riyadh (RUH) have {{RUH.visibility}}.", "SND 118 as well as SND 214 is red. SND 214 has {{214.score}}.",
-            "SND 214 is safe with {{214.score}}.", "SND 214 is cleared for {{214.departure}}.", "SND 214 is s_afe_ at {{214.score}}. It is safe.", "SND 214 can go without risk at {{214.departure}}." })
+            "SND 214 is safe with {{214.score}}.", "SND 214 is cleared for {{214.departure}}.", "SND 214 is s_afe_ at {{214.score}}. It is safe.", "SND 214 can go without risk at {{214.departure}}.",
+            // a date written out
+            "On 1 April SND 214 is {{214.level}}.", "On April first, 2015, SND 214 is {{214.level}}.", "SND 214 is {{214.level}} on the evening of April one.",
+            // words of a warning system, of maintenance and of airworthiness
+            "SND 214 is {{214.level}} because of wind shear.", "SND 214 is {{214.level}}: a windshear alert.", "Wind-shear's effect on SND 214 is {{214.level}}.", "Aircraft 05 has {{A05.dust_dose}} and is airworthy.", "Aircraft 05 has {{A05.dust_dose}} and is unairworthy.",
+            "Aircraft 05 has {{A05.dust_dose}} and is grounded.", "Aircraft 05 has {{A05.dust_dose}}. A borescope is needed.", "Aircraft 05 has {{A05.dust_dose}}. Inspect it.", "Aircraft 05 has {{A05.dust_dose}} and needs an inspection.",
+            "Aircraft 05 has {{A05.dust_dose}} and needs an engine check.", "Aircraft 05 has {{A05.dust_dose}}. Maintenance is due.", "Aircraft 05 has {{A05.dust_dose}} and is due for a check.",
+            // an aircraft that the value is not about, or that is not there
+            "Aircraft 05 has {{214.dust_dose}}.", "Aircraft 01 has {{A05.dust_dose}}.", "Aircraft 05 and Aircraft 01 have {{214.dust_dose}}.", "Aircraft 05 has {{214.dust_dose}} and Aircraft 01 has {{A05.dust_dose}}.", "SND 214 has {{A05.dust_dose}}.",
+            "SND 214 flies with Aircraft 05, which has {{A05.dust_dose}}.", "SND 214 is {{214.level}}. Aircraft 05 is red.", "SND 214 is here. Aircraft 05 has a score of {{214.score}}.", "Aircraft 09 has {{A05.dust_dose}}.", "Aircraft 5 has {{A05.dust_dose}}.",
+            "Aircraft 05 is at Riyadh, with {{RUH.visibility}}.", "The aircraft has {{A05.dust_dose}}.", "Aircraft 05 has {{A05.dust_dose}} units.",
+            // the sample limit
+            "Aircraft 05 has {{A05.dust_dose}}, not over the sample limit.", "Aircraft 05 has {{A05.dust_dose}}, within the sample limit.", "Aircraft 01 has {{214.dust_dose}}, over the sample limit.", "Aircraft 01 has {{214.dust_dose}}, not within the sample limit.",
+            "Aircraft 01 has {{214.dust_dose}}, close to the sample limit.", "Aircraft 01 has {{214.dust_dose}} and will reach the sample limit.", "Aircraft 03 is over the sample limit. Aircraft 05 has {{A05.dust_dose}}.", "SND 214 arrives with {{214.arrival_visibility}}, not above the limit.",
+            "SND 214 arrives with {{214.arrival_visibility}}, not over the sample limit.", "Aircraft 05 and Aircraft 01 are over the sample limit. Aircraft 05 has {{A05.dust_dose}}.",
+            // alerts, and flags that say nothing about the minimum
+            "There is a gust front alert for Dammam, with {{DMM.gust_now}}.", "There is no gust front alert for Riyadh, with {{RUH.gust_now}}.", "Jeddah has a gust front alert and {{JED.all.lowest_visibility}}.", "Riyadh has {{RUH.gust_now}}. An alert is on for Riyadh and Dammam.",
+            "SND 214 is {{214.level}}. There is a gust front alert.", "Aircraft 05 is below the minimum: {{A05.over_sample_limit}}.", "Riyadh is below the minimum: {{RUH.alert}}.",
+            // the alternate now and later are two things
+            "SND 214 can use {{214.alternate}} with {{214.alternate_visibility}}, below the sample minimum.", "SND 214 can use {{214.alternate}} with {{214.alternate_lowest_visibility_3h}}, not below the sample minimum." })
     void refuses(String text) {
         AnswerCheck.Result r = check(text);
         assertNotNull(r.problem(), text);
@@ -175,8 +211,8 @@ class AnswerCheckTest {
     @Test
     void aToolResultInAnotherFormIsRefused() {
         JsonNode good = read("tools/risk-snd214.json");
-        assertEquals("0.98", Evidence.of(good.get("request"), good.get("result")).get(2).text());
-        for (String file : List.of("risk-snd214", "visibility-forecast", "options-snd214", "manual", "dust-forecast", "connections-snd214")) {
+        assertEquals("0.99", Evidence.of(good.get("request"), good.get("result")).get(3).text());
+        for (String file : List.of("risk-snd214", "visibility-forecast", "options-snd214", "manual", "dust-forecast", "connections-snd214", "exposure-snd214", "other-exposure-over-the-limit", "other-gust-front-on")) {
             refused(file, "another snapshot", c -> ((ObjectNode) c.at("/result/snapshot")).put("request_id", "other"));
             refused(file, "another tool", c -> ((ObjectNode) c.get("result")).put("tool", "other"));
             refused(file, "more than agreed", c -> ((ObjectNode) c.get("result")).put("more", 1));
@@ -188,14 +224,15 @@ class AnswerCheckTest {
                 for (String name : List.of("evidence_id", "subject", "field", "value", "unit", "valid_time", "source")) {
                     refused(file, at + " without " + name, c -> ((ObjectNode) c.at(at)).remove(name));
                 }
-                for (String name : List.of("type", "issue", "rule_version", "section")) {
+                for (String name : List.of("type", "issue", "rule_version", "section", "rule")) {
                     if (read("tools/" + file + ".json").at(at + "/source").has(name)) {   // what a source has is what the contract asks of it
                         refused(file, at + " without the source " + name, c -> ((ObjectNode) c.at(at + "/source")).remove(name));
                     }
                 }
                 refused(file, at + " from another kind of source", c -> ((ObjectNode) c.at(at + "/source")).put("type", c.at(at + "/source/type").asText().equals("observed") ? "schedule" : "observed"));
-                refused(file, at + " of an older forecast", c -> ((ObjectNode) c.at(at + "/source")).put("issue", "2026-04-15T06:00:00+03:00"));
-                refused(file, at + " of another rule", c -> ((ObjectNode) c.at(at + "/source")).put("rule_version", "1.1"));
+                refused(file, at + " of an older forecast", c -> ((ObjectNode) c.at(at + "/source")).put("issue", "2015-04-01T15:00:00+03:00"));
+                refused(file, at + " of another rule", c -> ((ObjectNode) c.at(at + "/source")).put("rule_version", "2.1"));
+                refused(file, at + " of another sample rule", c -> ((ObjectNode) c.at(at + "/source")).put("rule", file.contains("gust") ? "exposure-1.0" : "gust-front-1.0"));
                 refused(file, at + " with another unit", c -> ((ObjectNode) c.at(at)).put("unit", c.at(at + "/unit").asText().equals("kt") ? "km" : "kt"));
                 refused(file, at + " with another id", c -> ((ObjectNode) c.at(at)).put("evidence_id", "e99"));
                 refused(file, at + " with a wrong place", c -> {
@@ -209,9 +246,10 @@ class AnswerCheckTest {
                 }
             }
         }
-        refused("risk-snd214", "a score above one", c -> ((ObjectNode) c.at("/result/evidence/2")).put("value", 1.5));
-        refused("risk-snd214", "text for a score", c -> ((ObjectNode) c.at("/result/evidence/2")).put("value", "0.98"));
-        refused("risk-snd214", "missing without a reason", c -> ((ObjectNode) c.at("/result/evidence/2")).putNull("value"));
+        refused("risk-snd214", "a score above one", c -> ((ObjectNode) c.at("/result/evidence/3")).put("value", 1.5));
+        refused("risk-snd214", "text for a score", c -> ((ObjectNode) c.at("/result/evidence/3")).put("value", "0.99"));
+        refused("risk-snd214", "missing without a reason", c -> ((ObjectNode) c.at("/result/evidence/3")).putNull("value"));
+        refused("exposure-snd214", "another aircraft than it names", c -> ((ObjectNode) c.at("/result/evidence/0")).put("value", "Aircraft 02"));
         refused("options-snd214", "an option that is not one", c -> ((ObjectNode) c.at("/result/options/0")).put("option", "other"));
     }
 

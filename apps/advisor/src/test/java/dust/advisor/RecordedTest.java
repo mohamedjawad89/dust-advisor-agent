@@ -26,8 +26,8 @@ class RecordedTest {
     private final List<ObjectNode> traces = new ArrayList<>();
 
     private static ObjectNode recording(int calls) {
-        ObjectNode all = JSON.createObjectNode(), one = all.putArray("answers").addObject().put("question", "Why?").put("scenario_version", "1").put("replay_time", "2026-04-15T06:00:00+03:00")
-                .put("rule_version", "1.0").put("model", "m").put("model_in_reply", "m").put("text", "No reference.");
+        ObjectNode all = JSON.createObjectNode(), one = all.putArray("answers").addObject().put("question", "Why?").put("scenario_version", "2").put("replay_time", "2015-04-01T15:00:00+03:00")
+                .put("rule_version", "2.0").put("model", "m").put("model_in_reply", "m").put("text", "No reference.");
         ArrayNode list = one.putArray("calls");
         for (int i = 0; i < calls; i++) {
             list.addObject().put("tool", "get_airport_report").putObject("arguments").put("airport", "RUH");
@@ -45,7 +45,7 @@ class RecordedTest {
             }
         });
         Assistant none = new Assistant(JSON, List.of(), new Assistant.Limits(total, total, total));
-        return new Advisor(JSON, tools, "1.0", none, new Recorded(recording(4)), to).ask(JSON.createObjectNode().put("question", "Why?"), "somebody");
+        return new Advisor(JSON, tools, "2.0", none, new Recorded(recording(4)), to).ask(JSON.createObjectNode().put("question", "Why?"), "somebody");
     }
 
     @Test

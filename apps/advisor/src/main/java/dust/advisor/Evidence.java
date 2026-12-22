@@ -38,8 +38,10 @@ record Evidence(String id, String subjectType, String subject, String airport, S
             throw wrong();
         }
         Set<String> wanted = new HashSet<>();
-        List.of("flight", "airport").forEach(k -> wanted.add(asked.path(k).asText()));
+        List.of("flight", "airport", "aircraft_or_flight").forEach(k -> wanted.add(asked.path(k).asText()));
         asked.path("airports").forEach(a -> wanted.add(a.asText()));
+        // asked by flight, the exposure is about the aircraft that the result names for that flight
+        String aircraft = result.at("/evidence/0/field").asText().equals("aircraft") ? result.at("/evidence/0/value").asText() : asked.path("aircraft_or_flight").asText();
         List<Evidence> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         int next = request.get("first_evidence_id").intValue();
@@ -47,10 +49,11 @@ record Evidence(String id, String subjectType, String subject, String airport, S
             JsonNode field = FIELDS.get(tool + "/" + e.get("field").asText()), value = e.get("value"), source = e.get("source");
             String unit = e.get("unit").asText(), subjectType = e.at("/subject/type").asText(), subject = e.at("/subject/id").asText();
             if (field == null || !unit.equals(field.path("unit").asText()) || !subjectType.equals(field.path("subject").asText()) || !source.get("type").equals(field.get("source"))
-                    || field.has("airport") != e.has("airport") || !subjectType.equals("manual") && !wanted.contains(subject) || !seen.add(subject + "/" + e.get("field").asText())
+                    || field.has("airport") != e.has("airport") || !(subjectType.equals("manual") || (subjectType.equals("aircraft") ? aircraft.equals(subject) : wanted.contains(subject))) || !seen.add(subject + "/" + e.get("field").asText())
                     || !e.get("evidence_id").asText().equals("e" + next++)
                     // the contract says which kind of source has these; one that is there has to match
-                    || source.has("issue") && !source.get("issue").equals(snapshot.get("forecast_issue")) || source.has("rule_version") && !source.get("rule_version").equals(snapshot.get("rule_version"))) {
+                    || source.has("issue") && !source.get("issue").equals(snapshot.get("forecast_issue")) || source.has("rule") && !source.get("rule").asText().startsWith(tool.equals("gust_front_alert") ? "gust-front-" : "exposure-")
+                    || source.has("rule_version") && !source.get("rule_version").equals(snapshot.get("rule_version"))) {
                 throw wrong();
             }
             out.add(new Evidence(e.get("evidence_id").asText(), subjectType, subject, e.path("airport").textValue(), field.path("field").asText(), unit, value, e.get("valid_time").textValue(),
@@ -76,7 +79,7 @@ record Evidence(String id, String subjectType, String subject, String airport, S
             case "text" -> value.textValue();
             default -> {
                 BigDecimal n = value.decimalValue().setScale(decimals, RoundingMode.HALF_UP);
-                yield n.toPlainString() + (unit.equals("km") || unit.equals("kt") || unit.equals("min") ? " " + unit : "");
+                yield n.toPlainString() + (unit.equals("dust_units") ? " sample dust units" : unit.equals("km") || unit.equals("kt") || unit.equals("min") ? " " + unit : "");
             }
         };
     }

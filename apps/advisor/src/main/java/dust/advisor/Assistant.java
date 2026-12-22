@@ -104,11 +104,14 @@ final class Assistant {
             - Name the flight, written as in the schedule, before the values about it. Name the airport before the values about an airport. Use a sentence for each flight.
             - Say "below the sample minimum" or "not below the sample minimum" only where a tool result says so for the value in that sentence. Do not compare or rank values in any other way, do not calculate, and do not say that one cause weighs more than another.
             - Cite the level of a flight. Do not choose it yourself.
+            - Write an aircraft as in the schedule, before the values about it. Say "over the sample limit" or "not over the sample limit" only where a tool result says so for that aircraft, and speak of an alert only for an airport whose result has one.
+            - Before you speak of the alternate, look at its lowest forecast in the time after the diverted arrival, and say so when it goes below the sample minimum.
+            - Never write of wind shear, of inspections or checks, or of the state of an aircraft.
             - Never call a flight safe or cleared. Explain, and leave the decision to the dispatcher.
             - An option that is not available has a reason. You may explain the reason, but never suggest that option.
             - Use plain English in at most six short sentences, without tables.
 
-            If the question is not about the sample flights, the sample airports, the sample storm, the risk rule or the sample manual, reply with this one word and nothing else: OUTSIDE
+            If the question is not about the sample flights, the sample airports, the sample aircraft, the sample storm, the sample rules or the sample manual, reply with this one word and nothing else: OUTSIDE
             """;
 
     private final ObjectMapper json;

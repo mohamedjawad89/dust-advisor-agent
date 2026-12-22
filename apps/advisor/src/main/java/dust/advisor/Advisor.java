@@ -141,7 +141,7 @@ public class Advisor {
         return epoch.longValue();
     }
 
-    /** Everything the dashboard shows for one moment, from one snapshot: the reports, the forecasts and each flight. */
+    /** Everything the dashboard shows for one moment, from one snapshot: the reports, the forecasts, each flight, the gust front alerts and each aircraft. */
     ObjectNode view(String time, String rule) {
         ReplaySession s = session();
         Answer a = new Answer(json, s, tools, s.freeze(time, rule));
@@ -156,6 +156,12 @@ public class Advisor {
             for (String tool : new String[] {"flight_risk_score", "flight_options", "connection_check"}) {
                 a.call(tool, json.createObjectNode().put("flight", flight));
             }
+        }
+        for (String airport : s.scenario().airports()) {
+            a.call("gust_front_alert", json.createObjectNode().put("airport", airport));
+        }
+        for (String aircraft : s.scenario().aircraft()) {
+            a.call("aircraft_exposure", json.createObjectNode().put("aircraft_or_flight", aircraft));
         }
         ObjectNode out = frame(a.snapshot()).put("fixed", time != null || rule != null);
         out.set("calls", a.finish());

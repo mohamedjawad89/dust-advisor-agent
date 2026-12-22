@@ -29,13 +29,13 @@ Both listen on this machine only. In the cluster (`gitops/apps/demo.yaml`) the s
 | Call | For |
 |---|---|
 | `GET /api/session` | The live clock, its "as of" line and the scenario |
-| `GET /api/view` | All tool results for one moment. `?at=11:00&rule=1.1` fixes the time and rule; the clock stays where it is |
-| `POST /api/clock` with `{"session_epoch": n, "time": "11:00"}` | Presenter: move on, by quarter hours, only forward |
-| `POST /api/reset` with `{"session_epoch": n}` | Presenter: back to 06:00 with a new epoch |
+| `GET /api/view` | All tool results for one moment. `?at=20:00&rule=2.1` fixes the time and rule; the clock stays where it is |
+| `POST /api/clock` with `{"session_epoch": n, "time": "20:00"}` | Presenter: move on, by quarter hours, only forward. A time before 15:00 is on the second day |
+| `POST /api/reset` with `{"session_epoch": n}` | Presenter: back to 15:00 on the first day with a new epoch |
 
 - An answer takes its snapshot once and sends it with every tool call. A move of the clock does not change it.
 - A reset raises the epoch. An answer that was running is refused with HTTP 409 `stale_session`. So is a click made before the reset.
-- The clock is in memory: run one copy. A restart starts at 06:00 with a new epoch, taken from the machine's clock in milliseconds. It is higher than the old one unless that clock was set back in between.
+- The clock is in memory: run one copy. A restart starts at 15:00 with a new epoch, taken from the machine's clock in milliseconds. It is higher than the old one unless that clock was set back in between.
 - The active rule version is the setting `dust.rule-version` (`DUST_RULE_VERSION`).
 
 ## The page
@@ -91,9 +91,9 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 
 **Limits.** Each person: one question at a time, five a minute. All together: three at a time, 200 in 24 hours. Then the answer is HTTP 429 with `one_at_a_time`, `too_fast`, `busy` or `day_limit`. Every question that was let in counts, also one that is not about the demo. A restart starts the count again; the gateway keeps its own.
 
-**Recorded answers** are in `advisor/src/main/resources/recorded-answers.json`. There is none yet, because no real model has been asked. An entry holds `question`, `scenario_version`, `replay_time`, `rule_version`, `model`, `model_in_reply`, `calls` (tool and arguments, in order) and `text` with the references of the model. It is shown only when the first four are the same as now, and with a selected flight only when the question names every flight that its tools look at. Its tools are called again and its text is checked again, so it never brings a value of its own. That must fit into what is left of the 30 seconds. `ADVISOR_RECORDED_FILE` names another file.
+**Recorded answers** are in `advisor/src/main/resources/recorded-answers.json`. There is none yet, because no real model has been asked. An entry holds `question`, `scenario_version`, `replay_time`, `rule_version`, `model`, `model_in_reply`, `calls` (tool and arguments, in order) and `text` with the references of the model. It is shown only when the first four are the same as now, and with a selected flight only when the question names every flight and aircraft that its tools look at. Its tools are called again and its text is checked again, so it never brings a value of its own. That must fit into what is left of the 30 seconds. `ADVISOR_RECORDED_FILE` names another file.
 
-**Trace.** One line of JSON in the log for each question that the limits let in, from the logger `dust.trace`. A model can repeat the question, or a name in it, wherever it writes, so only a fixed list gets in: the request id and snapshot, our names of the models and tools, the sample flights and airports of a tool call, the ids of the evidence, fixed words for each result and check, times, and what came out. It holds no key, no name of a person, no question, no other argument, and no text of a model or its provider.
+**Trace.** One line of JSON in the log for each question that the limits let in, from the logger `dust.trace`. A model can repeat the question, or a name in it, wherever it writes, so only a fixed list gets in: the request id and snapshot, our names of the models and tools, the sample flights, airports and aircraft of a tool call, the ids of the evidence, fixed words for each result and check, times, and what came out. It holds no key, no name of a person, no question, no other argument, and no text of a model or its provider.
 
 **Trace store.** With `DUST_TRACE_URL` set to the address of MLflow, each trace also goes there, as one OpenTelemetry span over HTTP (`POST <url>/v1/traces`, JSON, header `x-mlflow-experiment-id` from `DUST_TRACE_EXPERIMENT`, default `0`), with a bearer token read from `DUST_TRACE_TOKEN_FILE` if set. The span holds the trace line as it is, so the list above still decides what is in it. A question only puts its trace into a queue of 200 and never waits: a full queue drops the new trace, and a slow (5 seconds), stopped or refusing MLflow loses it; both are counted and logged. Without `DUST_TRACE_URL` traces go to the log only. Not yet run against the MLflow of OpenShift AI, and the network policy of the advisor does not let it reach MLflow yet: its address is known only on a cluster.
 
@@ -101,10 +101,12 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 
 `AnswerCheck` reads the text of the model before anybody sees it. The model writes `{{e12}}` where a value belongs, and the backend puts in the value, its rounding and its unit. The text is refused when it
 
-- holds a digit, a number word, a unit or a sign of arithmetic of its own. Flight names of the schedule and list marks may stay
+- holds a digit, a number word, a unit or a sign of arithmetic of its own. Flight and aircraft names of the sample and list marks may stay
 - cites nothing, something unknown or a missing value
-- uses a value about another flight or airport than the sentence is about. A sentence that names none is about the only one named before. With several flights in one sentence, a value belongs to the last one named before it. One value or level for two flights at once is refused
+- uses a value about another flight, airport or aircraft than the sentence is about. The dust of an aircraft may be told of the flight it flies; a flight named with an aircraft that does not fly it is refused. A sentence that names none is about the only one named before. With several flights in one sentence, a value belongs to the last one named before it. One value or level for two flights at once is refused
 - says "below" or "not below the sample minimum" where no tool result says so for that value, or compares in any other way
+- says "over" or "not over the sample limit" where no tool result says so for that aircraft, or speaks of an alert, or of none, where the alert of that airport says something else
+- speaks of wind shear, of inspections, checks or maintenance, or of an aircraft as airworthy, unairworthy or grounded
 - gives a level that the flight does not have, or calls a flight safe or cleared.
 
 Before that, every tool result is checked against `contracts/advisor.schema.json`: its form, its snapshot, and for each value the source with its forecast time and rule version. A result that fails is refused with HTTP 502, for the screen as well.

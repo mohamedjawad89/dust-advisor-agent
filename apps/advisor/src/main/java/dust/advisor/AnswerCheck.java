@@ -17,8 +17,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 /**
  * "Numbers matched to tool results": a limited check of a model's text. The model writes a reference such as {{e12}} where a
- * value belongs, and this puts the value in. It refuses numbers of the model's own, values of another flight or airport, and
- * comparisons that no tool result states. It works on words, not on meaning: a wrong explanation with the right values passes.
+ * value belongs, and this puts the value in. It refuses numbers of the model's own, values of another flight, airport or
+ * aircraft, and comparisons and alerts that no tool result states. It works on words, not on meaning: a wrong explanation with the right values passes.
  */
 final class AnswerCheck {
     /** Text of the model, or a value with the id of its evidence. */
@@ -45,7 +45,7 @@ final class AnswerCheck {
         }
     }
 
-    private record Ends(String from, String to) {
+    private record Ends(String from, String to, String aircraft) {
         boolean has(String airport) {
             return airport.equals(from) || airport.equals(to);
         }
@@ -55,11 +55,14 @@ final class AnswerCheck {
     private static final Pattern REFERENCE = Pattern.compile("\\{\\{(e[1-9]\\d{0,3})}}");
     private static final Pattern LIST_MARK = Pattern.compile("^\\s*(\\d{1,2})[.)]\\s+");
     private static final Pattern FLIGHT = Pattern.compile("\\bSND \\d{3}\\b");
+    private static final Pattern AIRCRAFT = Pattern.compile("\\b[Aa]ircraft (\\d\\d)\\b");
     private static final Pattern NUMBER = words("(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
             + "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|dozen)+s?|half|halves|quarters?|second|thirds?|"
             + "(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf|hundred|thousand)ths?|twice|thrice|doubled?|doubles|tripled?|triples|couple|noon|midday|midnight");
-    private static final Pattern UNIT = words("km|kms|kilomet(?:er|re)s?|met(?:er|re)s?|miles?|feet|foot|knots?|kts?|mph|kph|minutes?|mins?|hours?|hrs?|per ?cent|percentage");
+    private static final Pattern UNIT = words("km|kms|kilomet(?:er|re)s?|met(?:er|re)s?|miles?|feet|foot|knots?|kts?|mph|kph|minutes?|mins?|hours?|hrs?|per ?cent|percentage|units?");
     private static final Pattern VERDICT = words("(?:un)?safe(?:ly|r|st|ty)?|cleared|clear to|clearance|airworthy|approved?|authori[sz]ed|permitted|guaranteed?|risk-free|no risk|without risk");
+    /** Words of airport warning systems, of maintenance and of airworthiness. This sample is none of them. */
+    private static final Pattern NOT_OURS = words("(?:wind[ -]?shears?|(?:un)?airworth(?:y|iness)|grounded|borescop\\w*|(?:re-?)?inspect\\w*|maintenance|(?:engine|probe|sensor|pitot|dust|safety) checks?|checks? (?:is |are )?due|due (?:for )?(?:a |an )?checks?)(?:'s)?");
     private static final Pattern ARITHMETIC = words("plus|minus|sum|total|difference|average|multiplied|divided|adds? up|added");
     /** Comparisons that no field of any tool states. */
     private static final Pattern COMPARES = words("than|earlier|sooner|longer|shorter|higher|lower|greater|fewer|bigger|smaller|larger|better|worse|stronger|weaker|best|most(?:ly)?|main(?:ly)?|biggest|largest|"
@@ -67,19 +70,27 @@ final class AnswerCheck {
     private static final Pattern LIMIT = words("below|above|beneath|less|more|at least|exceed(?:s|ed|ing)?");
     private static final Pattern NOT_BELOW = words("not|never|no longer|cannot|nor|neither|without|above|over|at least|exceed(?:s|ed|ing)?|\\w+n't");
     private static final Pattern BELOW = words("below|under|beneath|less than|lower than");
+    private static final Pattern ALERT = words("alerts?");
+    private static final Pattern NONE = words("no|not|never|no longer|cannot|nor|neither|without|\\w+n't");
+    private static final Pattern DUST_LIMIT = words("limits?");
+    private static final Pattern OVER = words("over|above|beyond|past|pass(?:es|ed)?|exceed(?:s|ed|ing)?|more than|reach(?:es|ed)?");
+    private static final Pattern WITHIN = words("within|under|below|beneath|less than|inside");
+    private static final Pattern NEAR = words("near(?:s|ed|ing|ly)?|close|closing|almost|approach(?:es|ed|ing)?|nowhere|soon|will|at");
     private static final Pattern EXTREME = words("lowest|highest|worst|peaks?|minimal|maximum|maximal");
     private static final Pattern LEVEL = words("red|amber|green");
     private static final Pattern DEFINED = words("(?:red|amber|green) (?:means|stands for)");
     /** From one name to the next with nothing in between but words that join them. */
-    private static final Pattern JOINED = Pattern.compile("(?i)(?:SND \\d{3}|\\{\\{e\\d+}}|\\w+)(?:[\\s,(/&-]|\\)|\\b(?:and|or|nor|both|like|with|as well as|also)\\b)*");
+    private static final Pattern JOINED = Pattern.compile("(?i)(?:SND \\d{3}|aircraft \\d\\d|\\{\\{e\\d+}}|\\w+)(?:[\\s,(/&-]|\\)|\\b(?:and|or|nor|both|like|with|as well as|also)\\b)*");
 
     private final Map<String, Ends> flights = new HashMap<>();
     private final Map<String, Pattern> airports = new TreeMap<>();
+    private final Set<String> aircraft = new LinkedHashSet<>();
 
     AnswerCheck(Scenario scenario) {
         for (JsonNode f : scenario.raw().path("flights")) {
-            flights.put(f.path("flight").asText(), new Ends(f.path("from").asText(), f.path("to").asText()));
+            flights.put(f.path("flight").asText(), new Ends(f.path("from").asText(), f.path("to").asText(), f.path("aircraft").asText()));
         }
+        scenario.raw().path("aircraft").forEach(a -> aircraft.add(a.path("aircraft").asText()));
         for (JsonNode a : scenario.raw().path("airports")) {
             String code = a.path("code").asText();
             airports.put(code, Pattern.compile("\\b(?:" + Pattern.quote(code) + "|(?i:" + Pattern.quote(a.path("name").asText()) + "))\\b"));
@@ -99,11 +110,11 @@ final class AnswerCheck {
         }
     }
 
-    /** One pass over one answer. A sentence that names no flight or airport is about the one named last. */
+    /** One pass over one answer. A sentence that names no flight, airport or aircraft is about the one named last. */
     private final class Reading {
         private final Map<String, Evidence> evidence;
         private final List<Part> parts = new ArrayList<>();
-        private Set<String> lastFlights = Set.of(), lastAirports = Set.of();
+        private Set<String> lastFlights = Set.of(), lastAirports = Set.of(), lastAircraft = Set.of();
         private boolean cites;
 
         Reading(Map<String, Evidence> evidence) {
@@ -144,8 +155,8 @@ final class AnswerCheck {
         }
 
         private void sentence(String s) throws Problem {
-            // where each flight, airport and value stands
-            TreeMap<Integer, String> flightAt = new TreeMap<>(), airportAt = new TreeMap<>();
+            // where each flight, airport, aircraft and value stands
+            TreeMap<Integer, String> flightAt = new TreeMap<>(), airportAt = new TreeMap<>(), aircraftAt = new TreeMap<>();
             TreeMap<Integer, Evidence> valueAt = new TreeMap<>();
             Matcher m = REFERENCE.matcher(s);
             int from = 0;
@@ -177,6 +188,16 @@ final class AnswerCheck {
                 flightAt.put(m.start(), m.group());
             }
             words = blank(words, FLIGHT);
+            m = AIRCRAFT.matcher(words);
+            while (m.find()) {
+                String name = "Aircraft " + m.group(1);
+                if (!aircraft.contains(name)) {
+                    throw new Problem("unknown_aircraft", "there is no " + name + " in the sample");
+                }
+                aircraftAt.put(m.start(), name);
+            }
+            words = blank(words, AIRCRAFT);
+            Set<String> written = Set.copyOf(aircraftAt.values());
             for (Map.Entry<String, Pattern> a : airports.entrySet()) {
                 m = a.getValue().matcher(words);
                 while (m.find()) {
@@ -187,14 +208,20 @@ final class AnswerCheck {
                 if (e.is("alternate") && e.airport() != null) {
                     airportAt.put(at, e.airport());   // its text is the name of an airport
                 }
+                if (e.is("aircraft")) {
+                    aircraftAt.put(at, e.text());
+                }
             });
             ownWords(words, s, values);
 
             Set<String> named = new LinkedHashSet<>(flightAt.values()), places = new LinkedHashSet<>(airportAt.values());
-            Set<String> about = named.isEmpty() ? lastFlights : named;
+            Set<String> about = !named.isEmpty() ? named : written.isEmpty() ? lastFlights : Set.of();   // "Aircraft 05 is red" is not about the flight before
+            if (!named.isEmpty() && written.stream().anyMatch(a -> named.stream().noneMatch(f -> flights.get(f).aircraft().equals(a)))) {
+                throw new Problem("other_aircraft", "a sentence about a flight names an aircraft that does not fly it");
+            }
             for (String place : named.isEmpty() ? Set.<String>of() : places) {
                 if (named.stream().noneMatch(f -> flights.get(f).has(place))
-                        && values.stream().noneMatch(e -> e.is("alternate", "alternate_visibility") && named.contains(e.subject()) && place.equals(e.airport()))) {
+                        && values.stream().noneMatch(e -> e.field().startsWith("alternate") && named.contains(e.subject()) && place.equals(e.airport()))) {
                     throw new Problem("other_airport", "a sentence about a flight names " + place + ", which is not its departure or arrival airport. For its alternate, cite the alternate");
                 }
             }
@@ -208,7 +235,14 @@ final class AnswerCheck {
                     if (e.airport() != null && !places.isEmpty() && !places.contains(e.airport())) {
                         throw new Problem("other_airport", "{{" + e.id() + "}} was read at " + e.airport() + ", and the sentence names another airport");
                     }
+                } else if (e.subjectType().equals("aircraft")) {
+                    if (!e.subject().equals(aircraftOf(aircraftAt, flightAt, v.getKey(), s))) {
+                        throw new Problem("other_subject", "{{" + e.id() + "}} is about " + e.subject() + ". Name that aircraft, or the flight it flies, before the value, in the same sentence or as the only one of the sentence before");
+                    }
                 } else if (e.subjectType().equals("airport")) {
+                    if (!written.isEmpty() && named.isEmpty()) {
+                        throw new Problem("other_subject", "a sentence about an aircraft uses {{" + e.id() + "}}, which is about an airport. Make a sentence of its own for the airport");
+                    }
                     if (!e.subject().equals(owner(airportAt, v.getKey(), where, s))) {
                         throw new Problem("other_subject", "{{" + e.id() + "}} is about " + e.subject() + ". Name that airport before the value, in the same sentence or as the only airport of the one before");
                     }
@@ -218,10 +252,16 @@ final class AnswerCheck {
                 }
             }
             levels(words, flightAt, about, values, s);
+            limit(words, values, aircraftAt, flightAt, s);
+            alert(words, values, airportAt, where, s);
             minimum(words, values, about, where);
             if (!named.isEmpty()) {
                 lastFlights = named;
                 lastAirports = places;
+                lastAircraft = Set.copyOf(aircraftAt.values());
+            } else if (!written.isEmpty()) {
+                lastFlights = lastAirports = Set.of();
+                lastAircraft = written;
             } else if (!places.isEmpty()) {
                 lastAirports = places;
             }
@@ -244,6 +284,53 @@ final class AnswerCheck {
             return candidates.size() == 1 ? candidates.iterator().next() : null;
         }
 
+        /** The aircraft that a value or word at this place is about: one that the sentence names, else that of the flight, else the one of the sentence before. */
+        private String aircraftOf(TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, int at, String s) {
+            if (!aircraftAt.isEmpty()) {
+                return owner(aircraftAt, at, new LinkedHashSet<>(aircraftAt.values()), s);
+            }
+            if (flightAt.isEmpty() && !lastAircraft.isEmpty()) {
+                return owner(aircraftAt, at, lastAircraft, s);
+            }
+            String flight = owner(flightAt, at, flightAt.isEmpty() ? lastFlights : new LinkedHashSet<>(flightAt.values()), s);
+            return flight == null ? null : flights.get(flight).aircraft();
+        }
+
+        /** "Over the sample limit" and its opposite, about the dust of one aircraft: a tool result has to say so. */
+        private void limit(String words, Collection<Evidence> values, TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, String s) throws Problem {
+            Matcher m = DUST_LIMIT.matcher(words);
+            if (!m.find()) {
+                return;
+            }
+            boolean over = OVER.matcher(words).find(), within = WITHIN.matcher(words).find(), none = NONE.matcher(words).find();
+            if (!over && !within && !none && !NEAR.matcher(words).find()) {
+                return;   // names the limit and compares nothing
+            }
+            if (aircraftAt.isEmpty() && !words.matches("(?is).*\\b(?:sample|dust) limits?\\b.*") || values.stream().anyMatch(e -> !e.subjectType().equals("aircraft") && !e.is("aircraft"))) {
+                throw new Problem("limit", "it compares something other than the dust of an aircraft with the sample limit");
+            }
+            String about = aircraftOf(aircraftAt, flightAt, m.start(), s);
+            if (over == within || within && none) {
+                throw new Problem("limit", "say over or not over the sample limit, or leave the comparison out");
+            }
+            if (about == null || find(f -> f.is("over_sample_limit") && f.text() != null && f.subject().equals(about) && f.isTrue() == (over && !none)).isEmpty()) {
+                throw new Problem("limit", "no tool result states this about the sample limit for one aircraft. Name the aircraft and make a sentence of its own for it");
+            }
+        }
+
+        /** That there is an alert for an airport, or none: the alert of that airport has to say so. */
+        private void alert(String words, Collection<Evidence> values, TreeMap<Integer, String> airportAt, Set<String> where, String s) throws Problem {
+            Matcher m = ALERT.matcher(words);
+            if (!m.find() || airportAt.isEmpty() && values.stream().anyMatch(e -> e.subjectType().equals("manual"))) {
+                return;   // the second: what an alert means
+            }
+            boolean none = NONE.matcher(words).find();
+            String airport = owner(airportAt, m.start(), where, s);
+            if (find(f -> f.is("alert") && f.text() != null && f.subject().equals(airport) && f.isTrue() != none).isEmpty()) {
+                throw new Problem("alert", "no tool result states this about an alert for one airport. Name the airport and make a sentence of its own for it");
+            }
+        }
+
         /** What the model may not write itself, whatever it cites. */
         private void ownWords(String words, String s, Collection<Evidence> values) throws Problem {
             if (words.matches(".*\\d.*") || NUMBER.matcher(words).find()) {
@@ -258,6 +345,9 @@ final class AnswerCheck {
             if (VERDICT.matcher(words).find()) {
                 throw new Problem("verdict", "it judges safety or gives a clearance. The dispatcher decides");
             }
+            if (NOT_OURS.matcher(words).find()) {
+                throw new Problem("not_ours", "it speaks of wind shear, of inspections or of the state of an aircraft. The sample has only a gust front alert and a sample dust limit");
+            }
             if (Pattern.compile("(?i)\\b(?:about|around|nearly|almost|roughly|approximately|over|under|above|below|beyond|only|until past|negative)\\s+\\{\\{").matcher(s).find()) {
                 throw new Problem("changed_value", "a word before a reference changes its value. Give the value as it is");
             }
@@ -267,7 +357,7 @@ final class AnswerCheck {
             if (words.matches("(?is).*\\blater\\b.*") && values.stream().noneMatch(e -> e.is("delay", "new_departure", "new_arrival"))) {
                 throw new Problem("later", "later needs the delay or the new times in the same sentence");
             }
-            if (EXTREME.matcher(words).find() && values.stream().noneMatch(e -> e.field().startsWith("lowest_") || e.field().startsWith("highest_") || e.field().startsWith("worst_end"))) {
+            if (EXTREME.matcher(words).find() && values.stream().noneMatch(e -> e.field().startsWith("lowest_") || e.field().startsWith("highest_") || e.is("alternate_lowest_visibility_3h") || e.field().startsWith("worst_end"))) {
                 throw new Problem("extreme", "lowest, highest and worst need a value that says so in the same sentence");
             }
         }
@@ -288,7 +378,7 @@ final class AnswerCheck {
         /** "Below the sample minimum" and its opposite: a tool result has to say so for exactly the values of the sentence. */
         private void minimum(String words, Collection<Evidence> values, Set<String> about, Set<String> where) throws Problem {
             if (!words.matches("(?is).*\\bminimum\\b.*")) {
-                if (LIMIT.matcher(words).find()) {
+                if (LIMIT.matcher(words).find() && !DUST_LIMIT.matcher(words).find()) {   // limit() has looked at the dust limit
                     throw new Problem("limit", "it compares with something other than the sample minimum");
                 }
                 return;
@@ -305,7 +395,7 @@ final class AnswerCheck {
                     states.addAll(find(f -> f.is("goes_below_sample_minimum") && f.subject().equals(e.subject())));
                 } else if (e.unit().equals("km") || e.unit().equals("flag")) {
                     asked = true;
-                    List<Evidence> own = e.unit().equals("flag") ? List.of(e) : find(f -> flagOf(f, e));
+                    List<Evidence> own = minimumFlag(e) ? List.of(e) : find(f -> flagOf(f, e));
                     if (own.isEmpty()) {
                         throw new Problem("minimum_not_stated", "no tool result says whether {{" + e.id() + "}} is below the sample minimum");
                     }
@@ -313,7 +403,7 @@ final class AnswerCheck {
                 }
             }
             if (!asked) {
-                states = find(f -> f.unit().equals("flag") && f.text() != null
+                states = find(f -> minimumFlag(f) && f.text() != null
                         && (f.subjectType().equals("flight") ? about.size() == 1 && about.contains(f.subject()) && (where.isEmpty() || where.contains(f.airport())) : where.size() == 1 && where.contains(f.subject())));
             }
             if (states.isEmpty() || states.stream().anyMatch(f -> f.text() == null || f.isTrue() == opposite)) {
@@ -321,14 +411,21 @@ final class AnswerCheck {
             }
         }
 
+        private boolean minimumFlag(Evidence e) {
+            return e.unit().equals("flag") && e.field().contains("below_sample_minimum");
+        }
+
         private boolean flagOf(Evidence flag, Evidence value) {
-            if (!flag.unit().equals("flag") || !flag.subject().equals(value.subject())) {
+            if (!minimumFlag(flag) || !flag.subject().equals(value.subject())) {
                 return false;
             }
             if (value.is("lowest_visibility")) {
                 return flag.is("goes_below_sample_minimum");
             }
-            return !flag.is("goes_below_sample_minimum") && java.util.Objects.equals(flag.airport(), value.airport()) && value.validTime() != null && value.validTime().equals(flag.validTime());
+            if (value.is("alternate_lowest_visibility_3h")) {
+                return flag.is("alternate_below_sample_minimum_3h");
+            }
+            return !flag.is("goes_below_sample_minimum", "alternate_below_sample_minimum_3h") && java.util.Objects.equals(flag.airport(), value.airport()) && value.validTime() != null && value.validTime().equals(flag.validTime());
         }
 
         private List<Evidence> find(Predicate<Evidence> which) {

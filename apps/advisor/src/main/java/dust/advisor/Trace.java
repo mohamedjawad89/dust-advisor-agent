@@ -11,7 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
  * What happened during one question, step by step. A model can repeat the question, or a name in it, wherever it writes. So
- * only what is listed here gets in: the snapshot, names of our tools and of the sample flights and airports, ids of evidence,
+ * only what is listed here gets in: the snapshot, names of our tools and of the sample flights, airports and aircraft, ids of evidence,
  * fixed words, our names of the models, and times. Never text of a person, a model or a provider. Times are milliseconds
  * from the start.
  */
@@ -22,11 +22,12 @@ final class Trace {
 
     private final long begin = System.nanoTime(), wall = System.currentTimeMillis();
     private final List<Step> steps = new ArrayList<>();
-    private final Set<String> flights, airports;
+    private final Set<String> flights, airports, aircraft;
 
     Trace(Scenario scenario) {
         flights = Set.copyOf(scenario.flights());
         airports = Set.copyOf(scenario.airports());
+        aircraft = Set.copyOf(scenario.aircraft());
     }
 
     long now() {
@@ -38,11 +39,13 @@ final class Trace {
         add(kind, name, start, result, List.of(), List.of());
     }
 
-    /** A call that ran, so its name is one of our tools. Of the arguments only sample flights and airports are kept. */
+    /** A call that ran, so its name is one of our tools. Of the arguments only sample flights, airports and aircraft are kept. */
     void tool(String name, long start, JsonNode result, JsonNode arguments) {
         List<String> about = new ArrayList<>(), evidence = new ArrayList<>();
         keep(about, arguments.path("flight"), flights);
         keep(about, arguments.path("airport"), airports);
+        keep(about, arguments.path("aircraft_or_flight"), flights);
+        keep(about, arguments.path("aircraft_or_flight"), aircraft);
         arguments.path("airports").forEach(a -> keep(about, a, airports));
         result.path("evidence").forEach(e -> evidence.add(e.path("evidence_id").asText()));
         add("tool", name, start, result.path("status").asText(), about, evidence);

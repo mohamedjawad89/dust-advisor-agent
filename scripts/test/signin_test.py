@@ -114,7 +114,7 @@ class SignIn(unittest.TestCase):
 
     def test_who_gets_in(self):
         self.start()
-        posts = [("/api/ask", {"question": "x"}), ("/api/clock", {"session_epoch": 1, "time": "07:00"}), ("/api/reset", {"session_epoch": 1})]
+        posts = [("/api/ask", {"question": "x"}), ("/api/clock", {"session_epoch": 1, "time": "16:00"}), ("/api/reset", {"session_epoch": 1})]
         for path, body in [(p, None) for p in READS] + posts:
             for who, want in ((None, (401, "not_signed_in")), ("", (401, "not_signed_in")), ("eve", (403, "not_in_group")), ("ann" + AT, (403, "not_in_group")),
                               ("ann@example.com", (403, "not_in_group")), ("ANN", (403, "not_in_group")), ("bob", (403, "not_in_group")), ("system:serviceaccount:dust-app:tools", (403, "not_in_group"))):
@@ -183,13 +183,13 @@ class SignIn(unittest.TestCase):
         epoch, viewer, presenter = self.epoch(), "ann", "pat"
         for path in ("/api/reset", "/api/reset/", "/api//reset", "/api/./reset", "/api/ask/../reset", "/api/%72eset", "/api/reset;x=/api/ask", "/API/reset", "/api/reset?x=/api/ask", "/nothing"):
             self.assertEqual((403, "presenters_only"), self.ask(viewer, path, {"session_epoch": epoch}), path)
-        self.assertEqual((403, "presenters_only"), self.ask(viewer, "/api/clock", {"session_epoch": epoch, "time": "07:00"}))
+        self.assertEqual((403, "presenters_only"), self.ask(viewer, "/api/clock", {"session_epoch": epoch, "time": "16:00"}))
         for method in ("PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"):
             for path in ("/api/reset", "/api/ask"):
                 self.assertEqual((403, "presenters_only"), self.ask(viewer, path, method=method), method)
         self.assertEqual(epoch, self.epoch(), "nothing has changed")
         self.assertEqual((200, None), self.ask(viewer, "/api/ask", {"question": "Why is SND 214 red?"}))
-        self.assertEqual((200, None), self.ask(presenter, "/api/clock", {"session_epoch": epoch, "time": "07:00"}))
+        self.assertEqual((200, None), self.ask(presenter, "/api/clock", {"session_epoch": epoch, "time": "16:00"}))
         self.assertEqual((200, None), self.ask(presenter, "/api/reset", {"session_epoch": epoch}))
         self.assertGreater(self.epoch(), epoch)
 
@@ -206,7 +206,7 @@ class SignIn(unittest.TestCase):
         self.start()
         epoch, who = self.epoch(), "pat"
         for origin in (None, "null", "https://evil.example.com", "https://guide.dust.example.com", "http://dust.example.com", "https://dust.example.com:444", "https://dust.example.com.evil.net", "https://dust.example.com@evil.example.net", "https://dust.example.com/", "https://dust.example.com/x", "https://dust.example.com?x", "https://dust.example.com#x", "%%%"):
-            for path, body in (("/api/reset", {"session_epoch": epoch}), ("/api/clock", {"session_epoch": epoch, "time": "07:00"}), ("/api/ask", {"question": "x"})):
+            for path, body in (("/api/reset", {"session_epoch": epoch}), ("/api/clock", {"session_epoch": epoch, "time": "16:00"}), ("/api/ask", {"question": "x"})):
                 self.assertEqual((403, "other_site"), self.ask(who, path, body, origin=origin), origin)
         self.assertEqual((403, "other_site"), self.ask(who, "/api/reset", {"session_epoch": epoch}, headers=["Origin: https://evil.example.com"]))
         self.assertEqual(epoch, self.epoch())

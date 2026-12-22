@@ -66,7 +66,7 @@
        "index": 0,
        "message": {
         "role": "assistant",
-        "content": "SND 214 can use its alternate {{e6}}. Visibility there is forecast at {{e7}} when it would land, but falls to {{e8}} in the hours after, which is below the sample minimum. Its aircraft has {{e13}} so far. The dispatcher decides."
+        "content": "SND 214 can use its alternate {{e6}}. Visibility there is forecast at {{e7}} when it would land. It falls to {{e8}} in the time after, which is below the sample minimum. Its aircraft has {{e13}} so far. The dispatcher decides."
        },
        "finish_reason": "stop"
       }

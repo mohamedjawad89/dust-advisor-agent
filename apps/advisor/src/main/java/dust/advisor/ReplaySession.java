@@ -88,7 +88,10 @@ final class ReplaySession {
         try {
             if (hhmm != null && hhmm.length() == 5) {
                 OffsetDateTime t = scenario.from().with(LocalTime.parse(hhmm));
-                if (t.getMinute() % 15 == 0 && !t.isBefore(scenario.from()) && !t.isAfter(scenario.to())) {
+                if (t.isBefore(scenario.from())) {
+                    t = t.plusDays(1);   // the replay crosses midnight and is shorter than a day, so a time of day stands for one moment
+                }
+                if (t.getMinute() % 15 == 0 && !t.isAfter(scenario.to())) {
                     return t;
                 }
             }

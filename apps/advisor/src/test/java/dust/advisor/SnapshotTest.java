@@ -28,9 +28,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 class SnapshotTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SCENARIO = """
-            {"scenario_id": "s", "scenario_version": "1", "replay_from": "2026-04-15T06:00:00+03:00", "replay_to": "2026-04-15T18:00:00+03:00",
-             "forecast_issues": ["2026-04-15T06:00:00+03:00", "2026-04-15T09:00:00+03:00", "2026-04-15T12:00:00+03:00", "2026-04-15T15:00:00+03:00"],
-             "rule_versions": ["1.0", "1.1"], "flights": [{"flight": "SND 214"}], "airports": [{"code": "RUH"}, {"code": "JED"}]}""";
+            {"scenario_id": "s", "scenario_version": "2", "replay_from": "2015-04-01T15:00:00+03:00", "replay_to": "2015-04-02T06:00:00+03:00",
+             "forecast_issues": ["2015-04-01T15:00:00+03:00", "2015-04-01T18:00:00+03:00", "2015-04-01T21:00:00+03:00", "2015-04-02T00:00:00+03:00", "2015-04-02T03:00:00+03:00"],
+             "rule_versions": ["2.0", "2.1"], "flights": [{"flight": "SND 214"}], "airports": [{"code": "RUH"}, {"code": "JED"}], "aircraft": [{"aircraft": "Aircraft 01"}]}""";
 
     /** Answers every call with one value and the snapshot it was sent. The change is made on the result before it goes back. */
     static ToolServer tools(Consumer<ObjectNode> change) {
@@ -52,20 +52,23 @@ class SnapshotTest {
         };
     }
 
-    /** The first field of the tool, about the flight or airport asked for. */
+    /** The first field of the tool, about the flight, airport or aircraft asked for. */
     private static ObjectNode value(JsonNode q) {
         for (JsonNode t : Evidence.TOOLS) {
             if (t.get("name").equals(q.get("tool"))) {
-                JsonNode f = t.at("/fields/0"), a = q.get("arguments");
+                JsonNode f = t.at(q.get("tool").asText().equals("aircraft_exposure") ? "/fields/1" : "/fields/0"), a = q.get("arguments");
                 ObjectNode e = JSON.createObjectNode().put("evidence_id", "e" + q.get("first_evidence_id").intValue()).put("field", f.get("field").asText()).put("unit", f.get("unit").asText());
                 e.putNull("value").putNull("valid_time").put("missing_reason", "missing_input");
-                e.putObject("subject").put("type", f.get("subject").asText()).put("id", a.has("flight") ? a.get("flight").asText() : a.has("airport") ? a.get("airport").asText() : a.at("/airports/0").asText());
+                e.putObject("subject").put("type", f.get("subject").asText()).put("id", a.has("flight") ? a.get("flight").asText() : a.has("airport") ? a.get("airport").asText() : a.has("aircraft_or_flight") ? a.get("aircraft_or_flight").asText() : a.at("/airports/0").asText());
                 ObjectNode source = e.putObject("source").put("type", f.get("source").asText());
                 if (List.of("forecast", "rule").contains(f.get("source").asText())) {
                     source.set("issue", q.at("/snapshot/forecast_issue"));
                 }
                 if (f.get("source").asText().equals("rule")) {
                     source.set("rule_version", q.at("/snapshot/rule_version"));
+                }
+                if (f.get("source").asText().equals("sample_rule")) {
+                    source.put("rule", q.get("tool").asText().equals("aircraft_exposure") ? "exposure-1.0" : "gust-front-1.0").set("issue", q.at("/snapshot/forecast_issue"));
                 }
                 return f.has("airport") ? e.put("airport", "RUH") : e;
             }
@@ -78,34 +81,40 @@ class SnapshotTest {
     });
 
     private static Advisor advisor(ToolServer t) {
-        return new Advisor(JSON, t, "1.0", null, null, null);
+        return new Advisor(JSON, t, "2.0", null, null, null);
     }
 
     @Test
     void theClockRunsForwardInQuarterHours() {
         ReplaySession s = advisor(GOOD).session();
         long epoch = s.state().epoch();
-        s.moveTo(epoch, "09:00");
-        assertEquals("As of 09:00, forecast issued 09:00, rule v1.0", s.freeze().asOf());
-        s.moveTo(epoch, "11:45");
-        assertEquals("2026-04-15T09:00:00+03:00", s.freeze().forecastIssue());
-        s.moveTo(epoch, "11:45");                                               // a second click changes nothing
-        assertEquals("earlier_time", assertThrows(Refused.class, () -> s.moveTo(epoch, "11:30")).code);
-        for (String wrong : new String[] {"11:50", "05:45", "18:15", "24:00", "9:00", "noon!", "", null}) {
+        s.moveTo(epoch, "18:00");
+        assertEquals("As of 18:00, forecast issued 18:00, rule v2.0", s.freeze().asOf());
+        s.moveTo(epoch, "20:45");
+        assertEquals("2015-04-01T18:00:00+03:00", s.freeze().forecastIssue());
+        s.moveTo(epoch, "20:45");                                               // a second click changes nothing
+        assertEquals("earlier_time", assertThrows(Refused.class, () -> s.moveTo(epoch, "20:30")).code);
+        for (String wrong : new String[] {"20:50", "14:45", "06:15", "24:00", "9:00", "noon!", "", null}) {
             assertEquals(400, assertThrows(Refused.class, () -> s.moveTo(epoch, wrong)).status, "" + wrong);
         }
-        assertEquals("2026-04-15T11:45:00+03:00", s.freeze().replayTime());
+        assertEquals("2015-04-01T20:45:00+03:00", s.freeze().replayTime());
+        s.moveTo(epoch, "00:15");                                               // past midnight is later, not earlier
+        assertEquals("2015-04-02T00:15:00+03:00", s.freeze().replayTime());
+        assertEquals("As of 00:15, forecast issued 00:00, rule v2.0", s.freeze().asOf());
+        assertEquals("earlier_time", assertThrows(Refused.class, () -> s.moveTo(epoch, "23:45")).code);
+        s.moveTo(epoch, "06:00");
+        assertEquals("2015-04-02T06:00:00+03:00", s.freeze().replayTime());
     }
 
     @Test
     void aResetStartsANewEpochAndALateClickDoesNotMoveIt() {
         ReplaySession s = advisor(GOOD).session();
         long before = s.state().epoch();
-        s.moveTo(before, "11:00");
+        s.moveTo(before, "20:00");
         assertEquals(before + 1, s.reset(before).epoch());
         assertEquals("stale_session", assertThrows(Refused.class, () -> s.reset(before)).code, "a second click");
-        assertEquals("stale_session", assertThrows(Refused.class, () -> s.moveTo(before, "11:15")).code);
-        assertEquals("2026-04-15T06:00:00+03:00", s.freeze().replayTime());
+        assertEquals("stale_session", assertThrows(Refused.class, () -> s.moveTo(before, "20:15")).code);
+        assertEquals("2015-04-01T15:00:00+03:00", s.freeze().replayTime());
     }
 
     @Test
@@ -120,14 +129,14 @@ class SnapshotTest {
     void anAnswerKeepsItsSnapshotWhenTheClockMoves() {
         Advisor a = advisor(GOOD);
         ReplaySession s = a.session();
-        s.moveTo(s.state().epoch(), "11:00");
+        s.moveTo(s.state().epoch(), "20:00");
         Answer answer = new Answer(JSON, s, GOOD, s.freeze());
         answer.call("flight_risk_score", FLIGHT);
-        s.moveTo(s.state().epoch(), "12:00");
+        s.moveTo(s.state().epoch(), "21:00");
         answer.call("flight_options", FLIGHT);
         ArrayNode calls = answer.finish();
-        assertEquals(Set.of("2026-04-15T11:00:00+03:00 2026-04-15T09:00:00+03:00"), moments(calls));
-        assertEquals("As of 11:00, forecast issued 09:00, rule v1.0", answer.snapshot().asOf());
+        assertEquals(Set.of("2015-04-01T20:00:00+03:00 2015-04-01T18:00:00+03:00"), moments(calls));
+        assertEquals("As of 20:00, forecast issued 18:00, rule v2.0", answer.snapshot().asOf());
         assertEquals("e2", calls.at("/1/result/evidence/0/evidence_id").textValue());
     }
 
@@ -143,9 +152,9 @@ class SnapshotTest {
     @Test
     void aResultOfAnotherSnapshotToolOrNumberIsRefused() {
         List<Consumer<ObjectNode>> wrong = List.of(
-                r -> ((ObjectNode) r.get("snapshot")).put("replay_time", "2026-04-15T06:15:00+03:00"),
-                r -> ((ObjectNode) r.get("snapshot")).put("forecast_issue", "2026-04-15T09:00:00+03:00"),
-                r -> ((ObjectNode) r.get("snapshot")).put("rule_version", "1.1"),
+                r -> ((ObjectNode) r.get("snapshot")).put("replay_time", "2015-04-01T15:15:00+03:00"),
+                r -> ((ObjectNode) r.get("snapshot")).put("forecast_issue", "2015-04-01T18:00:00+03:00"),
+                r -> ((ObjectNode) r.get("snapshot")).put("rule_version", "2.1"),
                 r -> ((ObjectNode) r.get("snapshot")).put("session_epoch", 7),
                 r -> ((ObjectNode) r.get("snapshot")).put("request_id", "of someone else"),
                 r -> r.remove("snapshot"),
@@ -163,11 +172,11 @@ class SnapshotTest {
     @Test
     void aFixedViewDoesNotFollowOrMoveTheClock() {
         Advisor a = advisor(GOOD);
-        ObjectNode view = a.view("11:00", "1.1");
-        assertEquals("As of 11:00, forecast issued 09:00, rule v1.1", view.get("as_of").textValue());
+        ObjectNode view = a.view("20:00", "2.1");
+        assertEquals("As of 20:00, forecast issued 18:00, rule v2.1", view.get("as_of").textValue());
         assertTrue(view.get("fixed").booleanValue());
-        assertEquals("As of 06:00, forecast issued 06:00, rule v1.0", a.view(null, null).get("as_of").textValue());
-        assertEquals(400, assertThrows(Refused.class, () -> a.view("11:00", "9.9")).status);
+        assertEquals("As of 15:00, forecast issued 15:00, rule v2.0", a.view(null, null).get("as_of").textValue());
+        assertEquals(400, assertThrows(Refused.class, () -> a.view("20:00", "9.9")).status);
     }
 
     /** Two viewers ask all the time while the presenter moves the clock and resets. */
@@ -202,12 +211,12 @@ class SnapshotTest {
             Future<?> presenter = pool.submit(() -> {
                 ReplaySession s = a.session();
                 for (int i = 0; !viewers.stream().allMatch(Future::isDone); i++) {
-                    if (i % 49 == 48) {
+                    if (i % 61 == 60) {
                         s.reset(s.state().epoch());
                     } else {
-                        s.moveTo(s.state().epoch(), "%02d:%02d".formatted(6 + (i % 49 + 1) / 4, (i % 49 + 1) % 4 * 15));
+                        s.moveTo(s.state().epoch(), "%02d:%02d".formatted((15 + (i % 61 + 1) / 4) % 24, (i % 61 + 1) % 4 * 15));
                     }
-                    Thread.yield();
+                    java.util.concurrent.locks.LockSupport.parkNanos(100_000);   // so that some views end between two resets
                 }
             });
             for (Future<int[]> v : viewers) {

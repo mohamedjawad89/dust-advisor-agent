@@ -21,11 +21,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 final class Recorded {
     /** calls: tool and arguments, in the order of the recording, so that the references fit. */
     record Entry(String question, String scenarioVersion, String replayTime, String ruleVersion, String model, String modelInReply, JsonNode calls, String text) {
-        boolean namesItsFlights() {
+        boolean namesItsSubjects() {
             for (JsonNode c : calls) {
-                JsonNode flight = c.path("arguments").path("flight");
-                if (flight.isTextual() && !question.contains(flight.textValue())) {
-                    return false;
+                for (String about : List.of("flight", "aircraft_or_flight")) {
+                    JsonNode one = c.path("arguments").path(about);
+                    if (one.isTextual() && !question.contains(one.textValue())) {
+                        return false;
+                    }
                 }
             }
             return true;
@@ -56,11 +58,11 @@ final class Recorded {
 
     /**
      * The recording for this question at this moment, or null. All four must be the same: question, scenario version, replay
-     * time and rule version. With a selected flight the question must also name every flight that the recording looks at:
+     * time and rule version. With a selected flight the question must also name every flight and aircraft that the recording looks at:
      * "this flight" would be another one each time.
      */
     private Entry find(String question, String flight, Snapshot s) {
-        return entries.stream().filter(e -> (flight == null || e.namesItsFlights()) && e.question.equals(question.strip()) && e.scenarioVersion.equals(s.scenarioVersion()) && e.replayTime.equals(s.replayTime())
+        return entries.stream().filter(e -> (flight == null || e.namesItsSubjects()) && e.question.equals(question.strip()) && e.scenarioVersion.equals(s.scenarioVersion()) && e.replayTime.equals(s.replayTime())
                 && e.ruleVersion.equals(s.ruleVersion())).findFirst().orElse(null);
     }
 
