@@ -2,7 +2,8 @@
 is not offered, refuses the key, calls no tool or a wrong one, writes its own numbers, or redirects; that it reads only
 install.env, refuses a file others can read, and never prints a key, an address or reply text.
 Run: scripts/test/model-check-test.sh"""
-import json, os, pathlib, shutil, subprocess, sys, tempfile, unittest
+import importlib.util, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/test/model-kit"))
@@ -12,6 +13,8 @@ from fake_endpoint import MODELS  # noqa: E402
 QUESTION = "Why is SND 214 red?"
 ANSWER = "SND 214 is {{e4}}, with a score of {{e3}}."
 MARK = "reply-text-that-must-not-show"
+# In one place: a traceback shows the lines of a test, and model-check-test.sh withholds all output that holds a key.
+FROM_ENVIRONMENT, OTHER_KEY = (fake_endpoint.KEY_START + n for n in ("from-the-environment", "x"))
 
 
 # The kit answers chat requests only. The check also asks for the model list: serve it here, with the same key rules.
@@ -98,12 +101,12 @@ class ModelCheck(unittest.TestCase):
             path.write_text("# test\nREPO_REVISION=main\n" + "".join("%s=%s\n" % x for x in env.items()))
             path.chmod(mode)
             # the environment holds other values on purpose: only install.env counts
-            run_env = dict(os.environ, SSL_CERT_FILE=kit.cert, **provider(key="kit-synthetic-key-from-the-environment",
+            run_env = dict(os.environ, SSL_CERT_FILE=kit.cert, **provider(key=FROM_ENVIRONMENT,
                                                                           endpoint="https://127.0.0.1:9/v1", model="from-the-environment"))
             r = subprocess.run(["bash", str(self.root / "scripts/model-check.sh"), *args], env=run_env, capture_output=True, text=True, timeout=120)
             out = r.stdout + r.stderr
-            for k in list(kit.keys.values()) + ["kit-synthetic-key-"]:
-                self.assertNotIn(k, out, "a key was printed")
+            for k in list(kit.keys.values()) + [fake_endpoint.KEY_START]:
+                self.assertFalse(k in out, "a key was printed")
             for word in [v for k, v in env.items() if k.endswith("ENDPOINT") and v] + ["127.0.0.1", MARK, "with a score of", "Incorrect API key", "kit_unexpected_request"]:
                 self.assertNotIn(word, out)
             for e in kit.log():
@@ -188,7 +191,7 @@ class ModelCheck(unittest.TestCase):
         self.assertEqual([], log, "nothing is sent")
 
     def test_only_https_and_no_arguments(self):
-        rc, out, log = self.run_check(case([]), settings=provider(endpoint="http://model.example.test/v1", key="kit-synthetic-key-x", model="m"))
+        rc, out, log = self.run_check(case([]), settings=provider(endpoint="http://model.example.test/v1", key=OTHER_KEY, model="m"))
         self.assertEqual((2, []), (rc, log))
         self.assertIn("must look like https://host/v1", out)
         rc, out, log = self.run_check(case([]), args=("--key", "x"))
@@ -210,6 +213,132 @@ class ModelCheck(unittest.TestCase):
     def test_a_query_in_the_address_is_refused(self):
         rc, _, log = self.run_check(case([]), settings=provider(endpoint="https://model.example.test/v1?key=x", key="k", model="m"))
         self.assertEqual((2, []), (rc, log))
+
+    def test_replies_of_another_form(self):
+        """Any JSON may come back, with any status: a fixed failure, and the second model is still checked."""
+        fine = answer(MODELS["primary"])["body"]
+        odd = [fine["choices"][0], [MARK], [[MARK]], MARK, 7, True, None, {}, {"choices": MARK}, {"choices": [MARK]}, {"choices": [{"message": [MARK]}]},
+               {"choices": [{"message": {"content": [MARK]}}]}, {"choices": [{"message": {"tool_calls": {"a": MARK}}}]},
+               {"choices": [{"message": {"tool_calls": [MARK]}}]}, {"choices": [{"message": {"tool_calls": 7}}]}]
+        for status in (200, 500):
+            for body in odd:
+                with self.subTest(status=status, body=body):
+                    rc, out, _ = self.run_check(case([{"status": status, "body": body}], good(MODELS["fallback"]), shared=False))
+                    self.assertEqual(1, rc, out)
+                    self.assertNotIn("Traceback", out)
+                    self.assertIn("tool call: no, arguments as the contract: no, usage: no, HTTP %d" % status, out)
+                    self.assertEqual(status == 200, "does not have the agreed form" in out)
+                    self.assertEqual((1, 1), (out.count("result: fail"), out.count("result: pass")), out)
+
+    def test_usage_of_another_form(self):
+        for usage in (MARK, [MARK], 7, None, {"total_tokens": MARK}, {"total_tokens": True}):
+            with self.subTest(usage=usage):
+                first = call(MODELS["primary"])
+                first["body"]["usage"] = usage
+                rc, out, _ = self.run_check(case([first, answer(MODELS["primary"])], good(MODELS["fallback"]), shared=False))
+                self.assertEqual(0, rc, out)
+                self.assertIn("tool call: yes, arguments as the contract: yes, usage: no, HTTP 200", out)
+
+
+def module():
+    spec = importlib.util.spec_from_file_location("model_check", ROOT / "scripts/model_check.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class Reply:
+    """A connection and its reply, without a socket. parts: (seconds before it comes, bytes)."""
+    status = 200
+
+    def __init__(self, parts, connect=0, headers=0):
+        self.parts, self.wait, self.headers, self.sent = list(parts), connect, headers, []
+
+    def __call__(self, *a, **k):
+        return self
+
+    def connect(self):
+        time.sleep(self.wait)
+
+    def request(self, method, path, body, headers):
+        self.sent.append(json.loads(body) if body else None)
+
+    def getresponse(self):
+        time.sleep(self.headers)
+        return self
+
+    def read1(self, n):
+        wait, data = self.parts.pop(0) if self.parts else (0, b"")
+        time.sleep(wait)
+        return data
+
+    def close(self):
+        pass
+
+
+class WithoutSockets(unittest.TestCase):
+    def ask(self, reply, wait=0.2, largest=1000000):
+        m = module()
+        with mock.patch.object(m, "WAIT", wait), mock.patch.object(m.http.client, "HTTPSConnection", reply), mock.patch.object(m, "LARGEST", largest):
+            out = m.request("GET", "https://model.example.test/v1/models", "k")
+            for t in threading.enumerate():
+                if t is not threading.current_thread() and t.daemon:
+                    t.join(2)
+        return out
+
+    def test_the_limit_covers_every_part_of_a_request(self):
+        late = {"connecting": Reply([(0, b"{}")], connect=0.4), "the headers": Reply([(0, b"{}")], headers=0.4), "a byte": Reply([(0.4, b"{}")]),
+                "the end after all bytes": Reply([(0, b"{}"), (0.4, b"")]), "many short waits": Reply([(0.05, b" ")] * 20)}
+        for name, reply in late.items():
+            with self.subTest(name):
+                status, body, took = self.ask(reply)
+                self.assertEqual(("timeout", None), (status, body))
+                self.assertLess(took, 0.35, "it stops at the limit, not after the wait")
+                if name == "connecting":
+                    self.assertEqual([], reply.sent, "nothing is sent after the limit")
+        self.assertEqual((200, {}), self.ask(Reply([(0, b"{}")]))[:2])
+
+    def test_a_reply_without_end(self):
+        self.assertEqual(("reply too large", None), self.ask(Reply([(0, b"x" * 60)] * 9), wait=5, largest=100)[:2])
+
+    def test_json_too_deep_to_read(self):
+        self.assertEqual((200, None), self.ask(Reply([(0, b"[" * 200000)]), wait=5)[:2])
+
+    def test_the_model_is_told_how_to_answer(self):
+        """What goes out: the reference form, no own numbers, the tool, and in every round."""
+        m, sent = module(), []
+        replies = [{"data": [{"id": "m"}]}, call("m")["body"], answer("m")["body"]]
+
+        def request(method, url, key, body=None):
+            sent.append(json.loads(json.dumps(body)))
+            return 200, replies.pop(0), 0.1
+        with mock.patch.object(m, "request", request):
+            self.assertTrue(m.one("first", "https://model.example.test/v1", "k", "m", m.fixtures())[0])
+        self.assertEqual(3, len(sent))
+        for body in sent[1:]:
+            system, user = body["messages"][:2]
+            self.assertEqual(("system", "user", QUESTION), (system["role"], user["role"], user["content"]))
+            for words in ("write only its reference in double braces, such as {{e12}}", "Never write a number, a time or a unit yourself", "call the tool flight_risk_score"):
+                self.assertIn(words, system["content"])
+
+    def test_a_failure_nobody_thought_of_does_not_stop_the_second_model(self):
+        m, seen, printed = module(), [], []
+
+        def one(label, *rest):
+            seen.append(label)
+            if label == "first":
+                raise RuntimeError(MARK)
+            return True, ["fine"]
+        with mock.patch.multiple(m, one=one, settings=dict, models=lambda s: [("first", "", "", "m"), ("second", "", "", "n")]), \
+                mock.patch("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))):
+            self.assertEqual(1, m.main())
+        self.assertEqual(["first", "second"], seen)
+        self.assertNotIn(MARK, "".join(printed))
+
+    def test_a_port_that_does_not_exist(self):
+        m = module()
+        with self.assertRaisesRegex(m.Stop, "port that does not exist"):
+            m.models(provider(endpoint="https://model.example.test:99999/v1", key="k", model="m"))
 
 
 if __name__ == "__main__":
