@@ -16,6 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from http import server as http_server
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -254,6 +255,57 @@ class Session(unittest.TestCase):
         script = 'oc() { shift 11; bash -c "${1/8082/%s}"; }; . scripts/answers.sh; answers' % inside["advisor"]
         return subprocess.run(["bash", "-c", script], cwd=ROOT, timeout=60).returncode
 
+    def slow_tool_server(self):
+        """Each call is answered just inside its own 5 seconds: a view and /data both end at 10 seconds, with no part of a view."""
+        class Slow(http_server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.pass_on(None, 0)
+
+            def do_POST(self):
+                self.pass_on(self.rfile.read(int(self.headers["Content-Length"])), 4.7)
+
+            def pass_on(self, body, wait):
+                time.sleep(wait)
+                status, out = http("tools", self.path, body)
+                out = json.dumps(out).encode()
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                except OSError:
+                    pass                                                 # the advisor has given up on this call
+
+            def log_message(self, *_):
+                pass
+
+        def timed(what, *args):
+            start = time.time()
+            return what(*args), time.time() - start
+
+        def data():
+            with socket.create_connection(("127.0.0.1", int(inside["advisor"])), 20) as s:
+                s.sendall(b"GET /data HTTP/1.0\r\n\r\n")
+                return s.makefile("rb").read()
+
+        slow = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=slow.serve_forever, daemon=True).start()
+        try:
+            stop("advisor")
+            start("advisor", wait="/q/health/live", DUST_TOOLS_URL="http://127.0.0.1:%d" % slow.server_port)
+            self.assertEqual(200, http("advisor", "/api/session")[0])
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                view, inner = pool.submit(timed, http, "advisor", "/api/view"), pool.submit(timed, data)
+                (status, v), took = view.result()
+                said, inner_took = inner.result()
+            self.assertEqual((503, {"error": "tools_unavailable", "message": "The tool server does not answer."}), (status, v))
+            self.assertRegex(said.decode(), r"(?s)^HTTP/1\.[01] 503 .*\r\n\r\ntools_unavailable\n$")
+            for t in (took, inner_took):
+                self.assertTrue(9.5 < t < 12, "ended after %.1f s" % t)
+        finally:
+            slow.shutdown()
+            slow.server_close()
+
     def test_without_the_tool_server_and_after_a_restart(self):
         port = urls["tools"]
         self.assertEqual((200, 0), (http("advisor", "/api/session")[0], self.answers()))
@@ -271,6 +323,7 @@ class Session(unittest.TestCase):
         s = http("advisor", "/api/session")[1]
         self.assertGreater(s["snapshot"]["session_epoch"], self.epoch)
         self.assertEqual("As of 15:00, forecast issued 15:00, rule v2.1", s["as_of"])
+        self.slow_tool_server()
         stop("advisor")                                                  # as before, for the other tests
         start("advisor", DUST_TOOLS_URL=urls["tools"])
 

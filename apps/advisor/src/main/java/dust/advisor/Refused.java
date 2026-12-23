@@ -16,6 +16,10 @@ final class Refused extends RuntimeException {
         return new Refused(400, "bad_request", message);
     }
 
+    static Refused unavailable() {
+        return new Refused(503, "tools_unavailable", "The tool server does not answer.");
+    }
+
     static Refused stale() {
         return new Refused(409, "stale_session", "The replay was reset in the meantime.");
     }

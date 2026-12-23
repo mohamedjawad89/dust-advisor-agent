@@ -49,6 +49,11 @@ class SnapshotTest {
                 change.accept(r);
                 return r;
             }
+
+            @Override
+            public ToolServer until(long end) {
+                return this;
+            }
         };
     }
 

@@ -84,7 +84,7 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 - `recorded`: no model gave a usable answer, and one from earlier is shown. The page keeps the label "Recorded answer".
 - `unavailable`: no model gave a usable answer. `failed` has a fixed word for each.
 
-`calls` holds the tool calls with their results, as in the contract. A reset in the meantime gives HTTP 409, and a tool server that does not answer gives 503.
+`calls` holds the tool calls with their results, as in the contract. A reset in the meantime gives HTTP 409, and a tool server that does not answer within 5 seconds gives 503. A whole view has 10 seconds for all its calls together, then it gives the same 503 (`tools_unavailable`) and no part of the view. `GET /data` asks for a view, so it has the same limit.
 
 - Every question stands alone. The first model gets up to 20 seconds, the second up to 28, together 50, with the tools and the check inside. Both share four rounds, eight tool calls and one retry after a refused answer.
 - The first model is asked again at the next question, also when it was not ready: then it can recover by itself.

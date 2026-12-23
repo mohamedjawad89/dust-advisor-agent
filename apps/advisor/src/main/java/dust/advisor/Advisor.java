@@ -3,6 +3,8 @@ package dust.advisor;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -20,6 +22,7 @@ import jakarta.inject.Inject;
 @ApplicationScoped
 public class Advisor {
     private static final int LONGEST_QUESTION = 500;
+    private static final long VIEW = TimeUnit.SECONDS.toNanos(10);
     private static final Map<Assistant.Kind, String> MESSAGES = Map.of(
             Assistant.Kind.ANSWER, "Numbers matched to tool results",
             Assistant.Kind.WITHHELD, "Explanation withheld: check failed",
@@ -35,6 +38,7 @@ public class Advisor {
     private final Recorded recorded;
     private final Limiter limiter = new Limiter(System::nanoTime);
     private final Consumer<ObjectNode> traces;
+    private final ReentrantLock starting = new ReentrantLock();
     private volatile ReplaySession session;
 
     @Inject
@@ -98,16 +102,30 @@ public class Advisor {
 
     /** The session, made on first use: the tool server may start later than this service. */
     ReplaySession session() {
-        ReplaySession s = session;
-        if (s == null) {
-            synchronized (this) {
-                s = session;
-                if (s == null) {
-                    s = session = new ReplaySession(Scenario.of(tools.scenario()), ruleVersion, System.currentTimeMillis());
-                }
-            }
+        return session(System.nanoTime() + VIEW);
+    }
+
+    /** The same, given up at end: also when others who came first are still waiting for the schedule. */
+    private ReplaySession session(long end) {
+        if (session != null) {
+            return session;
         }
-        return s;
+        try {
+            if (!starting.tryLock(end - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                throw Refused.unavailable();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw Refused.unavailable();
+        }
+        try {
+            if (session == null) {
+                session = new ReplaySession(Scenario.of(tools.until(end).scenario()), ruleVersion, System.currentTimeMillis());
+            }
+            return session;
+        } finally {
+            starting.unlock();
+        }
     }
 
     ObjectNode describe() {
@@ -141,10 +159,11 @@ public class Advisor {
         return epoch.longValue();
     }
 
-    /** Everything the dashboard shows for one moment, from one snapshot: the reports, the forecasts, each flight, the gust front alerts and each aircraft. */
+    /** Everything the dashboard shows for one moment, from one snapshot: the reports, the forecasts, each flight, the gust front alerts and each aircraft. All calls share ten seconds; when they are over it refuses, and there is no part of a view. */
     ObjectNode view(String time, String rule) {
-        ReplaySession s = session();
-        Answer a = new Answer(json, s, tools, s.freeze(time, rule));
+        long end = System.nanoTime() + VIEW;
+        ReplaySession s = session(end);
+        Answer a = new Answer(json, s, tools.until(end), s.freeze(time, rule));
         ArrayNode airports = json.createArrayNode();
         s.scenario().airports().forEach(airports::add);
         for (String airport : s.scenario().airports()) {
