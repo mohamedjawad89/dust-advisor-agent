@@ -123,7 +123,11 @@ class AnswerCheckTest {
             "Aircraft 05 has {{A05.dust_dose}} and Aircraft 01 has {{214.dust_dose}}.", "The sample limit for Aircraft 05 is {{A05.sample_limit}}.", "SND 214 is flown by {{214.aircraft}}, with {{214.dust_dose}} within the sample limit.",
             // gust front alerts
             "There is a gust front alert for Riyadh. The gust now is {{RUH.gust_now}}, and {{RUH.gust_expected}} is expected at {{RUH.expected_time}}.", "Dammam has no gust front alert, with gusts of {{DMM.gust_now}}.",
-            "The manual says: {{manual.section_text}} An alert says that gusts are forecast." })
+            "The manual says: {{manual.section_text}} An alert says that gusts are forecast.",
+            // each value with the flight or aircraft named last before it, and one claim in a sentence
+            "SND 118 is {{118.level}}; SND 214 flies Aircraft 01 with {{214.dust_dose}}.", "SND 118 is {{118.level}}, and the aircraft of SND 214 has {{214.dust_dose}}.", "Aircraft 01 flies SND 214, which has a score of {{214.score}}.",
+            "Riyadh has an alert with {{RUH.gust_now}}. Dammam has no alert with {{DMM.gust_now}}.", "Riyadh is under a gust front alert, with {{RUH.gust_now}}.", "The alert for Dammam is not active, with {{DMM.gust_now}}.", "Dammam does not have a gust front alert, with {{DMM.gust_now}}.",
+            "Aircraft 05 is over the sample limit with {{A05.dust_dose}}. Aircraft 01 is not over its sample limit with {{214.dust_dose}}.", "Aircraft 01 has not passed the sample dust limit, with {{214.dust_dose}}." })
     void passes(String text) {
         shown(text);
     }
@@ -176,7 +180,16 @@ class AnswerCheckTest {
             "Aircraft 05 has {{A05.dust_dose}}, not over the sample limit.", "Aircraft 05 has {{A05.dust_dose}}, within the sample limit.", "Aircraft 01 has {{214.dust_dose}}, over the sample limit.", "Aircraft 01 has {{214.dust_dose}}, not within the sample limit.",
             "Aircraft 01 has {{214.dust_dose}}, close to the sample limit.", "Aircraft 01 has {{214.dust_dose}} and will reach the sample limit.", "Aircraft 03 is over the sample limit. Aircraft 05 has {{A05.dust_dose}}.", "SND 214 arrives with {{214.arrival_visibility}}, not above the limit.",
             "SND 214 arrives with {{214.arrival_visibility}}, not over the sample limit.", "Aircraft 05 and Aircraft 01 are over the sample limit. Aircraft 05 has {{A05.dust_dose}}.",
+            "Aircraft 05 is over the sample limit with {{A05.dust_dose}}; Aircraft 01 is over the sample limit with {{214.dust_dose}}.", "Aircraft 05 is over the sample limit with {{A05.dust_dose}}; Aircraft 01 is not over the sample limit with {{214.dust_dose}}.",
+            "Aircraft 01 is not over the sample limit with {{214.dust_dose}}; Aircraft 05 is not over the sample limit with {{A05.dust_dose}}.", "Aircraft 05 is over the sample limit with {{A05.dust_dose}}, and SND 214 too.",
+            "Aircraft 01 has {{214.dust_dose}}, not in Riyadh, over the sample limit.", "Aircraft 01 does not wait and is over the sample limit with {{214.dust_dose}}.", "Aircraft 05 is over the sample limit with {{A05.dust_dose}} and later within the sample limit.",
+            // a flight or aircraft named after the one that the value is about
+            "SND 214 flies Aircraft 01; SND 118 has {{214.dust_dose}}.", "SND 118 is {{118.level}}; SND 214 flies Aircraft 01; SND 118 has {{214.dust_dose}}.", "SND 214 flies Aircraft 01 and SND 118 is over the sample limit with {{214.dust_dose}}.",
+            "SND 118 is {{118.level}}, SND 214 is {{214.level}}, and Aircraft 02 has a score of {{214.score}}.", "SND 118 is {{118.level}}, SND 214 is {{214.level}}, and Aircraft 02 is red.",
             // alerts, and flags that say nothing about the minimum
+            "Riyadh has an alert with {{RUH.gust_now}}; Dammam has an alert with {{DMM.gust_now}}.", "Riyadh has an alert with {{RUH.gust_now}}; Dammam has no alert with {{DMM.gust_now}}.", "Dammam has no alert with {{DMM.gust_now}}; Riyadh has no alert with {{RUH.gust_now}}.",
+            "Riyadh has an alert with {{RUH.gust_now}}, and Dammam too.", "Dammam has no dust and an alert, with {{DMM.gust_now}}.", "Dammam is not calm, with an alert and {{DMM.gust_now}}.", "Dammam is never without an alert, with {{DMM.gust_now}}.",
+            "Dammam has no alert with {{DMM.gust_now}}, but there is an alert.", "The alert for Riyadh is not active, with {{RUH.gust_now}}.",
             "There is a gust front alert for Dammam, with {{DMM.gust_now}}.", "There is no gust front alert for Riyadh, with {{RUH.gust_now}}.", "Jeddah has a gust front alert and {{JED.all.lowest_visibility}}.", "Riyadh has {{RUH.gust_now}}. An alert is on for Riyadh and Dammam.",
             "SND 214 is {{214.level}}. There is a gust front alert.", "Aircraft 05 is below the minimum: {{A05.over_sample_limit}}.", "Riyadh is below the minimum: {{RUH.alert}}.",
             // the alternate now and later are two things

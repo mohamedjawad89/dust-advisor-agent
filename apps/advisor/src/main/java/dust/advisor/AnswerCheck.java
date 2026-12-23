@@ -75,6 +75,14 @@ final class AnswerCheck {
     private static final Pattern DUST_LIMIT = words("limits?");
     private static final Pattern OVER = words("over|above|beyond|past|pass(?:es|ed)?|exceed(?:s|ed|ing)?|more than|reach(?:es|ed)?");
     private static final Pattern WITHIN = words("within|under|below|beneath|less than|inside");
+    /** The one form in which a sentence may say that an aircraft is over its limit, or not: the words next to each other. */
+    private static final String THE_LIMIT = "(?:(?:the|its|this|a|sample|dust|exposure)\\s+){0,4}limits?";
+    private static final Pattern SAYS_OVER = words("(?:over|above|beyond|past|pass(?:es|ed)?|exceed(?:s|ed)?|more than|reach(?:es|ed)?)\\s+" + THE_LIMIT);
+    private static final Pattern SAYS_WITHIN = words("(?:within|under|below|beneath|less than|inside)\\s+" + THE_LIMIT);
+    private static final Pattern SAYS_NOT_OVER = words("(?:not|never|no longer|\\w+n't)\\s+(?:(?:yet|currently|now|been|gone|go|is|has)\\s+){0,2}(?:over|above|beyond|past|pass(?:ed)?|exceed(?:ed)?|more than|reach(?:ed)?)\\s+" + THE_LIMIT);
+    /** The same for an alert: "no gust front alert", "does not have an alert", "the alert for Riyadh is not active". */
+    private static final Pattern SAYS_NO_ALERT = words("(?:no|not|never|no longer|without|\\w+n't)\\s+(?:(?:have|has|had|be|been|under|in|there|a|an|any|the|active|current|currently|sample|gust|front)\\s+){0,6}alerts?"
+            + "|alerts?\\s+(?:(?:for|at|in|now|\\w+)\\s+){0,2}(?:(?:is|was|has)\\s+(?:not|no longer)|isn't|wasn't)\\s+(?:active|raised|given|current|in force|on|there)");
     private static final Pattern NEAR = words("near(?:s|ed|ing|ly)?|close|closing|almost|approach(?:es|ed|ing)?|nowhere|soon|will|at");
     private static final Pattern EXTREME = words("lowest|highest|worst|peaks?|minimal|maximum|maximal");
     private static final Pattern LEVEL = words("red|amber|green");
@@ -229,7 +237,7 @@ final class AnswerCheck {
             for (Map.Entry<Integer, Evidence> v : valueAt.entrySet()) {
                 Evidence e = v.getValue();
                 if (e.subjectType().equals("flight")) {
-                    if (!e.subject().equals(owner(flightAt, v.getKey(), about, s))) {
+                    if (!e.subject().equals(flightOf(aircraftAt, flightAt, v.getKey(), about, s))) {
                         throw new Problem("other_subject", "{{" + e.id() + "}} is about " + e.subject() + ". Name that flight before the value, in the same sentence or as the only flight of the one before");
                     }
                     if (e.airport() != null && !places.isEmpty() && !places.contains(e.airport())) {
@@ -251,7 +259,7 @@ final class AnswerCheck {
                     }
                 }
             }
-            levels(words, flightAt, about, values, s);
+            levels(words, aircraftAt, flightAt, about, values, s);
             limit(words, values, aircraftAt, flightAt, s);
             alert(words, values, airportAt, where, s);
             minimum(words, values, about, where);
@@ -284,16 +292,26 @@ final class AnswerCheck {
             return candidates.size() == 1 ? candidates.iterator().next() : null;
         }
 
-        /** The aircraft that a value or word at this place is about: one that the sentence names, else that of the flight, else the one of the sentence before. */
+        /** The flight that a value or a level at this place is about. An aircraft named after the flight takes its place, unless it is the one that flies it. */
+        private String flightOf(TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, int at, Set<String> candidates, String s) {
+            String flight = owner(flightAt, at, candidates, s);
+            Map.Entry<Integer, String> plane = aircraftAt.floorEntry(at - 1), before = flightAt.floorEntry(at);
+            boolean other = flight != null && plane != null && (before == null || before.getKey() < plane.getKey()) && !plane.getValue().equals(flights.get(flight).aircraft());
+            return other ? null : flight;
+        }
+
+        /** The aircraft that a value or word at this place is about: the one named last before it, by its own name or by a flight it flies, else the one of the sentence before. */
         private String aircraftOf(TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, int at, String s) {
-            if (!aircraftAt.isEmpty()) {
-                return owner(aircraftAt, at, new LinkedHashSet<>(aircraftAt.values()), s);
+            TreeMap<Integer, String> named = new TreeMap<>(aircraftAt);
+            flightAt.forEach((where, flight) -> named.put(where, flights.get(flight).aircraft()));
+            Set<String> candidates = new LinkedHashSet<>(named.values());
+            if (candidates.isEmpty()) {
+                candidates.addAll(lastAircraft);
             }
-            if (flightAt.isEmpty() && !lastAircraft.isEmpty()) {
-                return owner(aircraftAt, at, lastAircraft, s);
+            if (candidates.isEmpty()) {
+                lastFlights.forEach(f -> candidates.add(flights.get(f).aircraft()));
             }
-            String flight = owner(flightAt, at, flightAt.isEmpty() ? lastFlights : new LinkedHashSet<>(flightAt.values()), s);
-            return flight == null ? null : flights.get(flight).aircraft();
+            return owner(named, at, candidates, s);
         }
 
         /** "Over the sample limit" and its opposite, about the dust of one aircraft: a tool result has to say so. */
@@ -310,8 +328,13 @@ final class AnswerCheck {
                 throw new Problem("limit", "it compares something other than the dust of an aircraft with the sample limit");
             }
             String about = aircraftOf(aircraftAt, flightAt, m.start(), s);
-            if (over == within || within && none) {
-                throw new Problem("limit", "say over or not over the sample limit, or leave the comparison out");
+            // one claim about one aircraft, in words that stand together: a second claim or a "not" elsewhere could be about something else
+            Set<String> subjects = new LinkedHashSet<>(aircraftAt.values());
+            flightAt.values().forEach(f -> subjects.add(flights.get(f).aircraft()));
+            boolean notOver = SAYS_NOT_OVER.matcher(words).find();
+            if (subjects.size() > 1 || new LinkedHashSet<>(flightAt.values()).size() > 1 || count(over ? OVER : WITHIN, words) != 1 || over == within || count(NONE, words) != (notOver ? 1 : 0)
+                    || !(over ? SAYS_OVER : SAYS_WITHIN).matcher(words).find()) {
+                throw new Problem("limit", "say of one aircraft in a sentence of its own that it is over the sample limit, or not over the sample limit, or leave the comparison out");
             }
             if (about == null || find(f -> f.is("over_sample_limit") && f.text() != null && f.subject().equals(about) && f.isTrue() == (over && !none)).isEmpty()) {
                 throw new Problem("limit", "no tool result states this about the sample limit for one aircraft. Name the aircraft and make a sentence of its own for it");
@@ -324,8 +347,12 @@ final class AnswerCheck {
             if (!m.find() || airportAt.isEmpty() && values.stream().anyMatch(e -> e.subjectType().equals("manual"))) {
                 return;   // the second: what an alert means
             }
-            boolean none = NONE.matcher(words).find();
+            boolean none = SAYS_NO_ALERT.matcher(words).find();
             String airport = owner(airportAt, m.start(), where, s);
+            // one claim about one airport: a second alert or airport, or a "not" elsewhere, could make another claim
+            if (count(ALERT, words) != 1 || new LinkedHashSet<>(airportAt.values()).size() > 1 || count(NONE, words) != (none ? 1 : 0)) {
+                throw new Problem("alert", "say of one airport in a sentence of its own that it has an alert, or that it has no alert");
+            }
             if (find(f -> f.is("alert") && f.text() != null && f.subject().equals(airport) && f.isTrue() != none).isEmpty()) {
                 throw new Problem("alert", "no tool result states this about an alert for one airport. Name the airport and make a sentence of its own for it");
             }
@@ -362,13 +389,13 @@ final class AnswerCheck {
             }
         }
 
-        private void levels(String words, TreeMap<Integer, String> flightAt, Set<String> about, Collection<Evidence> values, String s) throws Problem {
+        private void levels(String words, TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, Set<String> about, Collection<Evidence> values, String s) throws Problem {
             if (flightAt.isEmpty() && values.stream().anyMatch(e -> e.subjectType().equals("manual"))) {
                 words = blank(words, DEFINED);   // what a level means, not which one a flight has
             }
             Matcher m = LEVEL.matcher(words);
             while (m.find()) {
-                String flight = owner(flightAt, m.start(), about, s), level = m.group().toLowerCase(java.util.Locale.ROOT);
+                String flight = flightOf(aircraftAt, flightAt, m.start(), about, s), level = m.group().toLowerCase(java.util.Locale.ROOT);
                 if (evidence.values().stream().noneMatch(e -> e.is("level") && e.subject().equals(flight) && level.equals(e.text()))) {
                     throw new Problem("level", "it gives a level that no tool result states for that flight. Cite the level");
                 }
@@ -431,6 +458,10 @@ final class AnswerCheck {
         private List<Evidence> find(Predicate<Evidence> which) {
             return evidence.values().stream().filter(which).toList();
         }
+    }
+
+    private static long count(Pattern p, String s) {
+        return p.matcher(s).results().count();
     }
 
     /** The same text with spaces where the pattern was, so that places stay the same. */
