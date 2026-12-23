@@ -18,8 +18,15 @@ FROM_ENVIRONMENT, OTHER_KEY = (fake_endpoint.KEY_START + n for n in ("from-the-e
 
 
 # The kit answers chat requests only. The check also asks for the model list: serve it here, with the same key rules.
+# It also plays the requests that look for the reason of a missing call: spec["search"] holds the replies, in order.
 def listing(provider_receive, gateway_receive):
     def provider(self, path, header, raw):
+        body = json.loads(raw) if raw else {}
+        if path == "/v1/chat/completions" and self.spec.get("search") and self.key_seen(header) in (self.own, "shared") and ("tool_choice" in body or "tools" not in body):
+            sent = self.spec.setdefault("sent", [])
+            sent.append(body)
+            self.arrived.append({"provider": self.name, "route": "search", "key": self.key_seen(header), "status": 200})
+            return self.spec["search"][len(sent) - 1]
         if path == "/v1/models" and raw is None and self.name != "other-origin":
             key = self.key_seen(header)
             entry = {"provider": self.name, "route": "models", "key": key}
@@ -143,10 +150,17 @@ class ModelCheck(unittest.TestCase):
         self.assertEqual(1, out.count("result: pass"), "the second model is still checked")
 
     def test_no_tool_call(self):
-        rc, out, log = self.run_check(case([answer(MODELS["primary"], MARK)]))
+        """Over HTTPS, from the shell: the reason in fixed words, and nothing of the reply."""
+        tagged = MARK + ' <tool_call>\n{"name": "flight_risk_score", "arguments": {"flight": "SND 214"}}\n</tool_call>'
+        rc, out, log = self.run_check(case([answer(MODELS["primary"], tagged)], primary_extra={"search": [answer(MODELS["primary"], MARK), call(MODELS["primary"])]}))
         self.assertEqual(1, rc)
         self.assertIn("tool call: no", out)
-        self.assertEqual(2, len(log), "no second question without a call")
+        self.assertIn("  no call: finish_reason stop, text: yes, other tool called: no\n"
+                      "  call in the text: in tags, arguments as the contract: yes, call in another field: no, tools in the prompt: yes\n"
+                      "  tool_choice required: call no, arguments as the contract: no, call in the text: no, HTTP 200, ", out)
+        self.assertIn("  tool_choice by name: call yes, arguments as the contract: yes, call in the text: no, HTTP 200, ", out)
+        self.assertIn("result: fail", out)
+        self.assertEqual(4, len(log), "at most four requests")
 
     def test_arguments_the_contract_does_not_allow(self):
         rc, out, log = self.run_check(case([call(MODELS["primary"], '{"flight": 214}')]))
@@ -223,7 +237,8 @@ class ModelCheck(unittest.TestCase):
         for status in (200, 500):
             for body in odd:
                 with self.subTest(status=status, body=body):
-                    rc, out, _ = self.run_check(case([{"status": status, "body": body}], good(MODELS["fallback"]), shared=False))
+                    rc, out, _ = self.run_check(case([{"status": status, "body": body}], good(MODELS["fallback"]), shared=False,
+                                                     primary_extra={"search": [{"status": status, "body": body}] * 2} if status == 500 else {}))
                     self.assertEqual(1, rc, out)
                     self.assertNotIn("Traceback", out)
                     self.assertIn("tool call: no, arguments as the contract: no, usage: no, HTTP %d" % status, out)
@@ -320,6 +335,79 @@ class WithoutSockets(unittest.TestCase):
             self.assertEqual(("system", "user", QUESTION), (system["role"], user["role"], user["content"]))
             for words in ("write only its reference in double braces, such as {{e12}}", "Never write a number, a time or a unit yourself", "call the tool flight_risk_score"):
                 self.assertIn(words, system["content"])
+
+    def search(self, *replies):
+        """The printed lines and the request bodies for these replies to the questions. The model list always holds the model."""
+        m, sent, left = module(), [], list(replies)
+
+        def request(method, url, key, body=None):
+            if body is None:
+                return 200, {"data": [{"id": "m"}]}, 0.1
+            sent.append(json.loads(json.dumps(body)))
+            r = left.pop(0)
+            return r["status"], r.get("body"), 0.1
+        with mock.patch.object(m, "request", request):
+            passed, lines = m.one("first", "https://model.example.test/v1", "k", "m", m.fixtures())
+        self.assertFalse(passed)
+        self.assertEqual([], left)
+        self.assertLessEqual(len(sent), 3, "with the model list at most four requests")
+        out = "\n".join(lines)
+        self.assertNotIn(MARK, out)
+        return out, sent
+
+    def test_a_call_in_the_text(self):
+        good_call = '{"name": "flight_risk_score", "arguments": {"flight": "SND 214"}}'
+        for text, word, usable in (
+                ("<|tool_call|>[%s]" % good_call, "in tags", "yes"), ("<tool_call>%s</tool_call>" % good_call, "in tags", "yes"), ("<tool_call>" + MARK, "in tags", "no"),
+                ("[%s]" % good_call, "as JSON", "yes"), ("```json\n%s\n```" % good_call, "as JSON", "yes"), ("{ " + MARK + " " + good_call, "as JSON", "yes"),
+                ('{"type": "function", "function": {"name": "flight_risk_score", "arguments": "{\\"flight\\": \\"SND 214\\"}"}}', "as JSON", "yes"),
+                ('{"name": "flight_risk_score", "parameters": {"flight": "SND 214"}}', "as JSON", "yes"), ('{"name": "flight_risk_score", "arguments": {"flight": 214}}', "as JSON", "no"),
+                ('{"name": "flight_risk_score"}', "as JSON", "no"), ('flight_risk_score(flight="SND 214")', "as code", "no"), ("I would use flight_risk_score. " + MARK, "tool name only", "no"),
+                ('{"name": "%s", "arguments": {}}' % MARK, "no", "no"), (MARK, "no", "no"), ("[" * 30000, "no", "no"), ("", "no", "no"), (None, "no", "no")):
+            with self.subTest(text=(text or "")[:80]):
+                out, _ = self.search(answer("m", text), call("m"))
+                self.assertIn("  call in the text: %s, arguments as the contract: %s, call in another field: no," % (word, usable), out)
+                self.assertIn("text: %s," % ("yes" if text else "no"), out)
+
+    def test_the_other_words_about_a_reply_without_a_call(self):
+        def first(message=None, prompt=960, **choice):
+            r = reply("m", dict({"content": MARK}, **(message or {})))
+            r["body"]["choices"][0].update(choice)
+            r["body"]["usage"] = {"prompt_tokens": prompt, "total_tokens": 1000}
+            return r
+        for r, words in ((first(finish_reason="length"), "finish_reason length"), (first(finish_reason=MARK), "finish_reason other"), (first(finish_reason=[MARK]), "finish_reason other"),
+                         (first(finish_reason=None), "finish_reason none"), (first({"function_call": {"name": MARK}}), "another field: function_call"),
+                         (first({"reasoning_content": '<tool_call>' + MARK}), "another field: reasoning"), (first({"reasoning_content": MARK}), "another field: no"),
+                         (first(prompt=230), "tools in the prompt: no"), (first(prompt=1300), "tools in the prompt: yes"), (first(prompt=500), "tools in the prompt: unknown"),
+                         (first(prompt=0), "tools in the prompt: unknown"), (first(prompt=MARK), "tools in the prompt: unknown")):
+            with self.subTest(words):
+                self.assertIn(words, self.search(r, call("m"))[0])
+
+    def test_a_call_to_another_tool_with_wrong_arguments(self):
+        for wrong in (call("m", "{}", "connection_check"), call("m", "{}", MARK)):
+            out, sent = self.search(wrong, call("m"))
+            self.assertIn("other tool called: yes", out)
+            self.assertEqual(2, len(sent))
+
+    def test_what_is_asked_to_find_the_reason(self):
+        named = {"type": "function", "function": {"name": "flight_risk_score"}}
+        no = {"status": 400, "body": {"error": {"message": MARK}}}
+        out, sent = self.search(answer("m", MARK), call("m"))
+        self.assertEqual([None, "required"], [b.get("tool_choice") for b in sent])
+        self.assertIn("tool_choice required: call yes", out)
+        out, sent = self.search(answer("m", MARK), no, no)
+        self.assertEqual([None, "required", named], [b.get("tool_choice") for b in sent])
+        self.assertEqual(2, out.count("call no, arguments as the contract: no, call in the text: no, HTTP 400"))
+        self.assertTrue(all(b["messages"] == sent[0]["messages"] and b["tools"] == sent[0]["tools"] for b in sent), "the same question")
+        for without, word in ((answer("m", MARK), "yes"), (no, "no"), ({"status": 503}, "unknown")):
+            for forced, call_word in ((call("m"), "yes"), (no, "no")):
+                out, sent = self.search(no, without, forced)
+                self.assertIn("tools field refused: %s (without the tools: HTTP %d" % (word, without["status"]), out)
+                self.assertIn("tool_choice required: call %s" % call_word, out)
+                self.assertEqual([True, False, True], ["tools" in b for b in sent])
+                self.assertEqual([None, None, "required"], [b.get("tool_choice") for b in sent])
+        for status in (401, 403, 404, 429, 503, "timeout"):
+            self.assertEqual(1, len(self.search({"status": status})[1]), "no search when the reason is another one")
 
     def test_a_failure_nobody_thought_of_does_not_stop_the_second_model(self):
         m, seen, printed = module(), [], []

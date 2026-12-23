@@ -11,6 +11,20 @@ For each model, at most four requests:
      contract says, usage.total_tokens in the reply, seconds taken
   3  the tool result back (from contracts/fixtures/tools): does the answer use only references such as {{e1}} for its
      values; status, usage and seconds again. A fourth request only if the model asks for more tools first.
+When the reply to 2 holds no usable tool call, 3 and 4 are used to find out why instead:
+  - HTTP 200: the question again with tool_choice "required", then, if that brings no call, with the tool named
+  - HTTP 400, 422, 500 or 501: the question again without the tools, then with the tools and tool_choice "required"
+
+What the lines of that search mean:
+  finish_reason         stop, length, tool_calls, function_call, content_filter, none, or other: the service's word
+  other tool called     yes: a call came, but to another tool, or to one that is not there, and with wrong arguments
+  call in the text      "in tags" (<tool_call> or <|tool_call|>), "as JSON" or "as code": the model did call a tool, and the service
+                        did not turn its text into tool_calls (no tool parser). "tool name only": it writes about the tool. no: none of it
+  call in another field function_call or reasoning: the call is in a field that is not part of the agreed form
+  tools in the prompt   from the service's own count of prompt tokens. no: too few, the tools never reached the model. unknown: no
+                        count, or one between the two limits
+  tool_choice ...       call yes: the service can force a call. HTTP 400: it does not take this setting (vLLM without a tool parser)
+  tools field refused   yes: the same question works without the tools
 
 It prints those findings as fixed words and numbers, nothing else: never the key, the address, the reply text or the
 service's error text. The key is read from the file by this program and goes only into the request header.
@@ -31,6 +45,8 @@ MODEL = re.compile(r"^[A-Za-z0-9._:/-]+$")
 QUESTION = "Why is SND 214 red?"
 TOOL = "flight_risk_score"
 WAIT = 30                                                                   # seconds for each request, to the last byte
+FINISH = ("stop", "length", "tool_calls", "function_call", "content_filter")
+WITHOUT_TOOLS, WITH_TOOLS = 400, 600                                        # prompt tokens: at most / at least; the tools alone are 4,300 characters
 LARGEST = 1_000_000                                                         # bytes of a reply; a real one is far smaller
 # The answer rules of the advisor (Assistant.java) in short, and the one tool this check looks for.
 INSTRUCTIONS = """You help an airline dispatcher to understand a sample dust storm and its effect on sample flights. All data is invented.
@@ -202,6 +218,80 @@ def references_only(text, evidence):
     return bool(named) and set(named) <= set(evidence) and not re.search(r"\d", re.sub(r"\{\{e\d+\}\}|SND \d+", "", text))
 
 
+def finish(reply):
+    """The finish_reason as a fixed word: one of the known ones, "none" or "other"."""
+    try:
+        word = reply["choices"][0].get("finish_reason")
+    except (LookupError, TypeError, AttributeError):
+        return "none"
+    return "none" if word is None else word if word in FINISH else "other"
+
+
+def written(text):
+    """(a fixed word for a tool call written as text, whether its arguments are as the contract). Nothing of the text comes back."""
+    if not isinstance(text, str):
+        return "no", False
+    text, found = text[:20000], []
+    for start in re.finditer(r"[{\[]", text):                          # any JSON in it, also after a tag or inside a code fence
+        try:
+            value = json.JSONDecoder().raw_decode(text, start.start())[0]
+        except (ValueError, RecursionError):
+            continue
+        for x in value if isinstance(value, list) else [value]:
+            x = x.get("function") if isinstance(x, dict) and isinstance(x.get("function"), dict) else x
+            if isinstance(x, dict) and isinstance(x.get("name"), str) and x["name"] in check.TOOLS:
+                given = x.get("arguments", x.get("parameters"))
+                found.append(valid({"function": {"name": x["name"], "arguments": given if isinstance(given, str) else json.dumps(given)}}))
+    if re.search(r"<\|?/?tool_call", text):
+        return "in tags", any(found)
+    if found:
+        return "as JSON", any(found)
+    names = "|".join(map(re.escape, check.TOOLS))
+    if re.search(r"\b(?:%s)\s*\(" % names, text):
+        return "as code", False
+    return ("tool name only" if re.search(r"\b(?:%s)\b" % names, text) else "no"), False
+
+
+def elsewhere(m):
+    """A call in a field that is not part of the agreed form."""
+    if m.get("function_call"):
+        return "function_call"
+    return "reasoning" if any(written(m.get(n))[0] in ("in tags", "as JSON", "as code") for n in ("reasoning_content", "reasoning")) else "no"
+
+
+def tools_counted(reply):
+    """Whether the prompt tokens that the service counts leave room for the tools: a prompt without them has about 250."""
+    u = reply.get("usage") if isinstance(reply, dict) else None
+    n = u.get("prompt_tokens") if isinstance(u, dict) else None
+    return "unknown" if type(n) is not int or WITHOUT_TOOLS < n < WITH_TOOLS or n < 1 else yes(n >= WITH_TOOLS)
+
+
+def why_no_call(ask, status, reply, m, calls):
+    """At most two more requests, and the lines that say why no usable call came. See the top of this file for the words."""
+    lines = []
+
+    def forced(name, choice):
+        s, r, took = ask(tool_choice=choice)
+        got, c = calls_of(r) if s == 200 else (None, None)
+        hits = [x for x in c or [] if x["function"]["name"] == TOOL]
+        lines.append("  tool_choice %s: call %s, arguments as the contract: %s, call in the text: %s, HTTP %s, %.1f s%s" % (
+            name, yes(hits), yes(hits and all(valid(x) for x in hits)), written(got.get("content"))[0] if got else "no", s, took, form(s, got)))
+        return bool(hits)
+
+    if status == 200:
+        word, usable = written(m.get("content"))
+        lines.append("  no call: finish_reason %s, text: %s, other tool called: %s" % (finish(reply), yes((m.get("content") or "").strip()), yes(calls)))
+        lines.append("  call in the text: %s, arguments as the contract: %s, call in another field: %s, tools in the prompt: %s" % (word, yes(usable), elsewhere(m), tools_counted(reply)))
+        if not forced("required", "required"):
+            forced("by name", {"type": "function", "function": {"name": TOOL}})
+    else:
+        s, r, took = ask(tools=None)
+        plain = s == 200 and calls_of(r)[0] is not None
+        lines.append("  tools field refused: %s (without the tools: HTTP %s, %.1f s)" % ("yes" if plain else "no" if s == status else "unknown", s, took))
+        forced("required", "required")
+    return lines
+
+
 def usage(reply):
     """Whether the reply counts its tokens. The reply may be any JSON: an error body can be a list or a text."""
     u = reply.get("usage") if isinstance(reply, dict) else None
@@ -229,11 +319,18 @@ def one(label, endpoint, key, model, results):
 
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["arguments"]}} for t in check.TOOLS.values()]
     messages, evidence, passed = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": QUESTION}], {}, False
-    status, reply, took = request("POST", endpoint + "/chat/completions", key, {"model": model, "messages": messages, "tools": tools, "max_tokens": 800, "temperature": 0})
+
+    def ask(**other):
+        body = dict({"model": model, "messages": messages, "tools": tools, "max_tokens": 800, "temperature": 0}, **other)
+        return request("POST", endpoint + "/chat/completions", key, {k: v for k, v in body.items() if v is not None})
+
+    status, reply, took = ask()
     m, calls = calls_of(reply) if status == 200 else (None, None)
     asked = [c for c in calls or [] if c["function"]["name"] == TOOL]
     lines.append("  tool call: %s, arguments as the contract: %s, usage: %s, HTTP %s, %.1f s%s" % (
         yes(asked), yes(asked and all(valid(c) for c in asked)), yes(usage(reply)), status, took, form(status, m)))
+    if status in (400, 422, 500, 501) or m is not None and not asked and not (calls and all(valid(c) for c in calls)):
+        lines += why_no_call(ask, status, reply, m, calls)
     for round_ in (3, 4):
         if not calls or not all(valid(c) for c in calls):
             break
@@ -249,7 +346,7 @@ def one(label, endpoint, key, model, results):
                     evidence[e["evidence_id"]] = e
                 content = {"evidence": result["evidence"]}
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(content)})
-        status, reply, took = request("POST", endpoint + "/chat/completions", key, {"model": model, "messages": messages, "tools": tools, "max_tokens": 800, "temperature": 0})
+        status, reply, took = ask()
         m, calls = calls_of(reply) if status == 200 else (None, None)
         if calls and round_ == 3:
             lines.append("  more tool calls first: %d, HTTP %s, %.1f s" % (len(calls), status, took))
