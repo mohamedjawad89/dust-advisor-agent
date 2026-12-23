@@ -52,7 +52,6 @@ SETTINGS = ROOT / "install.env"
 NAMES = {"REPO_URL", "REPO_REVISION", "PROVIDER_ENDPOINT", "PROVIDER_KEY", "PROVIDER_MODEL", "PROVIDER_FALLBACK_ENDPOINT",
          "PROVIDER_FALLBACK_KEY", "PROVIDER_FALLBACK_MODEL", "DUST_VIEWERS", "DUST_PRESENTERS"}
 ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$")      # the rule of install.sh
-EXAMPLE = "https://model.example.com/v1"                                    # the address in install.env.example
 MODEL = re.compile(r"^[A-Za-z0-9._:/-]+\Z")
 MOST_IDS = 60                                                               # model ids printed
 QUESTION = "Why is SND 214 red?"
@@ -117,7 +116,7 @@ def models(s):
     out = []
     for label, prefix in (("first", "PROVIDER_"), ("second", "PROVIDER_FALLBACK_")):
         endpoint, key, model = (s.get(prefix + n, "") for n in ("ENDPOINT", "KEY", "MODEL"))
-        if not key and endpoint in ("", EXAMPLE):                    # as the example has it, which names the models
+        if not key and not (endpoint and model):                    # as the example has it, which names the models
             if label == "first":
                 raise Stop("PROVIDER_ENDPOINT and PROVIDER_KEY are not filled in")
             continue

@@ -207,11 +207,24 @@ class Installer(unittest.TestCase):
         with open(os.path.join(ROOT, "install.env.example")) as f:
             text = re.sub("(?m)^(PROVIDER_KEY.)$", lambda m: m[1] + KEY, f.read())
         r = self.run_it(text=text)
+        self.assertIn("belong together", r.stdout, "a key alone goes nowhere: the example has no address")
+        self.assertEqual((1, []), (r.returncode, self.calls))
+        r = self.run_it(text=re.sub("(?m)^(PROVIDER_ENDPOINT.)$", r"\1https://real.example.net/v1", text))
         self.assertEqual(0, r.returncode, r.stdout)
         self.assertEqual(1, len(self.secrets()), "the second model has a name but no key and no address: it is left out")
         values = json.dumps(self.applications())
         self.assertIn("qwen38-27b", values)
         self.assertNotIn("qwen3-14b", values)
+
+    def test_a_model_name_that_holds_a_key_or_an_address(self):
+        two = dict(self.settings, PROVIDER_ENDPOINT="https://one.example.net/v1", PROVIDER_FALLBACK_ENDPOINT="https://two.example.net/v1", PROVIDER_FALLBACK_KEY=KEY2)
+        for name in ("PROVIDER_MODEL", "PROVIDER_FALLBACK_MODEL"):
+            for bad in (KEY, KEY2, "x/" + KEY2.upper(), "one.example.net", "TWO.example.net/m", "https://three.example.net/v1"):
+                self.settings = dict(two, **dict({"PROVIDER_MODEL": "a", "PROVIDER_FALLBACK_MODEL": "b"}, **{name: bad}))
+                r = self.run_it()
+                self.assertEqual((1, []), (r.returncode, self.calls), "nothing is asked or written")
+                self.assertIn(name + " holds a key or an address", r.stdout)
+                self.assertNotIn(bad, r.stdout)
 
     def test_which_commit(self):
         other = "f" * 40

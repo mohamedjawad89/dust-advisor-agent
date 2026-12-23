@@ -59,9 +59,8 @@ add() { VALUES="$VALUES
           $1: \"$2\""; }
 model_settings() {   # $1 prefix of the settings, $2 of the values: 1 when it is not filled in, stops when it is wrong
   local e="$1_ENDPOINT" k="$1_KEY" m="$1_MODEL" path
-  if [ -z "${!k:-}" ]; then             # as the example has it, which names the models: not filled in
-    case "${!e:-}" in ""|https://model.example.com/v1) return 1;; esac
-  fi
+  # as the example has it, which names the models but no address: not filled in
+  [ -n "${!k:-}" ] || { [ -n "${!e:-}" ] && [ -n "${!m:-}" ]; } || return 1
   [ -n "${!e:-}" ] && [ -n "${!k:-}" ] && [ -n "${!m:-}" ] || die "$e, $k and $m belong together: set all three"
   [[ "${!k}" != *" "* ]] || die "$k has a space in it"
   [[ "${!m}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "$m holds a character that is not allowed"
@@ -77,10 +76,19 @@ model_settings() {   # $1 prefix of the settings, $2 of the values: 1 when it is
   add "$2_ID" "$id"
   printf -v "$2_ID" '%s' "$id"; printf -v "$2_HOST" '%s' "$host"; printf -v "$2_PORT" '%s' "$port"; printf -v "$2_PATH" '%s' "$path"
 }
-MAIN="" SECOND="" MAIN_ID="" SECOND_ID=""
+no_secret_name() {   # $1 a setting with a model name, which is shown and goes into the Application: never a key or an address
+  local x name; name="$(printf '%s' "${!1:-}" | tr '[:upper:]' '[:lower:]')"
+  for x in "://" "${PROVIDER_KEY:-}" "${PROVIDER_FALLBACK_KEY:-}" "${MAIN_HOST:-}" "${SECOND_HOST:-}"; do
+    x="$(printf '%s' "$x" | tr '[:upper:]' '[:lower:]')"
+    [ -z "$x" ] || [[ "$name" != *"$x"* ]] || die "$1 holds a key or an address"
+  done
+}
+MAIN="" SECOND="" MAIN_ID="" SECOND_ID="" MAIN_HOST="" SECOND_HOST=""
 if model_settings PROVIDER MAIN; then MAIN=yes; fi
 if model_settings PROVIDER_FALLBACK SECOND; then SECOND=yes; fi
 [ -z "$SECOND" ] || [ -n "$MAIN" ] || die "PROVIDER_FALLBACK_* is set but PROVIDER_* is not"
+[ -z "$MAIN" ] || no_secret_name PROVIDER_MODEL
+[ -z "$SECOND" ] || no_secret_name PROVIDER_FALLBACK_MODEL
 [ "$STEP" != secrets ] || [ -n "$MAIN" ] || die "PROVIDER_* is not filled in"
 REPO_REVISION="${REPO_REVISION:-main}"
 [[ "${REPO_URL:-}" =~ ^https://[A-Za-z0-9._:/-]+$ ]] || die "REPO_URL must be an https address without a name or key in it"

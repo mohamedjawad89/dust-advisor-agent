@@ -234,6 +234,10 @@ class ModelCheck(unittest.TestCase):
         self.assertEqual((2, []), (rc, log))
         self.assertIn("PROVIDER_ENDPOINT and PROVIDER_KEY are not filled in", out)
         self.assertEqual(("qwen38-27b", "qwen3-14b"), (settings["PROVIDER_MODEL"], settings["PROVIDER_FALLBACK_MODEL"]))
+        for alone in ("PROVIDER_", "PROVIDER_FALLBACK_"):
+            rc, out, log = self.run_check(case([]), settings=dict(settings, **dict(provider(endpoint="https://real.example.test/v1", key="k0") if "FALL" in alone else {}, **provider(alone, key="the-key"))))
+            self.assertEqual((2, []), (rc, log), "a key alone goes nowhere: the example has no address")
+            self.assertIn(alone + "KEY and", out)
         real = "https://real.example.test/v1"
         settings.update(provider(endpoint=real, key="the-key"))
         self.assertEqual(["first"], [x[0] for x in module().models(settings)], "a copy with only the first key has one model")
