@@ -147,12 +147,14 @@ class AnswerCheckTest {
             // the words of the page for the levels, and the same words about a forecast
             "SND 214 is at high risk, with a score of {{214.score}}.", "The risk of SND 214 is high. Its score is {{214.score}}.", "SND 214 is a high-risk flight with {{214.score}}.", "SND 118 is at medium risk, with {{118.score}}.", "SND 118 is rated Medium, with {{118.score}}.",
             "SND 422 is at low risk, with {{422.score}}.", "SND 422 is low, with {{422.score}}.", "SND 214 is red because visibility is low and gusts are high, with {{214.score}}.", "SND 422 has high gusts and {{422.arrival_visibility}}.",
-            "SND 214 has {{214.score}}. Visibility at Riyadh is low.", "The visibility for SND 214 is low, with {{214.arrival_visibility}}.", "The manual says: {{manual.section_text}} High risk means look at the options.",
+            "SND 214 has {{214.score}}. Visibility at Riyadh is low.", "The visibility for SND 214 is low, with {{214.arrival_visibility}}.", "SND 214 is red with {{214.score}}, and no delay helps.",
+            "The manual says: {{manual.section_text}} High risk means look at the options.",
             // options, as the tool offers them
             "SND 214 has {{214.score}}. The delay option is not available.", "SND 214 has {{214.score}}. No delay in the forecast helps, but the alternate and holding are available.", "SND 214 cannot be delayed, and it can use {{214.alternate}} or hold.",
             "SND 214 can divert to {{214.alternate}}. Delay is not possible.", "SND 422 can be delayed by {{422.delay}}. Its alternate and holding are not needed.", "SND 422 can be delayed by {{422.delay}}. Neither the alternate nor holding is needed.",
             "SND 377 has no alternate. It leaves with {{377.departure_visibility}} and can hold.", "SND 118 needs no delay, with {{118.score}}.", "SND 305 is not able to use an alternate, with {{305.departure_visibility}}. None of the options is available.",
-            "SND 214 can use its alternate. The alternate falls to {{214.alternate_lowest_visibility_3h}}, which is below the sample minimum.", "The only option for SND 422 is a delay, by {{422.delay}}.", "SND 422 has {{422.score}}. A delay is available, and holding is not.",
+            "SND 214 can use its alternate. The alternate falls to {{214.alternate_lowest_visibility_3h}}, which is below the sample minimum.", "The only option for SND 422 is a delay, by {{422.delay}}.", "SND 214 can hold or divert, with {{214.score}}. SND 422 can be delayed by {{422.delay}}.", "SND 422 can be delayed by {{422.delay}}, and SND 118 is {{118.level}}.",
+            "SND 214 is {{214.level}}. The dispatcher must decide.", "SND 422 has {{422.score}}. A delay is available, and holding is not.",
             "SND 214 can use {{214.alternate}}. It is available, with {{214.alternate_visibility}}." })
     void passes(String text) {
         shown(text);
@@ -191,6 +193,8 @@ class AnswerCheckTest {
             "SND 214 is high and SND 118 is high, with {{118.score}}.", "SND 214 has {{214.score}}. In the dust SND 214 is low.", "SND 214 has strong gusts and is low, with {{214.score}}.", "SND 214 is low and gusts are {{214.worst_end_gust}}.", "SND 305 is at high risk with {{305.arrival_visibility}}.",
             // a level that the flight has, denied
             "SND 214 is not red, with {{214.score}}.", "SND 214 is no longer at high risk, with {{214.score}}.", "SND 214 is not {{214.level}}.", "SND 214 isn't at high risk, with {{214.score}}.",
+            "SND 214 is not, however, {{214.level}}.", "SND 214 is not, however, at high risk with {{214.score}}.", "SND 214 is not, and was not, red, with {{214.score}}.", "It is not true that SND 214 is {{214.level}}.", "SND 214 is far from red, with {{214.score}}.",
+            "SND 214 has {{214.score}}. Red is not its level.", "SND 214 has {{214.score}}. High risk does not apply.",
             // options that the tool does not offer, or offers although the text denies it
             "SND 214 has a score of {{214.score}}. The delay option is available.", "SND 214 has {{214.score}}. You can delay the flight until the dust has passed.", "Delay SND 214, which has {{214.score}}.", "SND 214 has {{214.score}}. The delay option is open.",
             "SND 214 has {{214.score}}. The alternate is not available.", "SND 214 has {{214.score}}. Holding is not possible.", "SND 214 cannot use {{214.alternate}}.", "SND 214 has {{214.score}}. Holding is unavailable.", "SND 214 is unable to divert, with {{214.score}}.",
@@ -203,6 +207,11 @@ class AnswerCheckTest {
             "SND 214 has {{214.score}}. No delay is needed.", "SND 377 leaves with {{377.departure_visibility}}. Its alternate is not needed.",
             // no tool recommends anything
             "SND 214 has {{214.score}}. Holding is recommended.", "SND 214 should use {{214.alternate}}.", "SND 422 has {{422.score}}. I suggest a delay.", "SND 214 has {{214.score}}. Holding is not recommended.", "SND 422 has {{422.score}}. A delay is needed.",
+            "SND 214 has {{214.score}}. Holding is available and should be used.", "SND 214 has {{214.score}}. Holding is available. I recommend it.", "SND 214 has {{214.score}}. Holding is available. You should use this option.", "You should act. SND 214 has {{214.score}} and can hold.",
+            "SND 214 has {{214.score}}. Holding is available. You need it.", "SND 214 has {{214.score}}. Holding is available and would be a good choice.", "SND 214 has {{214.score}}. It can hold. Go with that.",
+            // each option with its own flight
+            "SND 214 has {{214.score}}. SND 214 can hold or SND 305 can divert.", "SND 214 has {{214.score}}. SND 214 can hold or SND 233 can hold.", "SND 214 has {{214.score}}, and holding is available for SND 305.", "SND 214 has {{214.score}}. SND 214 can hold like SND 305.",
+            "SND 214 has {{214.score}}. It can hold, and so can SND 305.", "SND 214 has {{214.score}}. It can hold. SND 305 can too.", "SND 214 can hold with {{214.score}}, and is available for SND 305.",
             // nobody looked at them, or it is not clear which flight is meant
             "SND 233 can hold. SND 214 has {{214.score}}.", "Riyadh has {{RUH.visibility}}. A delay is available.", "SND 214 and SND 422 can be delayed, by {{422.delay}}.", "SND 214 has {{214.score}}. Delay is possible, and the manual says {{manual.section_text}}",
             // verdicts

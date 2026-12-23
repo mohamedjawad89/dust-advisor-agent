@@ -96,8 +96,9 @@ final class AnswerCheck {
     /** "Visibility for SND 214 is", up to the word: nothing in between that could be what the word is about. */
     private static final Pattern FORECAST_IS = Pattern.compile("(?i).*\\b" + FORECAST + "(?:\\s+|\\b(?:for|of) SND \\d{3}\\b|\\b(?:is|are|was|were|be|will|stays?|remains?|too|very|quite|also|still|at|in|there|forecast|expected|the)\\b)*");
     private static final Pattern DEFINED = words("(?:red|amber|green|(?:low|medium|high)(?: risk)?) (?:means|stands for)");
-    /** Where one claim ends and the next may begin. */
-    private static final Pattern CLAUSE_END = Pattern.compile("(?i)[,;:]|\\b(?:and|but|because|so|since|as|while|although|though|whereas|however)\\b");
+    /** Anywhere before a level these may deny it, also across "however" and commas. */
+    private static final Pattern DENIES_LEVEL = words("no|not|never|no longer|cannot|nor|neither|none|without|\\w+n't|hardly|barely|scarcely|far from|anything but|false|untrue|wrong");
+    private static final Pattern LEVEL_IS_NOT = Pattern.compile("(?i)[\\w-]+(?:\\s+(?:risk|level))?\\s+(?:(?:is|was|does|did|has|can|would)\\s+(?:not|never|no longer)|cannot|\\w+n't)\\b.*");
     private static final String OPTION = "(?:delay(?:s|ed|ing)?|postpon(?:e|es|ed|ing|ement)|alternates?|alternative airports?|divert(?:s|ed|ing)?|diversions?|hold(?:s|ing)?)";
     /** One option, or several that are joined: "the alternate and holding". */
     private static final Pattern OPTIONS = words(OPTION + "(?:(?:\\s+options?)?(?:\\s*,\\s*(?:(?:and|or|nor)\\s+)?|\\s+(?:and|or|nor)\\s+)(?:(?:the|a|an|its|to|for|be|use|using|sample)\\s+)*" + OPTION + ")*");
@@ -107,13 +108,16 @@ final class AnswerCheck {
     private static final Pattern OPTION_CLAUSE_END = Pattern.compile("(?i)[,;:]|\\b(?:and|but|because|so|while|although|though|whereas|however|then)\\b");
     private static final Pattern NOT_BELOW_IT = words("(?:not|never|no longer|\\w+n't)\\s+(?:(?:go|goes|fall|falls|drop|drops|be|stay|forecast)\\s+){0,2}(?:below|above|over|under)");
     private static final Pattern DENIES = words("none|unavailable|impossible|unnecessary|unable|ruled out|rules out|out of the question|inapplicable|excluded|closed|lacks?");
-    private static final Pattern RECOMMENDS = words("recommend\\w*|advis(?:e|es|ed|able)|inadvisable|suggest\\w*|should|shouldn't|must|mustn't|ought|prefer\\w*|(?:has|have) to");
+    private static final Pattern RECOMMENDS = words("recommend\\w*|advis(?:e|es|ed|able)|inadvisable|suggest\\w*|should|shouldn't|must|mustn't|ought|prefer\\w*|(?:has|have) to|urg(?:e|es|ed)|propos(?:e|es|ed)|(?:un)?wise|ideal|opt for|go (?:with|for)|(?:good|right|sensible|smart|bad|wrong|poor) (?:choice|option|idea|move)");
+    /** "So can SND 305", "SND 305 too": the claim before, about another flight. */
+    private static final Pattern THE_SAME = Pattern.compile("(?i).*\\b(?:too|also|likewise|similarly|as well|same)\\b.*|.*\\b(?:can|could|may|might|cannot|is|does|has|not|\\w+n't)\\s*(?:SND \\d{3}\\s*)?[.!?\\s]*");
     private static final Pattern NEEDS = words("needs?|needed|necessary|unnecessary|required?|requires");
     private static final Pattern OFFERS = words("available|unavailable|possible|impossible|offered|open|feasible|viable|suitable|options?|helps?|works?|needed|necessary|unnecessary|inapplicable|appl(?:y|ies)|ruled out|excluded");
     private static final Pattern SAYS_IT = Pattern.compile("(?i)\\s*(?:it|this|that|these|those|they|both)(?:\\s+options?)?\\s+(?:is|are|was|were|would|could|can|cannot|will|does|do|\\w+n't)\\b.*");
     private static final Pattern NO_OPTION = words("(?:no|none of (?:the|its|these)|without|without any|not any)\\s+(?:other\\s+)?options?");
     private static final Pattern ALL = words("all|every|each|any|both");
     private static final Pattern ONLY = words("only|sole|just");
+    private static final String ADVICE = "it recommends something, or advises against it. Say which options are available and leave the decision to the dispatcher, without words such as should, must or recommend";
     private static final Set<String> NOT_NEEDED = Set.of("delay_not_needed", "arrival_not_affected");
     /** From one name to the next with nothing in between but words that join them. */
     private static final Pattern JOINED = Pattern.compile("(?i)(?:SND \\d{3}|aircraft \\d\\d|\\{\\{e\\d+}}|\\w+)(?:[\\s,(/&-]|\\)|\\b(?:and|or|nor|both|like|with|as well as|also)\\b)*");
@@ -156,6 +160,8 @@ final class AnswerCheck {
         /** The options that the last claim was about, for "it is not available", and their flight. */
         private Set<String> lastOptions = Set.of();
         private String lastOptionsOf;
+        /** Advice in one sentence can be about an option in another. */
+        private boolean speaksOfOptions, advises;
 
         Reading(Map<String, Evidence> evidence, Map<String, Map<String, String>> options) {
             this.evidence = evidence;
@@ -191,6 +197,9 @@ final class AnswerCheck {
             }
             if (!cites) {
                 throw new Problem("no_evidence", "it names no evidence. Write a reference such as {{e1}} for each value you use");
+            }
+            if (speaksOfOptions && advises) {
+                throw new Problem("option", ADVICE);
             }
             return parts;
         }
@@ -446,9 +455,8 @@ final class AnswerCheck {
                 }
             });
             for (int at : levelAt.keySet()) {
-                String before = words.substring(0, at);
-                if (NONE.matcher(before.substring(CLAUSE_END.matcher(before).results().mapToInt(MatchResult::end).max().orElse(0))).find()) {
-                    throw new Problem("level", "it says which level a flight does not have. Cite the level that it has");
+                if (DENIES_LEVEL.matcher(words.substring(0, at)).find() || LEVEL_IS_NOT.matcher(words.substring(at)).matches()) {
+                    throw new Problem("level", "it may deny a level. Cite the level that the flight has, in a sentence without not or no before it");
                 }
             }
         }
@@ -509,6 +517,8 @@ final class AnswerCheck {
                 }
             });
             List<MatchResult> groups = OPTIONS.matcher(text).results().toList();
+            speaksOfOptions |= !groups.isEmpty() || ANY_OPTION.matcher(text).find();
+            advises |= RECOMMENDS.matcher(text).find();
             Set<String> last = lastOptions;
             String lastOf = lastOptionsOf;
             lastOptions = Set.of();
@@ -517,6 +527,7 @@ final class AnswerCheck {
             List<Integer> ends = new ArrayList<>(OPTION_CLAUSE_END.matcher(text).results().filter(c -> groups.stream().noneMatch(g -> g.start() < c.start() && c.end() < g.end())).map(MatchResult::start).toList());
             ends.add(text.length());
             for (int end : ends) {
+                String before = lastOf;
                 int start = from;
                 from = end;
                 String clause = text.substring(start, end).replaceFirst("^[,;:]", " ");
@@ -526,6 +537,7 @@ final class AnswerCheck {
                 Set<String> named = new LinkedHashSet<>();
                 here.forEach(g -> ONE_OPTION.matcher(g.group()).results().forEach(o -> named.add(option(o.group()))));
                 Matcher any = ANY_OPTION.matcher(clause);
+                Set<String> flightsHere = new LinkedHashSet<>(flightAt.subMap(start, end).values());
                 String flight;
                 if (!named.isEmpty()) {
                     flight = flightOf(aircraftAt, flightAt, here.get(0).start(), about, s);
@@ -533,9 +545,15 @@ final class AnswerCheck {
                     named.addAll(last);
                     flight = lastOf;
                 } else if (any.find()) {
-                    allOptions(clause, options.get(String.valueOf(flightOf(aircraftAt, flightAt, start + any.start(), about, s))), none || denies);
+                    flight = flightOf(aircraftAt, flightAt, start + any.start(), about, s);
+                    advises |= NEEDS.matcher(clause).find();
+                    allOptions(clause, flightsHere.isEmpty() || flightsHere.equals(Set.of(String.valueOf(flight))) ? options.get(String.valueOf(flight)) : null, none || denies);
                     continue;
                 } else {
+                    if (!last.isEmpty() && flightsHere.stream().anyMatch(f -> !f.equals(before)) && THE_SAME.matcher(s.substring(start, end)).matches()) {
+                        throw new Problem("option", "it says the same about the options of another flight. Make a sentence of its own for each flight, and name the option");
+                    }
+                    advises |= NEEDS.matcher(clause).find();
                     denied |= Pattern.compile("(?i)(?:" + NONE.pattern() + ")\\s*$").matcher(clause).find();
                     continue;
                 }
@@ -543,10 +561,11 @@ final class AnswerCheck {
                 last = lastOptions = named;
                 lastOf = lastOptionsOf = flight;
                 boolean needs = NEEDS.matcher(clause).find(), not = none || denies;
-                if (RECOMMENDS.matcher(clause).find() || needs && !not) {
-                    throw new Problem("option", "it recommends an option or advises against one. Say which options are available and leave the decision to the dispatcher");
+                if (needs && !not) {
+                    throw new Problem("option", ADVICE);
                 }
-                Map<String, String> known = options.get(String.valueOf(flight));
+                // a clause that names a flight is about that one alone: not "SND 214 can hold or SND 305 can divert"
+                Map<String, String> known = flightsHere.isEmpty() || flightsHere.equals(Set.of(String.valueOf(flight))) ? options.get(String.valueOf(flight)) : null;
                 if (known == null) {
                     throw new Problem("option", "it speaks of a delay, an alternate or holding, and flight_options was not asked for that flight, or the flight is not clear. Name one flight in the sentence");
                 }
