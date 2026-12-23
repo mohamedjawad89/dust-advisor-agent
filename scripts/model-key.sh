@@ -68,14 +68,14 @@ restart_backend() {
   oc rollout restart deployment/advisor -n dust-app >/dev/null && oc rollout status deployment/advisor -n dust-app --timeout=300s && RESTARTED="$NOW"
 }
 # The backend is ready also when no model answers it, so a restart proves nothing about the key. Asked from inside its pod, it
-# calls each model with the key it started with, and says "ok" or a fixed word for each. One "ok" proves the key.
+# calls each model with the key it started with, for at most 28 seconds (advisor.limit.second), and says "ok" or a fixed word for each. One "ok" proves the key.
 backend_answers() {
   local there said i
   there="$(backend)" || return 1
   [ -n "$there" ] || return 0
   for i in 1 2 3; do
     [ $i = 1 ] || sleep "$W"
-    said="$(oc exec deployment/advisor -n dust-app -c advisor -- timeout 25 bash -c \
+    said="$(oc exec deployment/advisor -n dust-app -c advisor -- timeout 35 bash -c \
       'exec 3<>/dev/tcp/127.0.0.1/8082 || exit 0; printf "GET /models HTTP/1.0\r\n\r\n" >&3; cat <&3' </dev/null 2>/dev/null)" || said=""
     case "$said" in "HTTP/1."[01]" 200"*) ;; *) said="";; esac
     said="$(sed -nE 's/^((first|second): [a-z_]+)$/\1/p' <<<"$said")"

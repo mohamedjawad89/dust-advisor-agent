@@ -65,7 +65,7 @@ class Service:
 
 
 def advisor(settings, cert, at="20:00", **env):
-    limits = {"ADVISOR_LIMIT_TOTAL": "10S", "ADVISOR_LIMIT_FIRST": "6S", "ADVISOR_LIMIT_SECOND": "3.6S"}
+    limits = {"ADVISOR_LIMIT_TOTAL": "10S", "ADVISOR_LIMIT_FIRST": "4S", "ADVISOR_LIMIT_SECOND": "5.6S"}
     a = Service("advisor", **{**limits, "DUST_TOOLS_URL": tools.url, **({"ADVISOR_CA_FILE": cert} if cert else {}), **settings, **env})
     status, s = a.call("/api/session")
     assert status == 200 and a.call("/api/clock", {"session_epoch": s["snapshot"]["session_epoch"], "time": at})[0] == 200
@@ -290,8 +290,8 @@ class Assistant(unittest.TestCase):
     def test_the_check_of_the_key(self):
         """What scripts/model-key.sh asks before it revokes an old key, with its own command."""
         text = (ROOT / "scripts/model-key.sh").read_text()
-        command = re.search(r"timeout 25 bash -c \\\n\s+'([^']+)'", text)[1]
-        ok, slow = reply("OK."), dict(reply("OK."), wait_seconds=4)
+        command = re.search(r"timeout 35 bash -c \\\n\s+'([^']+)'", text)[1]
+        ok, slow = reply("OK."), dict(reply("OK."), wait_seconds=8)
 
         def settings(url, p, n):
             return {p + "ENDPOINT": url, p + "KEY": "made-up-%d" % n, p + "MODEL": "model-%d" % n}
@@ -310,7 +310,7 @@ class Assistant(unittest.TestCase):
             with advisor(env, cert) as a:
                 start = time.time()
                 r = subprocess.run(["bash", "-c", command.replace("8082", str(a.inside))], stdout=subprocess.PIPE, universal_newlines=True, timeout=30)
-                self.assertLess(time.time() - start, 5.1, "both at the same time, and not longer than the second model gets")
+                self.assertLess(time.time() - start, 7.1, "both at the same time, and not longer than the second model gets")
                 self.assertRegex(r.stdout, r"^HTTP/1\.[01] 200")
                 self.assertEqual(want, r.stdout.replace("\r", "").split("\n\n", 1)[1])
                 self.assertNotIn("made-up", r.stdout + a.log())

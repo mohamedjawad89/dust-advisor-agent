@@ -58,7 +58,7 @@ A refused request does not use up the reply, so a correct one can follow.
 
 ## Limits and output
 
-The question has one deadline of 50 seconds, and the check of the answer is inside it. The first provider gets up to 30 of them and the second up to 18, for all their requests together and to the last byte. Four model rounds and eight tool calls are shared by both providers. The retry after a rejected answer is one of the four. Calls that would go over eight are not run.
+The question has one deadline of 50 seconds, and the check of the answer is inside it. The first provider gets up to 20 of them and the second up to 28, for all their requests together and to the last byte. Four model rounds and eight tool calls are shared by both providers. The retry after a rejected answer is one of the four. Calls that would go over eight are not run.
 
 The kit checks every request to a model, also one that it answers with 401, and that the first model is done before the second one is asked.
 

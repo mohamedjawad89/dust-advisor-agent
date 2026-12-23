@@ -266,7 +266,7 @@ class InMemory(Safe):
                     links.append(self)
 
             def slow(*a):
-                links[-1].time += 29 if provider == "primary" else 21
+                links[-1].time += 31
                 return real(*a)
             with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problem", slow):
                 got = run_case.run(c, memory=True)[1]
@@ -377,7 +377,7 @@ class InMemory(Safe):
 
 
 class Deadline(Safe):
-    """Simulated time, with the real limits of 50, 30 and 18 seconds."""
+    """Simulated time, with the real limits of 50, 20 and 28 seconds."""
 
     def played(self, name="timeout", primary=None, fallback=None):
         c = case(name)
@@ -387,23 +387,23 @@ class Deadline(Safe):
         return run_case.run(c, memory=True)[1]
 
     def test_two_slow_replies_are_not_an_answer(self):
-        got = self.played("normal", primary=[20, 20])
+        got = self.played("normal", primary=[15, 15])
         self.assertEqual((got["outcome"], got["primary_failed"]), ("unavailable", "timeout"))
-        self.assertEqual(got["seconds"], 30)
+        self.assertEqual(got["seconds"], 20)
 
     def test_the_limit_is_for_all_requests_to_a_provider(self):
-        self.assertEqual(self.played("normal", primary=[15, 14.9])["outcome"], "answer")
-        self.assertEqual(self.played("normal", primary=[15, 15.1])["primary_failed"], "timeout")
+        self.assertEqual(self.played("normal", primary=[10, 9.9])["outcome"], "answer")
+        self.assertEqual(self.played("normal", primary=[10, 10.1])["primary_failed"], "timeout")
 
     def test_a_slow_body_counts(self):
-        got = self.played("normal", primary=[15, {"wait_seconds": 1, "body_seconds": 15}])
+        got = self.played("normal", primary=[10, {"wait_seconds": 1, "body_seconds": 10}])
         self.assertEqual(got["primary_failed"], "timeout")
 
     def test_a_late_second_provider(self):
-        got = self.played(fallback=[9, 8.9])
+        got = self.played(fallback=[14, 13.9])
         self.assertEqual(got["outcome"], "answer")
         self.assertAlmostEqual(got["seconds"], 47.9)
-        got = self.played(fallback=[9, 9.1])
+        got = self.played(fallback=[14, 14.1])
         self.assertEqual((got["outcome"], got["fallback_failed"], got["seconds"]), ("unavailable", "timeout", 48))
 
     def test_the_check_is_inside_the_deadline(self):
@@ -420,7 +420,7 @@ class Deadline(Safe):
                 links[-1].time += seconds
                 return real(*a)
             with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problem", slow):
-                self.assertEqual(self.played(fallback=[9, 8.9])["outcome"], outcome)
+                self.assertEqual(self.played(fallback=[14, 13.9])["outcome"], outcome)
 
     def calls(self, model, first, count):
         one = {"name": "flight_risk_score", "arguments": '{"flight": "SND 214"}'}

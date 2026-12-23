@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import fake_endpoint
 from fake_endpoint import check, example, tool_problem
 
-TOTAL, FIRST, SECOND = 50, 30, 18                                    # seconds: the whole answer, then each provider within it
+TOTAL, FIRST, SECOND = 50, 20, 28                                    # seconds: the whole answer, then each provider within it
 ROUNDS, CALLS = 4, 8                                                 # for one question, both providers together
 WORDS = {"timeout", "unreachable", "certificate", "not_https", "redirect", "key_refused", "rate_limited", "server_error", "rejected", "unknown_model",
          "malformed_reply", "invalid_tool_call", "too_many_rounds", "too_many_tool_calls", "tool_failed", "not_configured"}
@@ -263,7 +263,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Run cases of the fake model provider.")
     p.add_argument("case", nargs="*", help="case names; all when empty")
     how = p.add_mutually_exclusive_group()
-    how.add_argument("--full-time", action="store_true", help="use the real limits of 50, 30 and 18 seconds")
+    how.add_argument("--full-time", action="store_true", help="use the real limits of 50, 20 and 28 seconds")
     how.add_argument("--in-memory", action="store_true", help="no port, a simulated clock and the real limits")
     p.add_argument("--shared", action="store_true", help="one address and one key for both models, as behind a gateway")
     a = p.parse_args(argv)
