@@ -19,9 +19,9 @@ scripts/status.sh --call
 +
 Every line must say `ok`. A `PROBLEM` line says what to do. `--call` asks each model once, which costs a few tokens.
 . Sign in to the dashboard as a member of `dust-presenters`. Play and Reset must show under the map; without them you are only in `dust-viewers`.
-. Press *Reset*. The replay starts again at 06:00 for everybody who has the page open.
-. Open the *Ask the advisor* tab. The line beside the title names the models. "Not ready" comes from the settings and from the last call to each model; a model not asked yet counts as ready, and one that failed may answer the next question. So rehearse one set question at 11:00 to know. When a question gets no answer from any model, an answer recorded earlier would stand in for the three set questions at 11:00 on rule 1.0, but none are recorded yet, so the assistant says it is unavailable. The dashboard works either way.
-. Open the consoles of xref:index.adoc#_where_things_are[Where things are] in tabs of their own.
+. Press *Reset*. The replay starts again at 1 Apr 15:00 for everybody who has the page open.
+. Open the *Ask the advisor* tab. The line beside the title names the models. "Not ready" comes from the settings and from the last call to each model; a model not asked yet counts as ready, and one that failed may answer the next question. So rehearse one set question at 20:00 to know, and reset the replay after it. When a question gets no answer from any model, an answer recorded earlier would stand in for the three set questions at 20:00 on rule 2.0, but none are recorded yet, so the assistant says it is unavailable. The dashboard works either way.
+. Open the consoles and the slides of xref:index.adoc#_where_things_are[Where things are] in tabs of their own.
 
 NOTE: Not run by us. These commands are tested offline only.
 

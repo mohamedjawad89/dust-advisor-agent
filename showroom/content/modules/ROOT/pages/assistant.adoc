@@ -1,19 +1,19 @@
 = Assistant (3 minutes)
 
-*Do:* at 11:00, open *Ask the advisor* and press the set questions in turn:
+*Do:* at 20:00, open *Ask the advisor* and press the set questions in turn:
 
 . "Why is SND 214 red?"
-. "Should I delay or divert SND 214?"
+. "Should SND 214 use its alternate?"
 
 *Show:*
 
 * Each number in the answer has a small reference (e3, e9 …). Click one: the evidence panel shows the tool result it comes from.
 * *Evidence for this answer*: the tools the model called, with their results. Results the answer cites come first.
-* *What drives the score*: visibility, gusts and dust on the route, as parts of the score.
-* "Numbers matched to tool results": every number in the text is a tool result for that flight or airport.
-* The options for SND 214 from the sample: a delay of 75 minutes (Riyadh forecast at 3.3 km on the new arrival) or the alternate Qassim.
+* *What drives the score*: visibility and gusts, as parts of the score.
+* "Numbers matched to tool results": every number in the text is a tool result for that flight, airport or aircraft.
+* The options for SND 214 from the sample: no delay within the forecast helps. Its alternate Dammam is forecast at 9.7 km when the flight would land there, at 23:00, and at 1.1 km at 00:00: the dust is moving that way. Holding is offered too.
 
-*Say:* "The dispatcher chooses: delay, alternate or hold. The assistant never decides, and an option is not a dispatch clearance."
+*Say:* "The alternate is clear on arrival and in the dust an hour later. The dispatcher chooses: delay, alternate or hold. The assistant never decides, and an option is not a dispatch clearance."
 
 *If the answer has the label "Recorded answer":* no model answered, and an answer recorded earlier was shown. Its tools were called again now and its numbers checked again. Say so; do not say the model wrote it live.
 

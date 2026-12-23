@@ -17,8 +17,9 @@ antora:
     - name: calm
     - name: data
     - name: rule
-    - name: storm
+    - name: gust-front
     - name: assistant
+    - name: fleet
     - name: under-the-hood
     - name: next
     - name: say

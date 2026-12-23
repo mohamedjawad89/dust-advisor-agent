@@ -1,0 +1,17 @@
+= Gust front: the replay (2 minutes)
+
+*Do:* press *Play*. The clock moves a quarter of an hour every 1.25 seconds, for everybody. It takes 25 seconds to 20:00. Press *Pause* at 20:00.
+
+*Show:*
+
+* At 18:00 a new forecast arrives, and with it the sample alert: "Gust front alert (sample rule) for Riyadh: gusts to 39 knots expected at 18:45". The map marks Riyadh with *GF*. Visibility there is still 9.7 km.
+* At the same moment SND 214 (Jeddah to Riyadh) and SND 305 (Riyadh to Dammam) turn high, and Dammam is forecast below the sample minimum from 00:00.
+* At 19:00 the gusts arrive, 15 minutes later than forecast. At 20:00 the dust is there: Riyadh is down to 0.5 km.
+* At 20:00: SND 305 1.00 and SND 214 0.99, both high. SND 214 departs at 20:30 and lands at 22:15, when Riyadh is forecast at 0.8 km.
+* Click SND 214: the details say why, at which end, and list its three options.
+
+*Say:* "The gusts come first and the dust follows. The alert is a rule on the sample forecast. It adds nothing to an airport's own warning systems or to cockpit alerts."
+
+*Expect a question about SND 305:* it is high because it departs from Riyadh into the dust, although Dammam is still clear when it lands.
+
+NOTE: Pause at 20:00 for the assistant: its recorded answers are to be for 20:00. If the replay ran on, only a reset goes back.

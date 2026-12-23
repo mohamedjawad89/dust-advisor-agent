@@ -132,7 +132,7 @@
       const b = had[a.code];
       if (!b || typeof a.visibility !== 'number' || typeof b.visibility !== 'number') continue;
       if (a.below === true && b.below === false) out.push(['hi', after.clock, a.name + ' visibility down to ' + a.visibility.toFixed(1) + ' km, below the sample minimum']);
-      else if (a.below === false && b.below === true) out.push(['ok', after.clock, a.name + ' back above the sample minimum, ' + a.visibility.toFixed(1) + ' km']);
+      else if (a.below === false && b.below === true) out.push(['ok', after.clock, a.name + ' no longer below the sample minimum, ' + a.visibility.toFixed(1) + ' km']);
       else if (a.goesBelow === true && b.goesBelow === false) out.push(['', after.clock, a.name + ' forecast below the sample minimum from ' + a.firstBelow]);
     }
     for (const a of after.airports) {

@@ -5,8 +5,10 @@
 *Show:*
 
 * *Now* is the latest sample report for that airport; *Lowest* is the lowest visibility in the sample forecast ahead, with its time below the bars. The white line is the 1.5 km planning minimum, a sample value, not an official one.
-* The ticker shows the reports of all eight airports. The forecast is issued at 06:00, 09:00, 12:00 and 15:00; the line "As of …, forecast issued …" under the title says which one the screen uses.
+* The ticker shows the reports of all eleven airports. The forecast is issued at 15:00, 18:00, 21:00, 00:00 and 03:00; the line "As of …, forecast issued …" under the title says which one the screen uses.
 * Forecast and reports differ on purpose: each forecast issue has a fixed timing error. That is an illustration, not a measure of accuracy.
+
+*Slide:* xref:attachment$slides.html#sources[Public sources for a later phase,window=_blank].
 
 *Say:* "In a later phase these come from public sources: airport reports from the Iowa Environmental Mesonet and NOAA, and dust forecasts from CAMS. In this version they are generated."
 

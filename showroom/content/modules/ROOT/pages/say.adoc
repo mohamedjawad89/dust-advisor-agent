@@ -2,7 +2,7 @@
 
 == Safe to say
 
-* "The storm and forecast are a made-up sample. The risk score is a written rule you can read in Git."
+* "The storm follows the timing and path of the Riyadh storm of 1 April 2015. Every value is made up. The risk score is a written rule you can read in Git."
 * "The Granite model is real. It chooses the tools and writes the explanation live." Only after a live answer from the configured Granite model: the answer shows "Numbers matched to tool results" and no label "Recorded answer". Not after an answer that is withheld, unavailable or recorded.
 * "The application never sees the provider's key. The gateway holds it and limits the tokens." Cluster admins can still read it.
 
@@ -12,7 +12,9 @@
 * That it is a safety system, prevents incidents, or replaces certified weather products or pilot judgement.
 * That the check proves an answer correct, or that an option is a dispatch clearance.
 * That AI forecasts the dust or scores the risk in this version, or any accuracy figure.
-* That it predicts turbulence.
+* That it predicts turbulence or detects wind shear. The gust front alert is a sample rule on forecast gusts.
+* That the dust units or their limit mean anything for a real aircraft, or that an aircraft over the limit needs work.
+* That the screen shows what happened on 1 April 2015.
 * That the storm, reports, flights, passengers or costs are real.
 * That it runs fully inside the customer's data centre, or that the registry enforces what is deployed.
 * That an airline or authority approved it, or that 1.5 km is an official minimum.
@@ -21,3 +23,5 @@
 
 * *"Where is the AI?"* Only the assistant uses a model. The scores come from the rule.
 * *"Why is SND 305 red when Dammam is clear?"* It departs from Riyadh into the dust; the worse end counts.
+* *"Is this the real storm?"* No. The timing and the path are modelled on it. The gusts, visibility and dust are invented.
+* *"Did it know that Dammam would close?"* The sample forecast says so. The assistant only repeats it, with its evidence.

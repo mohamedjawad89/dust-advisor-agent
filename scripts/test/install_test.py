@@ -1604,6 +1604,16 @@ class Showroom(unittest.TestCase):
         self.assertEqual(sorted(pages), sorted(n[:-5] for n in os.listdir(os.path.join(ROOT, "showroom/content/modules/ROOT/pages"))))
         with read("content/modules/ROOT/nav.adoc") as f:
             self.assertEqual(pages, re.findall(r"xref:([\w-]+)\.adoc", f.read()))
+        with read("content/modules/ROOT/attachments/slides.html") as f:
+            slides = f.read()
+        self.assertNotRegex(slides, r"(?i)<script|https?://", "the slides load nothing")
+        linked = set()
+        for name in pages:
+            with read("content/modules/ROOT/pages/%s.adoc" % name) as f:
+                text = f.read()
+            self.assertLessEqual(set(re.findall(r"xref:([\w-]+)\.adoc", text)), set(pages), name)
+            linked |= set(re.findall(r"xref:attachment\$slides\.html#(\w+)\[", text))
+        self.assertEqual(linked, set(re.findall(r'<section id="(\w+)"', slides)), "each slide is linked, and each link has its slide")
         with read("nginx.conf") as f:
             conf = f.read()
         self.assertEqual({"http://127.0.0.1:8080"}, set(re.findall(r"proxy_pass (\S+);", conf)))

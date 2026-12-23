@@ -1,0 +1,13 @@
+= Fleet (1 minute)
+
+*Do:* press *Play* again and *Pause* at 2 Apr 00:00. It takes 20 seconds.
+
+*Show:*
+
+* *Dust exposure per aircraft*, under the map. Each bar grows while its aircraft is on the ground in dust, and at each departure and arrival. The white line is the sample dust limit, 10 sample dust units.
+* At 22:15 the alerts say that Aircraft 05 and Aircraft 06 passed the sample dust limit. Both are parked at Riyadh.
+* At 00:00 the map marks Dammam with *GF*: the storm has moved on.
+
+*Say:* "The same reports, seen for the aircraft. The units and the limit are a sample rule. It says nothing about the state of an aircraft, and it asks for no work on one."
+
+If the replay runs on, more aircraft pass the limit: Aircraft 01 at 00:15, Aircraft 03 at 00:45.

@@ -1,11 +1,11 @@
-= Calm: 06:00 (1 minute)
+= Calm: 1 April, 15:00 (1 minute)
 
-*Do:* show the *Data portal* tab after a reset. The clock on the map reads 06:00.
+*Do:* show the *Data portal* tab after a reset. The clock on the map reads 1 Apr 15:00.
 
 *Show:*
 
-* The four figures at the top: no flight at high risk, no airport forecast under the minimum.
-* *Flights by risk*: five flights scored low, nine read "Not scored yet". They land after the end of the newest forecast, so the rule does not score them; a flight without a score is never shown green.
-* The banner line at the bottom and "SAMPLE" in the ticker: the data is invented.
+* The five figures at the top: no flight at high risk, no gust front alert, no aircraft over the sample dust limit. One airport is already forecast below the minimum: Riyadh, later in the evening.
+* *Flights by risk*: seven flights scored low, seven read "Not scored yet". They land after the end of the newest forecast, so the rule does not score them; a flight without a score is never shown green.
+* The label under the title, "Sample storm modelled on Riyadh, 1 April 2015. Timing and path only; all values invented.", and "SAMPLE" in the ticker.
 
-*Say:* "This is a dispatcher's screen for a fictional airline on a spring morning. The storm, flights and reports are a made-up sample. Only the assistant uses a model; the scores come from a written rule."
+*Say:* "This is a dispatcher's screen for a fictional airline, on the evening of a sample storm. It follows the timing and path of a real one; every value is made up. Only the assistant uses a model; the scores come from a written rule."

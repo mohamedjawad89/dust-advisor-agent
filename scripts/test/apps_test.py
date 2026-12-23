@@ -357,7 +357,7 @@ class Page(unittest.TestCase):
             self.assertEqual(sorted(ranks, reverse=True), ranks, "highest risk first")
             for kind, clock, text in alerts:
                 self.assertEqual(m["clock"], clock)
-                self.assertRegex(text, r"^(SND \d+ now (high|medium) risk, score \d\.\d\d|\w+ (visibility down to|back above|forecast below) .*|Gust front alert \(sample rule\) for \w+: gusts to \d+ knots expected at \d\d:\d\d|Aircraft \d\d passed the sample dust limit)$")
+                self.assertRegex(text, r"^(SND \d+ now (high|medium) risk, score \d\.\d\d|\w+ (visibility down to|no longer below|forecast below) .*|Gust front alert \(sample rule\) for \w+: gusts to \d+ knots expected at \d\d:\d\d|Aircraft \d\d passed the sample dust limit)$")
         self.assertTrue(any("SND 214 now high risk" in t for _, (m, a) in zip(cases, got) for _, _, t in a), "the alert of the story")
         self.assertTrue(any("Aircraft 05 passed the sample dust limit" in t for _, (m, a) in zip(cases, got) for _, _, t in a), "the fleet beat")
         self.assertEqual(cases[0]["snapshot"]["scenario_version"], "2")

@@ -1,22 +1,25 @@
 = Dust advisor
 
-A sample dust storm drifts over Riyadh. A written rule scores the flights, and an assistant explains the scores and shows its evidence. The story is "an assistant that shows its evidence, run on OpenShift". It is not a story about weather prediction.
+A sample dust storm reaches Riyadh in the evening and moves on to the Gulf. A written rule scores the flights, and an assistant explains the scores and shows its evidence. The story is "an assistant that shows its evidence, run on OpenShift". It is not a story about weather prediction.
 
-IMPORTANT: Everything here is invented sample data: the airline (Sandline Air), flights, storm, reports and forecasts. Only airport names, codes and positions are real. This is not a safety system and not for real flight decisions.
+IMPORTANT: Sample storm modelled on Riyadh, 1 April 2015. Timing and path only; all values invented. The airline (Sandline Air), aircraft, flights, reports and forecasts are invented too. Only airport names, codes and positions are real. This is not a safety system and not for real flight decisions.
 
-== The demo in 15 minutes
+== The demo in 16 minutes
+
+The parts take 14 minutes. Two are left for changing tabs and for a question.
 
 [cols="1,1,4"]
 |===
 |Part |Minutes |What the audience sees
 
-|xref:calm.adoc[Calm] |1 |06:00. No flight is amber or red.
+|xref:calm.adoc[Calm] |1 |1 April, 15:00. No flight is amber or red.
 |xref:data.adoc[Data] |2 |The sample reports beside the sample forecast, and where they differ.
-|xref:rule.adoc[Rule and model] |3 |The risk rule in Git; SND 118 under rule 1.0 and the trial rule 1.1; what the assistant may and may not do.
-|xref:storm.adoc[Storm] |3 |The replay. At 09:00 a new forecast arrives and SND 214 turns red. Pause at 11:00.
-|xref:assistant.adoc[Assistant] |3 |"Why is SND 214 red?", then "Should I delay or divert SND 214?". The dispatcher decides.
+|xref:rule.adoc[Rule] |2 |The risk rule in Git, for takeoff and landing only; SND 118 under rule 2.0 and the trial rule 2.1.
+|xref:gust-front.adoc[Gust front] |2 |The replay. At 18:00 a sample alert for Riyadh comes before the dust; at 20:00 Riyadh is below the sample minimum. Pause at 20:00.
+|xref:assistant.adoc[Assistant] |3 |"Why is SND 214 red?", then "Should SND 214 use its alternate?". The dispatcher decides.
+|xref:fleet.adoc[Fleet] |1 |The replay runs on to midnight. Two aircraft parked at Riyadh pass the sample dust limit.
 |xref:under-the-hood.adoc[Under the hood] |2 |The trace of that answer, the tool calls, the check, the GitOps status.
-|xref:next.adoc[Next] |1 |Trained models, then Granite inside the cluster.
+|xref:next.adoc[Next] |1 |Slides: what could follow. Nothing of it is built.
 |===
 
 Before you present, go through xref:before.adoc[Before the demo]. xref:say.adoc[What to say and what not to claim] holds the sentences that are safe on stage.
@@ -24,6 +27,7 @@ Before you present, go through xref:before.adoc[Before the demo]. xref:say.adoc[
 == Where things are
 
 * The dashboard and the assistant: https://advisor-dust-app.{domain}[advisor-dust-app.{domain}]. It asks for an OpenShift sign-in. People in the group `dust-viewers` may look and ask; people in `dust-presenters` may also play and reset the replay, for everybody at once.
+* xref:attachment$slides.html[The slides,window=_blank]: five of them on one page, for the parts Data, Rule and Next.
 * https://rh-ai.{domain}[OpenShift AI]: the model registry of the demo is `dust-model-registry`.
 * https://console-openshift-console.{domain}[OpenShift Console].
 * https://openshift-gitops-server-openshift-gitops.{domain}[Argo CD]: the applications `dust` and `dust-gateway` are the install.
