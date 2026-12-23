@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -86,7 +87,17 @@ final class AnswerCheck {
     private static final Pattern NEAR = words("near(?:s|ed|ing|ly)?|close|closing|almost|approach(?:es|ed|ing)?|nowhere|soon|will|at");
     private static final Pattern EXTREME = words("lowest|highest|worst|peaks?|minimal|maximum|maximal");
     private static final Pattern LEVEL = words("red|amber|green");
-    private static final Pattern DEFINED = words("(?:red|amber|green) (?:means|stands for)");
+    /** The words of the page for the same levels. They also describe a forecast, as in "low visibility": see saysLevel. */
+    private static final Map<String, String> PAGE_LEVELS = Map.of("high", "red", "medium", "amber", "low", "green");
+    private static final Pattern PAGE_LEVEL = words("low|medium|high");
+    private static final String FORECAST = "(?:visibility|gusts?|winds?|dust|index|exposure|dose|values?|forecasts?)";
+    private static final Pattern OF_RISK = Pattern.compile("(?i)[\\s-]+(?:(?:\\w+\\s+)?risk|levels?)\\b.*");
+    private static final Pattern OF_FORECAST = Pattern.compile("(?i)\\s+(?:(?:sample|forecast|gust|expected)\\s+){0,2}" + FORECAST + "\\b.*");
+    /** "Visibility for SND 214 is", up to the word: nothing in between that could be what the word is about. */
+    private static final Pattern FORECAST_IS = Pattern.compile("(?i).*\\b" + FORECAST + "(?:\\s+|\\b(?:for|of) SND \\d{3}\\b|\\b(?:is|are|was|were|be|will|stays?|remains?|too|very|quite|also|still|at|in|there|forecast|expected|the)\\b)*");
+    private static final Pattern DEFINED = words("(?:red|amber|green|(?:low|medium|high)(?: risk)?) (?:means|stands for)");
+    /** Where one claim ends and the next may begin. */
+    private static final Pattern CLAUSE_END = Pattern.compile("(?i)[,;:]|\\b(?:and|but|because|so|since|as|while|although|though|whereas|however)\\b");
     /** From one name to the next with nothing in between but words that join them. */
     private static final Pattern JOINED = Pattern.compile("(?i)(?:SND \\d{3}|aircraft \\d\\d|\\{\\{e\\d+}}|\\w+)(?:[\\s,(/&-]|\\)|\\b(?:and|or|nor|both|like|with|as well as|also)\\b)*");
 
@@ -259,7 +270,7 @@ final class AnswerCheck {
                     }
                 }
             }
-            levels(words, aircraftAt, flightAt, about, values, s);
+            levels(words, aircraftAt, flightAt, about, valueAt, s);
             limit(words, values, aircraftAt, flightAt, s);
             alert(words, values, airportAt, where, s);
             minimum(words, values, about, where);
@@ -389,17 +400,43 @@ final class AnswerCheck {
             }
         }
 
-        private void levels(String words, TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, Set<String> about, Collection<Evidence> values, String s) throws Problem {
-            if (flightAt.isEmpty() && values.stream().anyMatch(e -> e.subjectType().equals("manual"))) {
+        private void levels(String words, TreeMap<Integer, String> aircraftAt, TreeMap<Integer, String> flightAt, Set<String> about, TreeMap<Integer, Evidence> valueAt, String s) throws Problem {
+            if (flightAt.isEmpty() && valueAt.values().stream().anyMatch(e -> e.subjectType().equals("manual"))) {
                 words = blank(words, DEFINED);   // what a level means, not which one a flight has
             }
-            Matcher m = LEVEL.matcher(words);
-            while (m.find()) {
-                String flight = flightOf(aircraftAt, flightAt, m.start(), about, s), level = m.group().toLowerCase(java.util.Locale.ROOT);
+            TreeMap<Integer, String> levelAt = new TreeMap<>();
+            LEVEL.matcher(words).results().forEach(m -> levelAt.put(m.start(), m.group().toLowerCase(java.util.Locale.ROOT)));
+            for (MatchResult m : PAGE_LEVEL.matcher(words).results().toList()) {
+                if (saysLevel(s, m)) {
+                    levelAt.put(m.start(), PAGE_LEVELS.get(m.group().toLowerCase(java.util.Locale.ROOT)));
+                }
+            }
+            for (Map.Entry<Integer, String> l : levelAt.entrySet()) {
+                String flight = flightOf(aircraftAt, flightAt, l.getKey(), about, s), level = l.getValue();
                 if (evidence.values().stream().noneMatch(e -> e.is("level") && e.subject().equals(flight) && level.equals(e.text()))) {
                     throw new Problem("level", "it gives a level that no tool result states for that flight. Cite the level");
                 }
             }
+            valueAt.forEach((at, e) -> {
+                if (e.is("level")) {
+                    levelAt.put(at, e.text());
+                }
+            });
+            for (int at : levelAt.keySet()) {
+                String before = words.substring(0, at);
+                if (NONE.matcher(before.substring(CLAUSE_END.matcher(before).results().mapToInt(MatchResult::end).max().orElse(0))).find()) {
+                    throw new Problem("level", "it says which level a flight does not have. Cite the level that it has");
+                }
+            }
+        }
+
+        /** Whether low, medium or high is the level of a flight here. It is, unless it clearly describes a forecast. */
+        private boolean saysLevel(String s, MatchResult word) {
+            String before = blank(s, REFERENCE).substring(0, word.start()), after = s.substring(word.end());
+            for (Pattern airport : airports.values()) {
+                before = blank(before, airport);
+            }
+            return OF_RISK.matcher(after).matches() || !OF_FORECAST.matcher(after).matches() && !FORECAST_IS.matcher(before).matches();
         }
 
         /** "Below the sample minimum" and its opposite: a tool result has to say so for exactly the values of the sentence. */

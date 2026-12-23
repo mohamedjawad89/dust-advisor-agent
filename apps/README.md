@@ -111,7 +111,8 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 - says "below" or "not below the sample minimum" where no tool result says so for that value, or compares in any other way
 - says "over" or "not over the sample limit" where no tool result says so for that aircraft, or speaks of an alert, or of none, where the alert of that airport says something else
 - speaks of wind shear, of inspections, checks or maintenance, or of an aircraft as airworthy, unairworthy or grounded
-- gives a level that the flight does not have, or calls a flight safe or cleared.
+- gives a level that the flight does not have, or says which one it does not have. Low, medium and high, the words of the page, count as green, amber and red unless they describe a forecast, as in "low visibility"
+- calls a flight safe or cleared.
 
 Before that, every tool result is checked against `contracts/advisor.schema.json`: its form, its snapshot, and for each value the source with its forecast time and rule version. A result that fails is refused with HTTP 502, for the screen as well.
 

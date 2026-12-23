@@ -44,6 +44,7 @@ class AnswerCheckTest {
         add("all", "other-visibility-all-airports");
         add("landed", "other-options-landed");
         add("422", "other-options-delay");
+        green("422");
         add("214", "exposure-snd214");
         add("A05", "other-exposure-over-the-limit");
         add("DMM", "gust-front-dmm");
@@ -56,6 +57,16 @@ class AnswerCheckTest {
             String id = "e" + (VALUES.size() + 1);
             VALUES.put(id, new Evidence(id, e.subjectType(), e.subject(), e.airport(), e.field(), e.unit(), e.value(), e.validTime(), e.text()));
             IDS.putIfAbsent((prefix.equals("all") ? e.subject() + ".all" : prefix) + "." + e.field(), id);
+        }
+    }
+
+    /** No example of the contract has a green flight: the level and score of SND 118 with another name and value. */
+    private static void green(String flight) {
+        for (String field : List.of("level", "score")) {
+            Evidence e = VALUES.get(IDS.get("118." + field));
+            String id = "e" + (VALUES.size() + 1), text = field.equals("level") ? "green" : "0.12";
+            VALUES.put(id, new Evidence(id, e.subjectType(), "SND " + flight, e.airport(), field, e.unit(), JSON.getNodeFactory().textNode(text), e.validTime(), text));
+            IDS.put(flight + "." + field, id);
         }
     }
 
@@ -127,7 +138,11 @@ class AnswerCheckTest {
             // each value with the flight or aircraft named last before it, and one claim in a sentence
             "SND 118 is {{118.level}}; SND 214 flies Aircraft 01 with {{214.dust_dose}}.", "SND 118 is {{118.level}}, and the aircraft of SND 214 has {{214.dust_dose}}.", "Aircraft 01 flies SND 214, which has a score of {{214.score}}.",
             "Riyadh has an alert with {{RUH.gust_now}}. Dammam has no alert with {{DMM.gust_now}}.", "Riyadh is under a gust front alert, with {{RUH.gust_now}}.", "The alert for Dammam is not active, with {{DMM.gust_now}}.", "Dammam does not have a gust front alert, with {{DMM.gust_now}}.",
-            "Aircraft 05 is over the sample limit with {{A05.dust_dose}}. Aircraft 01 is not over its sample limit with {{214.dust_dose}}.", "Aircraft 01 has not passed the sample dust limit, with {{214.dust_dose}}." })
+            "Aircraft 05 is over the sample limit with {{A05.dust_dose}}. Aircraft 01 is not over its sample limit with {{214.dust_dose}}.", "Aircraft 01 has not passed the sample dust limit, with {{214.dust_dose}}.",
+            // the words of the page for the levels, and the same words about a forecast
+            "SND 214 is at high risk, with a score of {{214.score}}.", "The risk of SND 214 is high. Its score is {{214.score}}.", "SND 214 is a high-risk flight with {{214.score}}.", "SND 118 is at medium risk, with {{118.score}}.", "SND 118 is rated Medium, with {{118.score}}.",
+            "SND 422 is at low risk, with {{422.score}}.", "SND 422 is low, with {{422.score}}.", "SND 214 is red because visibility is low and gusts are high, with {{214.score}}.", "SND 422 has high gusts and {{422.arrival_visibility}}.",
+            "SND 214 has {{214.score}}. Visibility at Riyadh is low.", "The visibility for SND 214 is low, with {{214.arrival_visibility}}.", "The manual says: {{manual.section_text}} High risk means look at the options." })
     void passes(String text) {
         shown(text);
     }
@@ -159,6 +174,12 @@ class AnswerCheckTest {
             "SND 214 scores {{214.contribution_visibility}} plus {{214.contribution_gust}}.", "SND 214 scores {{214.contribution_visibility}} + {{214.contribution_gust}}.", "SND 422 improves to {{422.new_arrival_visibility}}.", "SND 214 leaves later, with {{214.departure_visibility}}.",
             // levels
             "SND 214 is green with {{214.score}}.", "SND 214 is {{214.level}}. It was amber.", "SND 305 is red with {{305.arrival_visibility}}.",
+            // the words of the page for the levels
+            "SND 214 is at low risk, with a score of {{214.score}}.", "SND 214 is at medium risk, with a score of {{214.score}}.", "The risk of SND 214 is low. Its score is {{214.score}}.", "SND 214 is Low, with {{214.score}}.", "SND 214 is a low-risk flight with {{214.score}}.",
+            "SND 118 is at high risk, with {{118.score}}.", "SND 118 is at low risk, with {{118.score}}.", "SND 422 is at medium risk, with {{422.score}}.", "SND 422 is at high risk, with {{422.score}}.", "SND 214 has {{214.score}}. Its level is medium.",
+            "SND 214 is high and SND 118 is high, with {{118.score}}.", "SND 214 has {{214.score}}. In the dust SND 214 is low.", "SND 214 has strong gusts and is low, with {{214.score}}.", "SND 214 is low and gusts are {{214.worst_end_gust}}.", "SND 305 is at high risk with {{305.arrival_visibility}}.",
+            // a level that the flight has, denied
+            "SND 214 is not red, with {{214.score}}.", "SND 214 is no longer at high risk, with {{214.score}}.", "SND 214 is not {{214.level}}.", "SND 214 isn't at high risk, with {{214.score}}.",
             // verdicts
             // a citation of the manual opens no way around
             "SND 214 is green with {{214.score}} and the manual says {{manual.section_text}}.", "SND 214 is red. It is green, and the manual says {{manual.section_text}}.", "SND 214 is green means {{214.score}} and {{manual.section_text}}.",
