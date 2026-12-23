@@ -1,4 +1,9 @@
 install.env
+# the copies that editors make of it hold the key too
+.install.env*
+install.env~
+install.env.*
+!install.env.example
 *.key
 __pycache__/
 .venv/
