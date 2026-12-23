@@ -267,12 +267,36 @@ const tests = {
       const w = view(hm), f = (field, value, extra) => ev('flight', 'SND 214', field, value, extra);
       w.calls.push({request: {tool: 'flight_risk_score', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [f('score', 0.81), f('level', 'red')]}});
       w.calls.push({request: {tool: 'flight_options', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [f('alternate', 'Dammam (DMM)'), f('alternate_visibility', 9.7, {valid_time: time('20:00')}),
-        f('alternate_lowest_visibility_3h', 1.1), f('alternate_below_sample_minimum_3h', true)],
+        f('alternate_lowest_visibility_3h', 1.1, {valid_time: time('21:00')}), f('alternate_below_sample_minimum_3h', true)],
         options: [{option: 'delay', available: false, reason: 'none_in_forecast_window'}, {option: 'use_alternate', available: true}, {option: 'hold', available: true}]}});
       net.take('/api/view').answer(200, w); await settle(); await settle();
       assert.strictEqual(nodes.problem.textContent, '');
-      assert.ok(nodes.fdet.innerHTML.includes('<li>Delay: no delay within the forecast helps</li><li>' + status + ': visibility there 9.7 km at 20:00, lowest 1.1 km in the 3 hours after, below the sample minimum</li><li>Hold</li>'), nodes.fdet.innerHTML);
+      assert.ok(nodes.fdet.innerHTML.includes('<li>Delay: no delay within the forecast helps</li><li>' + status + ': visibility there 9.7 km at 20:00, lowest forecast in the 3 hours after 1.1 km at 21:00, falls below the sample minimum</li><li>Hold</li>'), nodes.fdet.innerHTML);
       assert.match(nodes.fdet.innerHTML, /not a dispatch clearance/);
+    }
+  },
+
+  async 'a gap in the forecast of the alternate hides no proven fall, and every option is told'() {
+    const gap = field => ({subject: {type: 'flight', id: 'SND 214'}, field, value: null, valid_time: null, missing_reason: 'missing_input'});
+    const f = (field, value, extra) => ev('flight', 'SND 214', field, value, extra);
+    const low = f('alternate_lowest_visibility_3h', 6, {valid_time: time('21:00')}), below = x => f('alternate_below_sample_minimum_3h', x);
+    const there = f('alternate_visibility', 9.7, {valid_time: time('20:00')}), all = [{option: 'delay', available: true}, {option: 'use_alternate', available: true}, {option: 'hold', available: true}];
+    const none = r => all.map(o => ({option: o.option, available: false, reason: r}));
+    const start = 'Depart with Dammam as alternate: visibility there 9.7 km at 20:00, ';
+    for (const [evidence, options, text] of [
+      [[there, gap('alternate_lowest_visibility_3h'), below(true)], all, start + 'lowest in the 3 hours after not known, falls below the sample minimum</li>'],
+      [[there, gap('alternate_lowest_visibility_3h'), gap('alternate_below_sample_minimum_3h')], all, start + 'lowest in the 3 hours after not known, not known whether it falls below the sample minimum</li>'],
+      [[there, low, below(false)], all, start + 'lowest forecast in the 3 hours after 6.0 km at 21:00</li>'],
+      [[gap('alternate_visibility'), low, below(false)], all, 'visibility there not known, lowest forecast'],
+      [[], none('not_scored'), '<ul><li>Delay: not known, an input for the score is missing</li><li>Alternate: not known, an input for the score is missing</li><li>Hold: not known, an input for the score is missing</li></ul>'],
+      [[], none('a_new_reason'), '<li>Hold: not known (a new reason)</li>']]) {
+      const {net, nodes} = page();
+      net.take('/api/session').answer(200, session('17:45')); await settle();
+      const w = view('17:45');
+      w.calls.push({request: {tool: 'flight_risk_score', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [f('score', 0.81), f('level', 'red')]}});
+      w.calls.push({request: {tool: 'flight_options', arguments: {flight: 'SND 214'}}, result: {status: 'ok', evidence: [f('alternate', 'Dammam (DMM)'), ...evidence], options}});
+      net.take('/api/view').answer(200, w); await settle(); await settle();
+      assert.ok(nodes.fdet.innerHTML.includes(text), nodes.fdet.innerHTML);
     }
   },
 

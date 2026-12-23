@@ -25,7 +25,9 @@
     none_in_forecast_window: 'no delay within the forecast helps',
     delay_not_needed: 'not needed, forecast is at or above the 3 km sample limit at departure and arrival',
     arrival_not_affected: 'not needed, arrival forecast is at or above the 3 km sample limit',
-    no_sample_alternate: 'no alternate in the sample data'
+    no_sample_alternate: 'no alternate in the sample data',
+    not_scored: 'not known, an input for the score is missing',
+    landed: 'not possible, it has landed'
   };
 
   /* ---------- reading one view: pure, also used by the tests ---------- */
@@ -91,7 +93,7 @@
         worstGust: val('flight', f.flight, 'worst_end_gust'), connections: val('flight', f.flight, 'connections_at_risk'),
         options: options[f.flight] || [], delay: val('flight', f.flight, 'delay'), newDeparture: when(val('flight', f.flight, 'new_departure')), newArrival: when(val('flight', f.flight, 'new_arrival')),
         alternate: val('flight', f.flight, 'alternate'), alternateVisibility: val('flight', f.flight, 'alternate_visibility'), alternateAt: hhmm((v('flight', f.flight, 'alternate_visibility') || {}).valid_time),
-        alternateLowest: val('flight', f.flight, 'alternate_lowest_visibility_3h'), alternateBelow: flag('flight', f.flight, 'alternate_below_sample_minimum_3h'),
+        alternateLowest: val('flight', f.flight, 'alternate_lowest_visibility_3h'), alternateLowestAt: hhmm((v('flight', f.flight, 'alternate_lowest_visibility_3h') || {}).valid_time), alternateBelow: flag('flight', f.flight, 'alternate_below_sample_minimum_3h'),
         drivers: DRIVERS.map(([field, label]) => [label, val('flight', f.flight, field)]).filter(d => typeof d[1] === 'number'),
         share: status === 'Airborne' ? (Date.parse(now) - Date.parse(f.departure)) / (Date.parse(f.arrival) - Date.parse(f.departure)) : 0
       };
@@ -322,12 +324,14 @@
     const place = String(f.alternate || '').replace(/ \([A-Z]{3}\)$/, '');
     const offered = {
       delay: () => 'Delay by ' + f.delay + ' min: departs ' + f.newDeparture + ', lands ' + f.newArrival,
-      use_alternate: () => (f.status === 'Airborne' ? 'Divert to ' + place : 'Depart with ' + place + ' as alternate') + ': visibility there ' + km(f.alternateVisibility) + ' at ' + f.alternateAt +
-        (typeof f.alternateLowest === 'number' ? ', lowest ' + km(f.alternateLowest) + ' in the 3 hours after' + (f.alternateBelow === true ? ', below the sample minimum' : '') : ', the 3 hours after are not known'),
+      use_alternate: () => (f.status === 'Airborne' ? 'Divert to ' + place : 'Depart with ' + place + ' as alternate') + ': visibility there ' + km(f.alternateVisibility) + (f.alternateAt ? ' at ' + f.alternateAt : '') +
+        // the lowest value and the fall below the minimum are two results: a gap in the forecast can hide the first and leave the second
+        (typeof f.alternateLowest === 'number' ? ', lowest forecast in the 3 hours after ' + km(f.alternateLowest) + ' at ' + f.alternateLowestAt : ', lowest in the 3 hours after not known') +
+        (f.alternateBelow === true ? ', falls below the sample minimum' : f.alternateBelow === false ? '' : ', not known whether it falls below the sample minimum'),
       hold: () => 'Hold'
     };
     const names = {delay: 'Delay', use_alternate: 'Alternate', hold: 'Hold'};
-    return f.options.filter(o => offered[o.option] && (o.available || NO_OPTION[o.reason])).map(o => o.available ? offered[o.option]() : names[o.option] + ': ' + NO_OPTION[o.reason]);
+    return f.options.filter(o => offered[o.option]).map(o => o.available ? offered[o.option]() : names[o.option] + ': ' + (NO_OPTION[o.reason] || 'not known' + reason(o.reason)));
   }
 
   function draw() {
