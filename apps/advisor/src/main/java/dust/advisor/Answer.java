@@ -20,6 +20,7 @@ final class Answer {
     private final JsonNode sent;
     private final ArrayNode calls;
     private final Map<String, Evidence> evidence = new LinkedHashMap<>();
+    private final Map<String, Map<String, String>> options = new LinkedHashMap<>();
     private int next = 1;
 
     Answer(ObjectMapper json, ReplaySession session, ToolServer tools, Snapshot snapshot) {
@@ -40,6 +41,11 @@ final class Answer {
         return evidence;
     }
 
+    /** The options of each flight that flight_options was asked about. */
+    Map<String, Map<String, String>> options() {
+        return options;
+    }
+
     /** Runs one tool and returns its result, still with the snapshot in it: take that out before a model sees it. */
     JsonNode call(String tool, JsonNode arguments) {
         ObjectNode request = json.createObjectNode();
@@ -51,6 +57,7 @@ final class Answer {
             evidence.put(e.id(), e);
             next++;
         }
+        options.putAll(Evidence.options(request, result));
         calls.addObject().<ObjectNode>set("request", request).set("result", result);
         return result;
     }

@@ -81,7 +81,7 @@ final class Recorded {
             trace.tool(c.get("tool").textValue(), start, result, c.get("arguments"));
         }
         long start = trace.now();
-        AnswerCheck.Result r = check.check(e.text, answer.evidence());
+        AnswerCheck.Result r = check.check(e.text, answer.evidence(), answer.options());
         trace.check(start, r);
         if (r.problem() != null) {
             LOG.warn("a recorded answer does not pass the check any more, so it is not shown");

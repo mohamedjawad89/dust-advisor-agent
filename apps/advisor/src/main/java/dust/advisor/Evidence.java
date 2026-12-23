@@ -62,6 +62,16 @@ record Evidence(String id, String subjectType, String subject, String airport, S
         return out;
     }
 
+    /** What flight_options says for a flight: each option with the reason why it is not available, or "" when it is. Empty for any other result. */
+    static Map<String, Map<String, String>> options(JsonNode request, JsonNode result) {
+        if (!result.has("options")) {
+            return Map.of();
+        }
+        Map<String, String> all = new HashMap<>();
+        result.get("options").forEach(o -> all.put(o.get("option").asText(), o.get("available").booleanValue() ? "" : o.path("reason").asText("unknown")));
+        return Map.of(request.at("/arguments/flight").asText(), all);
+    }
+
     /** Rounding, unit and form are decided here and nowhere else. */
     private static String print(JsonNode value, String unit, int decimals) {
         if (value.isTextual() && value.textValue().isBlank()) {
