@@ -86,7 +86,7 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 
 `calls` holds the tool calls with their results, as in the contract. A reset in the meantime gives HTTP 409, and a tool server that does not answer gives 503.
 
-- Every question stands alone. The first model gets up to 18 seconds, the second up to 10, together 30, with the tools and the check inside. Both share four rounds, eight tool calls and one retry after a refused answer.
+- Every question stands alone. The first model gets up to 30 seconds, the second up to 18, together 50, with the tools and the check inside. Both share four rounds, eight tool calls and one retry after a refused answer.
 - The first model is asked again at the next question, also when it was not ready: then it can recover by itself.
 - A request to a model is never repeated and no redirect is followed. Certificates are always checked.
 - `ADVISOR_ENDPOINT`, `ADVISOR_KEY`, `ADVISOR_MODEL` and `ADVISOR_MODEL_LABEL` (the name on the screen) set the model, `ADVISOR_FALLBACK_*` a second one, and `ADVISOR_CA_FILE` the authorities to trust.

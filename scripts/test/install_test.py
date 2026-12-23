@@ -966,7 +966,7 @@ class Demo(unittest.TestCase):
         self.assertEqual([8443], [p["containerPort"] for p in advisor["ports"]], "the port for the scripts is not named")
         with open(os.path.join(ROOT, "apps/advisor/src/main/resources/application.properties")) as f:
             settings = f.read()
-        for line in ("quarkus.http.host=127.0.0.1", "quarkus.http.port=8080", "quarkus.http.http2=false", "dust.inside-port=8082", "dust.sign-in=on", "advisor.limit.total=30s"):
+        for line in ("quarkus.http.host=127.0.0.1", "quarkus.http.port=8080", "quarkus.http.http2=false", "dust.inside-port=8082", "dust.sign-in=on", "advisor.limit.total=50s"):
             self.assertIn("\n%s\n" % line, "\n" + settings)
         self.assertEqual(("sign-in", "reencrypt", "Redirect", "60s"), (route["spec"]["to"]["name"], route["spec"]["tls"]["termination"], route["spec"]["tls"]["insecureEdgeTerminationPolicy"], route["metadata"]["annotations"]["haproxy.router.openshift.io/timeout"]))
         self.assertEqual([route["spec"]["port"]["targetPort"]], [p["name"] for p in front["spec"]["ports"]])

@@ -242,7 +242,7 @@ class InMemory(Safe):
     def test_one_retry_for_the_question_whichever_provider_answers(self):
         c = case("rejected-answer")
         tools, bad, good = c["primary"]["exchanges"]
-        for failure, word in (({"status": 503, "body": {}}, "server_error"), ({"status": 429, "body": {}}, "rate_limited"), (dict(good, wait_seconds=20), "timeout")):
+        for failure, word in (({"status": 503, "body": {}}, "server_error"), ({"status": 429, "body": {}}, "rate_limited"), (dict(good, wait_seconds=35), "timeout")):
             c["primary"]["exchanges"] = [bad, failure]                # the retry request fails, so the second provider is asked
             c["fallback"]["exchanges"] = [tools, good]
             _, got, log = run_case.run(c, memory=True)
@@ -253,7 +253,7 @@ class InMemory(Safe):
 
     def test_no_time_left_for_the_retry(self):
         real = run_case.text_problem
-        for provider, first in (("primary", None), ("fallback", 20)):
+        for provider, first in (("primary", None), ("fallback", 35)):
             c = case("rejected-answer")
             bad = c["primary"]["exchanges"][1]
             c["primary"]["exchanges"] = [dict(bad, wait_seconds=first or 1)]
@@ -266,7 +266,7 @@ class InMemory(Safe):
                     links.append(self)
 
             def slow(*a):
-                links[-1].time += 17 if provider == "primary" else 13
+                links[-1].time += 29 if provider == "primary" else 21
                 return real(*a)
             with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problem", slow):
                 got = run_case.run(c, memory=True)[1]
@@ -377,7 +377,7 @@ class InMemory(Safe):
 
 
 class Deadline(Safe):
-    """Simulated time, with the real limits of 30, 18 and 10 seconds."""
+    """Simulated time, with the real limits of 50, 30 and 18 seconds."""
 
     def played(self, name="timeout", primary=None, fallback=None):
         c = case(name)
@@ -389,22 +389,22 @@ class Deadline(Safe):
     def test_two_slow_replies_are_not_an_answer(self):
         got = self.played("normal", primary=[20, 20])
         self.assertEqual((got["outcome"], got["primary_failed"]), ("unavailable", "timeout"))
-        self.assertEqual(got["seconds"], 18)
+        self.assertEqual(got["seconds"], 30)
 
     def test_the_limit_is_for_all_requests_to_a_provider(self):
-        self.assertEqual(self.played("normal", primary=[9, 8.9])["outcome"], "answer")
-        self.assertEqual(self.played("normal", primary=[9, 9.1])["primary_failed"], "timeout")
+        self.assertEqual(self.played("normal", primary=[15, 14.9])["outcome"], "answer")
+        self.assertEqual(self.played("normal", primary=[15, 15.1])["primary_failed"], "timeout")
 
     def test_a_slow_body_counts(self):
-        got = self.played("normal", primary=[9, {"wait_seconds": 1, "body_seconds": 9}])
+        got = self.played("normal", primary=[15, {"wait_seconds": 1, "body_seconds": 15}])
         self.assertEqual(got["primary_failed"], "timeout")
 
     def test_a_late_second_provider(self):
-        got = self.played(fallback=[5, 4.9])
+        got = self.played(fallback=[9, 8.9])
         self.assertEqual(got["outcome"], "answer")
-        self.assertAlmostEqual(got["seconds"], 27.9)
-        got = self.played(fallback=[5, 5.1])
-        self.assertEqual((got["outcome"], got["fallback_failed"], got["seconds"]), ("unavailable", "timeout", 28))
+        self.assertAlmostEqual(got["seconds"], 47.9)
+        got = self.played(fallback=[9, 9.1])
+        self.assertEqual((got["outcome"], got["fallback_failed"], got["seconds"]), ("unavailable", "timeout", 48))
 
     def test_the_check_is_inside_the_deadline(self):
         real = run_case.text_problem
@@ -420,7 +420,7 @@ class Deadline(Safe):
                 links[-1].time += seconds
                 return real(*a)
             with mock.patch.object(run_case, "Memory", Link), mock.patch.object(run_case, "text_problem", slow):
-                self.assertEqual(self.played(fallback=[5, 4.9])["outcome"], outcome)
+                self.assertEqual(self.played(fallback=[9, 8.9])["outcome"], outcome)
 
     def calls(self, model, first, count):
         one = {"name": "flight_risk_score", "arguments": '{"flight": "SND 214"}'}
@@ -530,7 +530,7 @@ class Socket(Safe):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             for name, (problems, got, _) in zip(sorted(CASES), pool.map(run_case.run, sorted(CASES))):
                 self.assertEqual(problems, [], name)
-                self.assertLess(got["seconds"], 3, name)             # 30 seconds, ten times shorter
+                self.assertLess(got["seconds"], 5, name)             # 50 seconds, ten times shorter
             names = fake_endpoint.cases(True)
             for name, (problems, _, _) in zip(names, pool.map(lambda n: run_case.run(n, shared=True), names)):
                 self.assertEqual(problems, [], name + " at one address")

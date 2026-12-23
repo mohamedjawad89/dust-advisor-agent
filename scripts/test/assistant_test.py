@@ -65,7 +65,7 @@ class Service:
 
 
 def advisor(settings, cert, at="20:00", **env):
-    limits = {"ADVISOR_LIMIT_TOTAL": "6S", "ADVISOR_LIMIT_FIRST": "3.6S", "ADVISOR_LIMIT_SECOND": "2S"}
+    limits = {"ADVISOR_LIMIT_TOTAL": "10S", "ADVISOR_LIMIT_FIRST": "6S", "ADVISOR_LIMIT_SECOND": "3.6S"}
     a = Service("advisor", **{**limits, "DUST_TOOLS_URL": tools.url, **({"ADVISOR_CA_FILE": cert} if cert else {}), **settings, **env})
     status, s = a.call("/api/session")
     assert status == 200 and a.call("/api/clock", {"session_epoch": s["snapshot"]["session_epoch"], "time": at})[0] == 200
@@ -310,7 +310,7 @@ class Assistant(unittest.TestCase):
             with advisor(env, cert) as a:
                 start = time.time()
                 r = subprocess.run(["bash", "-c", command.replace("8082", str(a.inside))], stdout=subprocess.PIPE, universal_newlines=True, timeout=30)
-                self.assertLess(time.time() - start, 3.5, "both at the same time, and not longer than the second model gets")
+                self.assertLess(time.time() - start, 5.1, "both at the same time, and not longer than the second model gets")
                 self.assertRegex(r.stdout, r"^HTTP/1\.[01] 200")
                 self.assertEqual(want, r.stdout.replace("\r", "").split("\n\n", 1)[1])
                 self.assertNotIn("made-up", r.stdout + a.log())
@@ -422,7 +422,7 @@ class Line(unittest.TestCase):
             out = a.call("/api/ask", {"question": QUESTION})[1]
             took = time.time() - start
         self.assertEqual((["timeout"] * 2, ["one", "two"]), ([f["reason"] for f in out["failed"]], count))
-        self.assertTrue(5.4 < took < 7, took)
+        self.assertTrue(9.4 < took < 11, took)
 
 
 def each(suite):

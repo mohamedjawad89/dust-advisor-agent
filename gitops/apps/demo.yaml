@@ -150,7 +150,7 @@ metadata:
   name: advisor
   namespace: dust-app
   labels: {app: sign-in, app.kubernetes.io/managed-by: dust-install}
-  annotations: {haproxy.router.openshift.io/timeout: 60s}   # an answer can take 30 seconds, which is also where the router stops
+  annotations: {haproxy.router.openshift.io/timeout: 60s}   # an answer can take 50 seconds; the router alone would stop at 30
 spec:
   to: {kind: Service, name: sign-in}
   port: {targetPort: https}
