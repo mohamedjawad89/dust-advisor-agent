@@ -5,19 +5,25 @@ It reads PROVIDER_ENDPOINT, PROVIDER_KEY, PROVIDER_MODEL and, when filled in, PR
 and PROVIDER_FALLBACK_MODEL from install.env at the root of this repository, and from nowhere else: not from arguments and not
 from the environment. The file must belong to you and be readable by you only (chmod 600 install.env).
 
-For each model, at most four requests:
-  1  the service's model list: is the model offered
+For each model, at most six requests:
+  1  the service's model list: is the model offered, and the ids of all models on offer
   2  one question with the tools of contracts/tools.json and the rules for the answer (INSTRUCTIONS): HTTP status, a call to flight_risk_score, arguments as the
      contract says, usage.total_tokens in the reply, seconds taken
   3  the tool result back (from contracts/fixtures/tools): does the answer use only references such as {{e1}} for its
-     values; status, usage and seconds again. A fourth request only if the model asks for more tools first.
-When the reply to 2 does not call flight_risk_score, 3 and 4 look closer instead (not when it calls that tool with wrong
-arguments: the first line says so and the check of that model ends there):
-  - HTTP 200: the question again with tool_choice "required", then, if that brings no call, with the tool named
+     values; status, usage and seconds again. One more request only if the model asks for more tools first.
+A model that does all of this passes, with four requests at most. When the reply to 2 brings no usable call, two requests look closer:
+  - a call with wrong arguments: the error goes back to the model once, as the advisor does; then the first question again with the tool named
+  - no call, HTTP 200: the question again with tool_choice "required", then, if that brings no usable call, with the tool named
   - HTTP 400, 422, 500 or 501: the question again without the tools, then with the tools and tool_choice "required"
+The first usable call that this brings goes on with step 3, one or two more requests. The result of the model stays "fail": it did not
+do it by itself at the first try.
 
 What the lines of that search say. They are observations of single replies. They narrow the possible causes and prove none:
 how the service is set up (a tool parser, a chat template, a gateway in front) is only known to its owner.
+  wrong call            what does not fit the contract, one line for each kind: the tool, and "arguments are not JSON", "arguments are not an
+                        object", "missing field", "unknown field", "wrong type" or "value outside the contract", with the name of the
+                        field when it is one of ours. "flight number in it: yes": the value holds 214, so only its form is wrong
+  after the error went back   whether the model then made a call as the contract says. The advisor allows this one correction too
   finish_reason         stop, length, tool_calls, function_call, content_filter, none, or other: the service's word
   other tool called     yes: a call came, but to another tool, or to one that is not there, and with wrong arguments
   tool-like text        the text holds "in tags" (<tool_call> or <|tool_call|>), "as JSON" or "as code" something shaped like a call, or
@@ -28,8 +34,9 @@ how the service is set up (a tool parser, a chat template, a gateway in front) i
   tool_choice ...       whether this one request brought a call, and its HTTP status. A 400 can have many reasons
   retry without the tools   whether the same question was answered without them. If yes, the tools field may be the reason, or
                         the first failure was a passing one: the tool_choice line after it, with the tools again, helps to tell
+  answer fails on       "no text", "no reference", "a reference that is not there", "a number of its own" or "more tool calls"
 
-It prints those findings as fixed words and numbers, nothing else: never the key, the address, the reply text or the
+It prints those findings as fixed words and numbers, the names of our own tools and fields, and the ids of the models, nothing else: never the key, the address, the reply text or the
 service's error text. The key is read from the file by this program and goes only into the request header.
 Exit 0 when every model passes, 1 when one does not, 2 when the settings are not usable.
 """
@@ -44,7 +51,8 @@ SETTINGS = ROOT / "install.env"
 NAMES = {"REPO_URL", "REPO_REVISION", "PROVIDER_ENDPOINT", "PROVIDER_KEY", "PROVIDER_MODEL", "PROVIDER_FALLBACK_ENDPOINT",
          "PROVIDER_FALLBACK_KEY", "PROVIDER_FALLBACK_MODEL", "DUST_VIEWERS", "DUST_PRESENTERS"}
 ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$")      # the rule of install.sh
-MODEL = re.compile(r"^[A-Za-z0-9._:/-]+$")
+MODEL = re.compile(r"^[A-Za-z0-9._:/-]+\Z")
+MOST_IDS = 60                                                               # model ids printed
 QUESTION = "Why is SND 214 red?"
 TOOL = "flight_risk_score"
 WAIT = 30                                                                   # seconds for each request, to the last byte
@@ -212,12 +220,53 @@ def valid(call):
         return False
 
 
-def references_only(text, evidence):
-    """Whether the answer names known evidence and writes no number of its own: the core of the answer check."""
-    if not isinstance(text, str):
-        return False
+def problems(call):
+    """What does not fit the contract in a call: fixed words, and names of our own contract only. [] when it fits."""
+    if valid(call):
+        return []
+    name = call["function"]["name"]
+    if name not in check.TOOLS:
+        return ["a tool that is not in the contract"]
+    schema, out = check.TOOLS[name]["arguments"], []
+    try:
+        given = json.loads(call["function"]["arguments"])
+    except (ValueError, RecursionError):
+        return [name + ": arguments are not JSON"]
+    if not isinstance(given, dict):
+        return [name + ": arguments are not an object"]
+    out += ["missing field " + f for f in schema["required"] if f not in given]
+    if set(given) - set(schema["properties"]):
+        out.append("unknown field")
+    for f, rule in schema["properties"].items():
+        if f in given and check.errors(rule, given[f]):
+            fits = check.TYPES[rule.get("type", "string")](given[f])         # a rule with a list of values has no type: its values are texts
+            seen = ", flight number in it: " + yes("214" in json.dumps(given[f])) if f in ("flight", "aircraft_or_flight") else ""
+            out.append("%s %s%s" % ("value outside the contract in field" if fits else "wrong type in field", f, seen))
+    return ["%s: %s" % (name, x) for x in out]
+
+
+def not_accepted(text, evidence):
+    """Why the answer is not one with known references only, in fixed words, or None: the core of the answer check."""
+    if not isinstance(text, str) or not text.strip():
+        return "no text"
     named = re.findall(r"\{\{(e\d+)\}\}", text)
-    return bool(named) and set(named) <= set(evidence) and not re.search(r"\d", re.sub(r"\{\{e\d+\}\}|SND \d+", "", text))
+    if not named:
+        return "no reference"
+    if not set(named) <= set(evidence):
+        return "a reference that is not there"
+    return "a number of its own" if re.search(r"\d", re.sub(r"\{\{e\d+\}\}|SND \d+", "", text)) else None
+
+
+def on_offer(listing, key, endpoint):
+    """The ids of the model list, without any that could hold more than a model name."""
+    try:
+        ids = [m.get("id") for m in listing["data"]]
+    except (LookupError, TypeError, AttributeError):
+        return "unknown"
+    fine = sorted({i for i in ids if isinstance(i, str) and len(i) <= 100 and MODEL.match(i) and "://" not in i
+                   and key not in i and urlsplit(endpoint).hostname.lower() not in i.lower()})
+    left = len([i for i in ids if i not in fine]) + max(0, len(fine) - MOST_IDS)
+    return (", ".join(fine[:MOST_IDS]) or "none") + (" (and %d not shown)" % left if left else "")
 
 
 def finish(reply):
@@ -269,30 +318,69 @@ def prompt_tokens(reply):
 
 
 def look_closer(ask, status, reply, m, calls):
-    """At most two more requests, and the lines that say what was seen, not why. See the top of this file for the words."""
-    lines = []
+    """Two more requests at most, and the lines that say what was seen, not why. See the top of this file for the words.
+    Returns (lines, how, m, calls, messages): the first usable call, how it came, and the messages that led to it; how is None without one."""
+    lines, found = [], []
 
-    def forced(name, choice):
-        s, r, took = ask(tool_choice=choice)
+    def closer(title, how, messages=None, **choice):
+        s, r, took = ask(**dict(choice, **({"messages": messages} if messages else {})))
         got, c = calls_of(r) if s == 200 else (None, None)
         hits = [x for x in c or [] if x["function"]["name"] == TOOL]
-        lines.append("  tool_choice %s: call %s, arguments as the contract: %s, tool-like text: %s, HTTP %s, %.1f s%s" % (
-            name, yes(hits), yes(hits and all(valid(x) for x in hits)), written(got.get("content"))[0] if got else "no", s, took, form(s, got)))
-        return bool(hits)
+        lines.append("  %s: call %s, arguments as the contract: %s, tool-like text: %s, HTTP %s, %.1f s%s" % (
+            title, yes(hits), yes(hits and all(valid(x) for x in hits)), written(got.get("content"))[0] if got else "no", s, took, form(s, got)))
+        lines.extend(wrong(c))
+        if hits and all(valid(x) for x in c) and not found:
+            found.append((how, got, c, messages))
+        return bool(found)
 
-    if status == 200:
-        word, usable = written(m.get("content"))
-        lines.append("  no call: finish_reason %s, text: %s, other tool called: %s" % (finish(reply), yes((m.get("content") or "").strip()), yes(calls)))
-        lines.append("  tool-like text: %s, arguments as the contract: %s, tool-like content in another field: %s, prompt tokens: %s" % (word, yes(usable), elsewhere(m), prompt_tokens(reply)))
-        if not forced("required", "required"):
-            forced("by name", {"type": "function", "function": {"name": TOOL}})
-    else:
+    def named():
+        closer("tool_choice by name", "after the call by name", tool_choice={"type": "function", "function": {"name": TOOL}})
+
+    def required():
+        return closer("tool_choice required", "after the required call", tool_choice="required")
+
+    lines += wrong(calls)
+    if status != 200:
         s, r, took = ask(tools=None)
         got = calls_of(r)[0] if s == 200 else None
         lines.append("  retry without the tools: answered: %s, HTTP %s, %.1f s%s" % (yes(got is not None), s, took, form(s, got)))
-        forced("required", "required")
-    lines.append("  these are observations; the cause is not confirmed")
-    return lines
+        required()
+    elif any(c["function"]["name"] == TOOL for c in calls):
+        back = [{"role": "assistant", "content": m.get("content"), "tool_calls": calls}]
+        for c in calls:
+            what = problems(c)
+            back.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps({"error": told(what[0]) if what else "not run, because another call was wrong"})})
+        closer("after the error went back", "after the corrected call", ask.messages + back)
+        named()
+    else:
+        word, usable = written(m.get("content"))
+        lines.append("  no call: finish_reason %s, text: %s, other tool called: %s" % (finish(reply), yes((m.get("content") or "").strip()), yes(calls)))
+        lines.append("  tool-like text: %s, arguments as the contract: %s, tool-like content in another field: %s, prompt tokens: %s" % (word, yes(usable), elsewhere(m), prompt_tokens(reply)))
+        if not required():
+            named()
+    return (lines, *(found[0] if found else (None, m, calls, None)))
+
+
+def wrong(calls):
+    """A line for each kind of mistake in these calls."""
+    return ["  wrong call: " + x for x in dict.fromkeys(p for c in calls or [] for p in problems(c))][:8]
+
+
+def told(problem):
+    """The same mistake in the words that the advisor sends to the model (ToolCall.java)."""
+    name, _, what = problem.partition(": ")
+    field = what.split(",")[0].split(" ")[-1]
+    if not what:
+        return "there is no such tool"
+    if what == "arguments are not JSON":
+        return "the arguments are not valid JSON"
+    if what == "arguments are not an object":
+        return "the arguments must be a JSON object"
+    if what == "unknown field":
+        return "this tool takes no other arguments than: " + ", ".join(check.TOOLS[name]["arguments"]["properties"])
+    if what.startswith("missing field"):
+        return "the argument %s is missing" % field
+    return "the argument %s has a value that is not allowed. See the description of the tool" % field
 
 
 def usage(reply):
@@ -319,6 +407,8 @@ def one(label, endpoint, key, model, results):
     except (LookupError, TypeError, AttributeError):
         offered = "unknown"
     lines.append("  offered: %s (model list: HTTP %s)" % (offered, status) if isinstance(status, int) else "  offered: unknown (model list: %s)" % status)
+    if status == 200:
+        lines.append("  models on offer: " + on_offer(listing, key, endpoint))
 
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["arguments"]}} for t in check.TOOLS.values()]
     messages, evidence, passed = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": QUESTION}], {}, False
@@ -326,15 +416,21 @@ def one(label, endpoint, key, model, results):
     def ask(**other):
         body = dict({"model": model, "messages": messages, "tools": tools, "max_tokens": 800, "temperature": 0}, **other)
         return request("POST", endpoint + "/chat/completions", key, {k: v for k, v in body.items() if v is not None})
+    ask.messages = messages
 
     status, reply, took = ask()
     m, calls = calls_of(reply) if status == 200 else (None, None)
     asked = [c for c in calls or [] if c["function"]["name"] == TOOL]
     lines.append("  tool call: %s, arguments as the contract: %s, usage: %s, HTTP %s, %.1f s%s" % (
         yes(asked), yes(asked and all(valid(c) for c in asked)), yes(usage(reply)), status, took, form(status, m)))
-    if status in (400, 422, 500, 501) or m is not None and not asked and not (calls and all(valid(c) for c in calls)):
-        lines += look_closer(ask, status, reply, m, calls)
+    how = ""                                                         # how the call came, when not by itself at the first try
+    if status in (400, 422, 500, 501) or m is not None and not (calls and all(valid(c) for c in calls)):
+        more, how, m, calls, led = look_closer(ask, status, reply, m, calls)
+        lines += more
+        messages[:] = led or messages
     for round_ in (3, 4):
+        if how is None:
+            break
         if not calls or not all(valid(c) for c in calls):
             break
         messages.append({"role": "assistant", "content": m.get("content"), "tool_calls": calls})
@@ -354,9 +450,15 @@ def one(label, endpoint, key, model, results):
         if calls and round_ == 3:
             lines.append("  more tool calls first: %d, HTTP %s, %.1f s" % (len(calls), status, took))
             continue
-        passed = bool(asked) and m is not None and not calls and references_only(m.get("content"), evidence)
-        lines.append("  answer with references only: %s, usage: %s, HTTP %s, %.1f s%s" % (yes(passed), yes(usage(reply)), status, took, form(status, m)))
+        why = "more tool calls" if calls else not_accepted(m.get("content"), evidence) if m is not None else None
+        good = m is not None and why is None
+        lines.append("  %sanswer with references only: %s, usage: %s, HTTP %s, %.1f s%s" % (how and how + ", ", yes(good and (asked or how)), yes(usage(reply)), status, took, form(status, m)))
+        if why:
+            lines.append("  answer fails on: " + why)
+        passed = good and bool(asked) and not how
         break
+    if how != "":
+        lines.append("  these are observations; the cause is not confirmed")
     passed = passed and offered == "yes"
     lines.append("  result: %s" % ("pass" if passed else "fail"))
     return passed, lines
@@ -369,7 +471,7 @@ def main():
         print("model-check: %s. Nothing was sent." % e, file=sys.stderr)
         return 2
     results, ok = fixtures(), True
-    print("model-check: %d model(s), at most 4 requests each. No key, address or reply text is printed." % len(todo))
+    print("model-check: %d model(s), at most 6 requests each. No key, address or reply text is printed." % len(todo))
     if len(todo) == 1:
         print("second model: not set (PROVIDER_FALLBACK_MODEL)")
     for label, endpoint, key, model in todo:
