@@ -53,7 +53,8 @@ final class HttpToolServer implements ToolServer {
     }
 
     private JsonNode send(HttpRequest.Builder request) {
-        long time = end == null ? ONE_CALL.toNanos() : Math.min(ONE_CALL.toNanos(), end - System.nanoTime());
+        long start = System.nanoTime();
+        long time = end == null ? ONE_CALL.toNanos() : Math.min(ONE_CALL.toNanos(), end - start);
         if (time <= 0) {
             LOG.warn("tool server: no time left for another call");
             throw Refused.unavailable();
@@ -61,7 +62,7 @@ final class HttpToolServer implements ToolServer {
         // waits here and not with the timeout of the request, which may end with the headers and leave the body without a limit
         CompletableFuture<HttpResponse<String>> running = http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString());
         try {
-            HttpResponse<String> r = running.get(time, TimeUnit.NANOSECONDS);
+            HttpResponse<String> r = running.get(time - (System.nanoTime() - start), TimeUnit.NANOSECONDS);
             if (r.statusCode() == 200) {
                 return json.readTree(r.body());
             }

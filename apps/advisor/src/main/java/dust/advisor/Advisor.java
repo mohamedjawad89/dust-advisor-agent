@@ -184,6 +184,10 @@ public class Advisor {
         }
         ObjectNode out = frame(a.snapshot()).put("fixed", time != null || rule != null);
         out.set("calls", a.finish());
+        if (System.nanoTime() - end >= 0) {   // the work here after the last answer counts too
+            LOG.warn("a view was ready too late");
+            throw Refused.unavailable();
+        }
         return out;
     }
 

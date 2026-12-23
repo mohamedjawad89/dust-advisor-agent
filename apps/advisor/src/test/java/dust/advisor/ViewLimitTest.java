@@ -104,6 +104,23 @@ class ViewLimitTest {
         assertEquals(before, asked.get(), "no call after the end");
     }
 
+    /** The last answer is there in time, and the work on it here is not done before the end. */
+    @Test
+    void aViewThatIsReadyTooLateIsNotGiven() {
+        AtomicInteger calls = new AtomicInteger();
+        ToolServer slowAtTheEnd = SnapshotTest.tools(r -> {
+            if (calls.incrementAndGet() == 10) {
+                try {
+                    Thread.sleep(10_200);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        endedAt(10, view(new Advisor(JSON, slowAtTheEnd, "2.0", null, null, null)));
+        assertEquals(10, calls.get(), "every call was answered");
+    }
+
     @Test
     void anAnswerThatStopsHalfwayCountsAsNone() {
         bodyMillis = NEVER;
