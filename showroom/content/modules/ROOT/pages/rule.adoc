@@ -3,7 +3,12 @@
 *Do:*
 
 . Show the slide xref:attachment$slides.html#profile[Where dust counts,window=_blank]: the rule scores takeoff and landing, not the cruise.
-. Show the rule in Git: `rules/` in the repository, versions 2.0 and 2.1. Each end of a flight gets 0.75 × visibility + 0.25 × gusts, and the score is the worse end. Green below 0.3, amber from 0.3, red from 0.6.
+. Show the rule in Git: `rules/` in the repository, versions 2.0 and 2.1. The rule first turns the weather at each end of a flight into two parts from 0 to 1. Under 2.0:
++
+* the visibility part is 0 at 5 km or more and rises to 1 at 1.5 km or less;
+* the gust part is 0 at 15 knots or less and rises to 1 at 35 knots or more.
++
+The score of an end is 0.75 × the visibility part + 0.25 × the gust part. Before departure the worse end counts; after departure only the arrival end. Green below 0.3, amber from 0.3, red from 0.6.
 . Move the slider to 21:00. The view is fixed at that time; the replay for everybody stays where it is. SND 118 (Madinah to Riyadh) is medium, 0.40.
 . Tick *Trial rule v2.1*. The same moment under the trial rule: SND 118 is high, 0.62. No other flight changes its level.
 . Press *Back to the replay*. *Play* and *Reset* also go back to rule 2.0 and the live clock.
@@ -12,7 +17,7 @@
 *Say:*
 
 * "Rule 2.0 is the active one. 2.1 is a stricter trial rule, for comparison: visibility starts to count below 8 km instead of 5 km. The options for a flight do not depend on the rule version."
-* "Amber means keep watching. Visibility and gusts raise the score, but visibility stays above the 3 km sample limit of the options, so there is nothing to change yet."
+* "Amber means keep watching. Lower visibility and stronger gusts raise the score, but visibility stays above the 3 km sample limit of the options, so there is nothing to change yet."
 
 The screen says low, medium and high for green, amber and red.
 

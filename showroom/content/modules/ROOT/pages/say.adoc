@@ -22,6 +22,6 @@
 == Questions to expect
 
 * *"Where is the AI?"* Only the assistant uses a model. The scores come from the rule.
-* *"Why is SND 305 red when Dammam is clear?"* It departs from Riyadh into the dust; the worse end counts.
+* *"Why is SND 305 red when Dammam is clear?"* It departs from Riyadh into the dust, and before departure the worse end counts. Once it is in the air, only its arrival counts.
 * *"Is this the real storm?"* No. The timing and the path are modelled on it. The gusts, visibility and dust are invented.
-* *"Did it know that Dammam would close?"* The sample forecast says so. The assistant only repeats it, with its evidence.
+* *"Did it know that Dammam would close?"* No. The sample forecast shows visibility at Dammam below the sample minimum from 00:00. That is not a closure: nothing here says whether an airport is open. The assistant only repeats the forecast, with its evidence.
