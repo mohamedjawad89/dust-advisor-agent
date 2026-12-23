@@ -51,7 +51,7 @@ SETTINGS = {"password or key in a setting": re.compile(SETTING % (SECRET, SECRET
 KEY_LINE = re.compile(r"^[ \t]*(?:#[ \t]*)*(?:export[ \t]+)?PROVIDER(?:_FALLBACK)?_KEY=(.*)$", re.M)
 # Compared with the whole value: what a program fills in, code, and the made-up values of the tests.
 NO_VALUE = re.compile(r"""\W*|\$[A-Za-z_({].*|%s(?:\W.*)?|[\[({<].*|r["'].*|\w+\(.*|lambda:?|(?i:true|false|none|null)|KEYS?2?|self\.\w+
-    |stops|from-the-shell|from-outside|SENTINEL|0123456789abcdef|maas-upstream-(?:%s-%s|\$n-\$.*|other)|password:\ |eyJ|the-key""", re.X | re.S)
+    |stops|from-the-shell|from-outside|SENTINEL|0123456789abcdef|maas-upstream-(?:%s-%s|\$n-\$.*|other)|password:\ |eyJ|m\.on_offer\(\{"data":""", re.X | re.S)
 RESERVED = re.compile(r"(?:https?://)?(?:[^/@\s]*@)?(?:[\w-]+\.)*(?:example\.(?:com|net|org)|example|test|invalid|localhost)(?:[:/\\].*)?", re.I | re.S)
 LARGE = 1 << 20
 ARCHIVE = r"\.(?:zip|tar|t?gz|tgz|bz2|xz|7z|jar|war|p12|jks|pfx|har|log|sqlite|db)$"
