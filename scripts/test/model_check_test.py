@@ -484,7 +484,7 @@ class WithoutSockets(unittest.TestCase):
 
     def test_the_models_on_offer(self):
         m = module()
-        show = lambda ids, key="the-key": m.on_offer({"data": [{"id": i} for i in ids]}, key, "https://model.example.test/v1")
+        show = lambda ids: m.on_offer({"data": [{"id": i} for i in ids]}, "the-key", "https://model.example.test/v1")
         self.assertEqual("a-model, org/b:1", show(["org/b:1", "a-model"]))
         hidden = [MARK + " with words", "x-the-key-x", "Model.Example.Test/a", "http://a", "a" * 101, "a\n", 7, None, [MARK]]
         self.assertEqual("a (and %d not shown)" % len(hidden), show(["a"] + hidden))
