@@ -123,16 +123,21 @@ class Facts:
         return None
 
     def alternate_window(self, place):
-        """(lowest visibility and its step, below the minimum, the last step looked at) at the alternate after a diverted arrival.
+        """(lowest visibility and its step, below the minimum, the last step looked at, why one of them is missing) at the alternate after a diverted arrival.
 
-        A forecast that ends inside the window can show that visibility falls below the minimum, never that it does not."""
+        Every step is looked at. One reading below the minimum proves the fall. "Not below" and a lowest value need every reading that the
+        forecast reaches, and "not below" also a forecast that reaches the end of the window."""
         first = risk.next_step(self.arr + timedelta(minutes=int(self.day["diversion_minutes"])))
         last = first + timedelta(minutes=int(self.day["alternate_window_minutes"]))
-        rows = [(r["visibility"], risk.when(r["valid_time"])) for r in self.fc["airports"].get(place, []) if first <= risk.when(r["valid_time"]) <= last and r["visibility"] is not None]
-        v, t = min(rows, key=lambda r: r[0]) if rows else (None, None)
-        if v is None or v >= self.minimum and last > self.end:
-            return None, None, None, None
-        return v, t, v < self.minimum, min(last, self.end)
+        end, rows, t = min(last, self.end), [], first
+        while t <= end:
+            rows.append((self.forecast(place, t), t))
+            t += risk.STEP
+        under = any(v is not None and v < self.minimum for v, _ in rows)
+        gap = any(v is None for v, _ in rows)
+        why = "missing_input" if gap else "not_in_window" if not rows or last > self.end and not under else None
+        v, t = min(rows, key=lambda r: r[0]) if not why else (None, None)
+        return v, t, True if under else None if why else False, end if under or not why else None, why
 
     def option_reason(self, option):
         """Why an option is not available, or None when it is."""
@@ -146,8 +151,12 @@ class Facts:
             return "arrival_not_affected"
         return "no_sample_alternate" if option == "use_alternate" and not self.flight["alternate"] else None
 
-    def missing_reason(self):
-        """The only reason a missing value of this call may give."""
+    def missing_reason(self, name):
+        """The only reason a missing value of this field may give."""
+        if name.startswith("alternate_") and self.result["status"] == "scored":
+            if name != "alternate_visibility":
+                return self.alternate_window(self.flight["alternate"])[4]
+            return "not_in_window" if risk.next_step(self.arr + timedelta(minutes=int(self.day["diversion_minutes"]))) > self.end else "missing_input"
         if self.tool in ("flight_risk_score", "flight_options"):
             return "not_in_window" if self.result["status"] == "scored" else self.result.get("reason", self.result["status"])
         if self.tool in ("gust_front_alert", "aircraft_exposure"):
@@ -210,7 +219,7 @@ class Facts:
             if f["time"] == "none":
                 return None, None if late is None else {"delay": late.seconds // 60, "new_departure": self.dep + late, "new_arrival": self.arr + late}[name]
             if name.startswith("alternate_") and name != "alternate_visibility":
-                v, t, under, last = self.alternate_window(place)
+                v, t, under, last, _ = self.alternate_window(place)
                 return (t, v) if name == "alternate_lowest_visibility_3h" else (last, under)
             t = self.dep if "departure" in name else self.arr
             if name == "alternate_visibility":
@@ -247,7 +256,7 @@ def check_evidence(facts, f, e, say, name):
             say("value", name + " is reported missing, but the sample day has it")
         elif given and given != t:
             say("time", name + " has the wrong time")
-        elif e["missing_reason"] != facts.missing_reason():
+        elif e["missing_reason"] != facts.missing_reason(f["field"]):
             say("value", name + " gives the wrong reason for the missing value")
     elif want is not None and given != t:
         say("time", "%s is for %s, not %s" % (name, e["valid_time"], t and t.isoformat()))

@@ -303,6 +303,38 @@ class Contract(unittest.TestCase):
         got = told(lambda rows: [r.update(visibility=1.4 if r is rows[-2] else 6.0) for r in rows])
         self.assertEqual((got["alternate_lowest_visibility_3h"], got["alternate_below_sample_minimum_3h"]), ((1.4, None), (True, None)))
 
+    def test_a_gap_in_the_alternate_forecast_is_no_complete_window(self):
+        """In the air at 21:00 the forecast covers 23:00 to 02:00. Without one reading of it, neither a lowest value nor "not below" may pass."""
+        exact = lambda day: json.loads(json.dumps(day), parse_float=Fr, parse_int=Fr)
+        names = ("alternate_visibility", "alternate_lowest_visibility_3h", "alternate_below_sample_minimum_3h")
+        def day_with(gap=None, low=None, absent=False):
+            day = read(FIX / "sample-day.json"); rows = next(f for f in day["forecasts"] if f["issued"] == at("21:00").isoformat())["airports"]["DMM"]
+            for r in rows:
+                r["visibility"] = 1.4 if low and r["valid_time"] == at(low).isoformat() else 6.0
+                if gap and r["valid_time"] == at(gap).isoformat():
+                    r["visibility"] = None
+            if absent:
+                rows[:] = [r for r in rows if r["visibility"] is not None]
+            return day
+        def told(call):
+            ev = {e["field"]: e for e in call["result"]["evidence"]}
+            return [ev[n].get("missing_reason", ev[n]["value"]) for n in names]
+        make = lambda day: build_fixtures.ex_options(day, "SND 214", now="21:00")
+        whole, fall = make(day_with()), make(day_with(low="00:30"))
+        self.assertEqual((told(whole), told(fall)), ([6.0, 6.0, False], [6.0, 1.4, True]))
+        for absent in (False, True):
+            for gap in ("23:00", "00:00", "02:00"):
+                first = "missing_input" if gap == "23:00" else 6.0
+                for low, was, want in ((None, whole, [first, "missing_input", "missing_input"]), ("00:30", fall, [first, "missing_input", True])):
+                    day = day_with(gap, low, absent)
+                    self.assertNotEqual(check.check_calls([was], exact(day)), [], "%s %s %s" % (gap, low, absent))
+                    call = make(day)
+                    self.assertEqual((told(call), check.check_calls([call], exact(day))), (want, []), "%s %s %s" % (gap, low, absent))
+                    next(e for e in call["result"]["evidence"] if e["field"] == names[1])["missing_reason"] = "not_in_window"
+                    self.assertNotEqual(check.check_calls([call], exact(day)), [], "the wrong reason")
+            for gap in ("22:45", "02:15"):
+                self.assertEqual(check.check_calls([whole], exact(day_with(gap, absent=absent))), [], "outside the window")
+
     def test_alerts_and_doses_at_every_step(self):
         day, t = read(FIX / "sample-day.json"), at("15:00")
         while t <= at("06:00"):

@@ -128,6 +128,15 @@ class ToolsTest {
             row(d, "DMM", "2015-04-01T23:30:00+03:00").putNull("visibility");
         }));
         assertEquals("missing_input true", after(d -> row(d, "DMM", "2015-04-01T23:30:00+03:00").putNull("visibility")), "one value below is proof, also beside a gap");
+        ObjectNode day = day();
+        ArrayNode rows = (ArrayNode) forecast(day).at("/airports/DMM");
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            if (rows.get(i).get("valid_time").textValue().equals("2015-04-01T23:00:00+03:00")) {
+                rows.remove(i);
+            }
+        }
+        JsonNode r = with(day).call(request("flight_options", NOW, ISSUE, "2.0", "flight", "SND 214"));
+        assertEquals("missing_input", item(r, "alternate_visibility").path("missing_reason").textValue(), "a row that is not there, inside the forecast");
     }
 
     @Test

@@ -71,6 +71,8 @@ All three options are always listed, in the order delay, alternate, hold. One th
 8. **Alternate and connections** exist for SND 214 only. Other flights answer `no_sample_data` or `no_sample_alternate`.
 9. **Visibility at the alternate** is a value about the flight, read at the diverted arrival: the planned arrival plus 45 minutes. A sentence may name the alternate airport only with that flight's `alternate...` fields.
 10. **The three hours after it.** The window starts at the diverted arrival and includes both ends. A forecast that ends inside the window can show that the alternate falls below the minimum, but not that it stays above. In that second case both fields are missing with `not_in_window`.
+    `alternate_lowest_visibility_3h` is the lowest of the readings that the forecast has inside the window, with its time. When the forecast ends early it is not the lowest of the whole three hours, so a screen or an answer gives the value with its time, or says "forecast", and never "the lowest in three hours".
+    A reading that is null or absent hides the lowest value (`missing_input`). The flag is then `true` if another reading is below the minimum, else missing with the same reason.
 11. **A gust that "reaches" 35 kt** is below 35 kt now. Where the gust is already that high the front has arrived, and only a rise of 15 kt raises the alert again. The step now is not part of the next 60 minutes; the step 60 minutes ahead is.
 12. **Dose on the ground.** Only whole quarter hours on the ground count, each with the dust index at its end. A departure or arrival between two steps uses the next step, and counts once the replay has reached that step.
 

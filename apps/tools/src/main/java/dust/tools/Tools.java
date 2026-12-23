@@ -455,7 +455,8 @@ final class Tools {
             String name = day.airports.get(f.alternate()).name() + " (" + f.alternate() + ")";
             out.add(f.name(), f.alternate(), "alternate", name, null, null);
             OffsetDateTime there = SampleDay.nextStep(f.arrival().plusMinutes(day.diversionMinutes)), last = there.plusMinutes(day.alternateWindowMinutes);
-            out.reading(f.name(), f.alternate(), "alternate_visibility", forecastAt(f.alternate(), there, "visibility"));
+            List<Reading> here = there.isAfter(forecast.validTo()) ? List.of() : forecast.airports().between(f.alternate(), there, there, "visibility");
+            out.reading(f.name(), f.alternate(), "alternate_visibility", here.isEmpty() ? Reading.none("not_in_window") : here.get(0));
             afterDiversion(f, there, last);
             return null;
         }

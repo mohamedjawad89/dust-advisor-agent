@@ -49,7 +49,7 @@ def points(day):
 
     facts = check.Facts(day, {"replay_time": at("20:00").isoformat(), "rule_version": "2.0"}, "flight_options", {"flight": "SND 214"})
     there = facts.arr + timedelta(minutes=int(day["diversion_minutes"]))
-    v, (low, when, below, _) = facts.forecast("DMM", there), facts.alternate_window("DMM")
+    v, (low, when, below, _, _) = facts.forecast("DMM", there), facts.alternate_window("DMM")
     out.append((facts.flight["alternate"] == "DMM" and v is not None and v > 3 and below is True,
                 "20:00: Dammam forecast %.1f km at the diverted arrival %s, then %s km at %s" % (v, hm(there), low and "%.1f" % low, hm(when))))
 

@@ -325,13 +325,17 @@ def ex_options(day, name, **k):
             if alt:
                 put("alternate", "%s (%s)" % (AIRPORTS[alt][0], alt), "text", None, alt, "schedule")
                 there = risk.next_step(arr + timedelta(minutes=day["diversion_minutes"])); last = there + timedelta(minutes=day["alternate_window_minutes"])
-                seen = [r for r in x.fc["airports"][alt] if there <= risk.when(r["valid_time"]) <= last]
-                least = min(seen, key=lambda r: r["visibility"], default=None); end = risk.when(x.fc["valid_to"])
-                if least and least["visibility"] >= minimum and last > end:
-                    least = None                                     # the forecast ends too early to say it stays above
-                put("alternate_visibility", vis(alt, there), "km", there if vis(alt, there) is not None else None, alt, reason="not_in_window")
-                put("alternate_lowest_visibility_3h", least and least["visibility"], "km", least and risk.when(least["valid_time"]), alt, reason="not_in_window")
-                put("alternate_below_sample_minimum_3h", least and least["visibility"] < minimum, "flag", least and min(last, end), alt, reason="not_in_window")
+                end = min(last, risk.when(x.fc["valid_to"]))
+                steps = [there + n * risk.STEP for n in range((end - there) // risk.STEP + 1)]
+                seen = {t: vis(alt, t) for t in steps}; known = {t: v for t, v in seen.items() if v is not None}
+                falls = any(v < minimum for v in known.values())
+                # a gap hides the lowest value; without a fall, so does a forecast that ends too early to say it stays above
+                why = "missing_input" if len(known) < len(seen) else "not_in_window" if not seen or last > end and not falls else None
+                least = None if why else min(known, key=known.get)
+                here = seen.get(there)
+                put("alternate_visibility", here, "km", there if here is not None else None, alt, reason="missing_input" if seen else "not_in_window")
+                put("alternate_lowest_visibility_3h", least and known[least], "km", least, alt, reason=why)
+                put("alternate_below_sample_minimum_3h", True if falls else None if why else False, "flag", end if falls or not why else None, alt, reason=why)
             else:
                 reasons["use_alternate"] = "no_sample_alternate"
     departure, arrival = (["%s_visibility" % e, "%s_below_sample_minimum" % e] for e in ("departure", "arrival"))
