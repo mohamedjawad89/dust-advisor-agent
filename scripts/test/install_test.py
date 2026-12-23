@@ -172,6 +172,9 @@ class Installer(unittest.TestCase):
                 (good + "PROVIDER_KEY %s\n" % KEY, "line 2 is not NAME=value"),
                 (good + "PROVIDER_KEYS=%s\n" % KEY, "line 2: unknown setting"),
                 (good + "PROVIDER_KEY=%s\n" % KEY, "belong together"),
+                (good + "PROVIDER_MODEL=m\nPROVIDER_ENDPOINT=https://a.example/v1\n", "belong together"),       # the key was taken out
+                (good + "PROVIDER_MODEL=m\nPROVIDER_KEY=%s\nPROVIDER_ENDPOINT=https://a.example/v1\nPROVIDER_FALLBACK_MODEL=m\n"
+                        "PROVIDER_FALLBACK_ENDPOINT=https://b.example/v1\n" % KEY, "belong together"),
                 (good + "PROVIDER_ENDPOINT=https://a.example/v1\nPROVIDER_MODEL=m\nPROVIDER_KEY=%s x\n" % KEY, "has a space"),
                 (good + "PROVIDER_KEY='%s\"x'\n" % KEY, "not allowed"),
                 (good + "PROVIDER_KEY=$(touch %s/ran)%s\nPROVIDER_MODEL=m\nPROVIDER_ENDPOINT=http://a.example\n" % (self.dir, KEY), "has a space"),
@@ -199,6 +202,16 @@ class Installer(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stdout)
         self.assertIn("WARN: PROVIDER_* is not filled in", r.stdout)
         self.assertEqual([], self.secrets())
+
+    def test_a_copy_of_the_example_with_only_the_first_key(self):
+        with open(os.path.join(ROOT, "install.env.example")) as f:
+            text = re.sub("(?m)^(PROVIDER_KEY.)$", lambda m: m[1] + KEY, f.read())
+        r = self.run_it(text=text)
+        self.assertEqual(0, r.returncode, r.stdout)
+        self.assertEqual(1, len(self.secrets()), "the second model has a name but no key and no address: it is left out")
+        values = json.dumps(self.applications())
+        self.assertIn("qwen38-27b", values)
+        self.assertNotIn("qwen3-14b", values)
 
     def test_which_commit(self):
         other = "f" * 40

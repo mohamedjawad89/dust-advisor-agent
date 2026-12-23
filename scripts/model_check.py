@@ -22,8 +22,9 @@ What the lines of that search say. They are observations of single replies. They
 how the service is set up (a tool parser, a chat template, a gateway in front) is only known to its owner.
   wrong call            what does not fit the contract, one line for each kind: the tool, and "arguments are not JSON", "arguments are not an
                         object", "missing field", "unknown field", "wrong type" or "value outside the contract", with the name of the
-                        field when it is one of ours. "flight number in it: yes": the value holds 214, so only its form is wrong
-  after the error went back   whether the model then made a call as the contract says. The advisor allows this one correction too
+                        field when it is one of ours. "flight number in it: yes": the value holds the number 214, not as part of a longer one
+  after the error went back   whether the model then made a call as the contract says. The advisor allows this one correction too.
+                        Asked only when flight_risk_score was among the calls; wrong calls to other tools alone count as "no call"
   finish_reason         stop, length, tool_calls, function_call, content_filter, none, or other: the service's word
   other tool called     yes: a call came, but to another tool, or to one that is not there, and with wrong arguments
   tool-like text        the text holds "in tags" (<tool_call> or <|tool_call|>), "as JSON" or "as code" something shaped like a call, or
@@ -51,6 +52,7 @@ SETTINGS = ROOT / "install.env"
 NAMES = {"REPO_URL", "REPO_REVISION", "PROVIDER_ENDPOINT", "PROVIDER_KEY", "PROVIDER_MODEL", "PROVIDER_FALLBACK_ENDPOINT",
          "PROVIDER_FALLBACK_KEY", "PROVIDER_FALLBACK_MODEL", "DUST_VIEWERS", "DUST_PRESENTERS"}
 ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$")      # the rule of install.sh
+EXAMPLE = "https://model.example.com/v1"                                    # the address in install.env.example
 MODEL = re.compile(r"^[A-Za-z0-9._:/-]+\Z")
 MOST_IDS = 60                                                               # model ids printed
 QUESTION = "Why is SND 214 red?"
@@ -115,9 +117,9 @@ def models(s):
     out = []
     for label, prefix in (("first", "PROVIDER_"), ("second", "PROVIDER_FALLBACK_")):
         endpoint, key, model = (s.get(prefix + n, "") for n in ("ENDPOINT", "KEY", "MODEL"))
-        if not key and not model:                                   # the example fills in only the address
+        if not key and endpoint in ("", EXAMPLE):                    # as the example has it, which names the models
             if label == "first":
-                raise Stop("PROVIDER_KEY and PROVIDER_MODEL are not filled in")
+                raise Stop("PROVIDER_ENDPOINT and PROVIDER_KEY are not filled in")
             continue
         if not (endpoint and key and model):
             raise Stop("%sENDPOINT, %sKEY and %sMODEL belong together: set all three" % (prefix, prefix, prefix))
@@ -132,6 +134,9 @@ def models(s):
         if not MODEL.match(model):
             raise Stop("%sMODEL holds a character that is not allowed" % prefix)
         out.append((label, endpoint.rstrip("/"), key, model))
+    for label, _, _, model in out:                                  # also the key or the address of the other model
+        if holds(model, secrets(s)):
+            raise Stop("the name of the %s model holds a key or an address" % label)
     return out
 
 
@@ -240,7 +245,7 @@ def problems(call):
     for f, rule in schema["properties"].items():
         if f in given and check.errors(rule, given[f]):
             fits = check.TYPES[rule.get("type", "string")](given[f])         # a rule with a list of values has no type: its values are texts
-            seen = ", flight number in it: " + yes("214" in json.dumps(given[f])) if f in ("flight", "aircraft_or_flight") else ""
+            seen = ", flight number in it: " + yes(re.search(r"(?<!\d)214(?!\d)", json.dumps(given[f]))) if f in ("flight", "aircraft_or_flight") else ""
             out.append("%s %s%s" % ("value outside the contract in field" if fits else "wrong type in field", f, seen))
     return ["%s: %s" % (name, x) for x in out]
 
@@ -257,14 +262,22 @@ def not_accepted(text, evidence):
     return "a number of its own" if re.search(r"\d", re.sub(r"\{\{e\d+\}\}|SND \d+", "", text)) else None
 
 
-def on_offer(listing, key, endpoint):
-    """The ids of the model list, without any that could hold more than a model name."""
+def secrets(s):
+    """Every key and every host name in the settings, of both models, in small letters. None of them may be printed."""
+    return {x.lower() for p in ("PROVIDER_", "PROVIDER_FALLBACK_") for x in (s.get(p + "KEY"), urlsplit(s.get(p + "ENDPOINT", "")).hostname) if x}
+
+
+def holds(text, hidden):
+    return "://" in text or any(x in text.lower() for x in hidden)
+
+
+def on_offer(listing, hidden):
+    """The ids of the model list, without any that could hold more than a model name. hidden is from secrets()."""
     try:
         ids = [m.get("id") for m in listing["data"]]
     except (LookupError, TypeError, AttributeError):
         return "unknown"
-    fine = sorted({i for i in ids if isinstance(i, str) and len(i) <= 100 and MODEL.match(i) and "://" not in i
-                   and key not in i and urlsplit(endpoint).hostname.lower() not in i.lower()})
+    fine = sorted({i for i in ids if isinstance(i, str) and len(i) <= 100 and MODEL.match(i) and not holds(i, hidden)})
     left = len([i for i in ids if i not in fine]) + max(0, len(fine) - MOST_IDS)
     return (", ".join(fine[:MOST_IDS]) or "none") + (" (and %d not shown)" % left if left else "")
 
@@ -398,17 +411,18 @@ def yes(b):
     return "yes" if b else "no"
 
 
-def one(label, endpoint, key, model, results):
-    """The findings for one model, as printed lines. True when it passes."""
-    lines = ["%s model %s" % (label, model)]
+def one(label, endpoint, key, model, results, hidden):
+    """The findings for one model, as printed lines. True when it passes. hidden is from secrets()."""
     status, listing, _ = request("GET", endpoint + "/models", key)
     try:
         offered = yes(any(m.get("id") == model for m in listing["data"])) if status == 200 else "unknown"
     except (LookupError, TypeError, AttributeError):
         offered = "unknown"
+    # The name only when the service lists it: with key and name in each other's place it would be the key.
+    lines = ["%s model %s" % (label, model if offered == "yes" else "(name not shown: not in the model list)")]
     lines.append("  offered: %s (model list: HTTP %s)" % (offered, status) if isinstance(status, int) else "  offered: unknown (model list: %s)" % status)
     if status == 200:
-        lines.append("  models on offer: " + on_offer(listing, key, endpoint))
+        lines.append("  models on offer: " + on_offer(listing, hidden))
 
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["arguments"]}} for t in check.TOOLS.values()]
     messages, evidence, passed = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": QUESTION}], {}, False
@@ -466,19 +480,20 @@ def one(label, endpoint, key, model, results):
 
 def main():
     try:
-        todo = models(settings())
+        s = settings()
+        todo = models(s)
     except Stop as e:
         print("model-check: %s. Nothing was sent." % e, file=sys.stderr)
         return 2
     results, ok = fixtures(), True
     print("model-check: %d model(s), at most 6 requests each. No key, address or reply text is printed." % len(todo))
     if len(todo) == 1:
-        print("second model: not set (PROVIDER_FALLBACK_MODEL)")
+        print("second model: not set (PROVIDER_FALLBACK_ENDPOINT and PROVIDER_FALLBACK_KEY)")
     for label, endpoint, key, model in todo:
         try:
-            passed, lines = one(label, endpoint, key, model, results)
+            passed, lines = one(label, endpoint, key, model, results, secrets(s))
         except Exception:                                            # a reply nobody thought of must not stop the next model
-            passed, lines = False, ["%s model %s" % (label, model), "  result: fail (the check could not read a reply)"]
+            passed, lines = False, ["%s model" % label, "  result: fail (the check could not read a reply)"]
         print("\n".join(lines), flush=True)
         ok = ok and passed
     return 0 if ok else 1

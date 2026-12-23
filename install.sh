@@ -59,7 +59,9 @@ add() { VALUES="$VALUES
           $1: \"$2\""; }
 model_settings() {   # $1 prefix of the settings, $2 of the values: 1 when it is not filled in, stops when it is wrong
   local e="$1_ENDPOINT" k="$1_KEY" m="$1_MODEL" path
-  [ -n "${!k:-}${!m:-}" ] || return 1   # the example fills in only the address
+  if [ -z "${!k:-}" ]; then             # as the example has it, which names the models: not filled in
+    case "${!e:-}" in ""|https://model.example.com/v1) return 1;; esac
+  fi
   [ -n "${!e:-}" ] && [ -n "${!k:-}" ] && [ -n "${!m:-}" ] || die "$e, $k and $m belong together: set all three"
   [[ "${!k}" != *" "* ]] || die "$k has a space in it"
   [[ "${!m}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "$m holds a character that is not allowed"

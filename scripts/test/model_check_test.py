@@ -142,7 +142,7 @@ class ModelCheck(unittest.TestCase):
     def test_a_model_that_is_not_offered_fails(self):
         rc, out, _ = self.run_check(case(good(MODELS["primary"]), good(MODELS["fallback"]), shared=False, fallback_extra={"listed": ["something-else"]}))
         self.assertEqual(1, rc)
-        self.assertIn("second model fake-granite-fallback\n  offered: no (model list: HTTP 200)", out)
+        self.assertIn("second model (name not shown: not in the model list)\n  offered: no (model list: HTTP 200)", out)
         self.assertEqual(1, out.count("result: fail"))
 
     def test_a_refused_key_shows_the_status_only(self):
@@ -223,7 +223,7 @@ class ModelCheck(unittest.TestCase):
 
     def test_a_second_model_needs_all_three_settings(self):
         rc, out, log = self.run_check(case([]), settings=dict(provider(endpoint="https://model.example.test/v1", key="k", model="m"),
-                                                          **provider("PROVIDER_FALLBACK_", model="n")))
+                                                          **provider("PROVIDER_FALLBACK_", endpoint="https://other.example.test/v1", model="n")))
         self.assertEqual((2, []), (rc, log))
         self.assertIn("belong together", out)
 
@@ -232,7 +232,15 @@ class ModelCheck(unittest.TestCase):
         settings = dict(l.split("=", 1) for l in example.splitlines() if l and not l.startswith("#"))
         rc, out, log = self.run_check(case([]), settings=settings)
         self.assertEqual((2, []), (rc, log))
-        self.assertIn("PROVIDER_KEY and PROVIDER_MODEL are not filled in", out)
+        self.assertIn("PROVIDER_ENDPOINT and PROVIDER_KEY are not filled in", out)
+        self.assertEqual(("qwen38-27b", "qwen3-14b"), (settings["PROVIDER_MODEL"], settings["PROVIDER_FALLBACK_MODEL"]))
+        real = "https://real.example.test/v1"
+        settings.update(provider(endpoint=real, key="the-key"))
+        self.assertEqual(["first"], [x[0] for x in module().models(settings)], "a copy with only the first key has one model")
+        for half in (provider(endpoint=real), dict(provider(endpoint=real, key="the-key"), **provider("PROVIDER_FALLBACK_", endpoint=real))):
+            m = module()
+            with self.assertRaisesRegex(m.Stop, "belong together"):
+                m.models(dict(provider(model="m"), **dict(provider("PROVIDER_FALLBACK_", model="n"), **half)))
 
     def test_a_query_in_the_address_is_refused(self):
         rc, _, log = self.run_check(case([]), settings=provider(endpoint="https://model.example.test/v1?key=x", key="k", model="m"))
@@ -338,7 +346,7 @@ class WithoutSockets(unittest.TestCase):
             sent.append(json.loads(json.dumps(body)))
             return 200, replies.pop(0), 0.1
         with mock.patch.object(m, "request", request):
-            self.assertTrue(m.one("first", "https://model.example.test/v1", "k", "m", m.fixtures())[0])
+            self.assertTrue(m.one("first", "https://model.example.test/v1", "k", "m", m.fixtures(), {"model.example.test"})[0])
         self.assertEqual(3, len(sent))
         for body in sent[1:]:
             system, user = body["messages"][:2]
@@ -357,7 +365,7 @@ class WithoutSockets(unittest.TestCase):
             r = left.pop(0) if left else {"status": 503}                    # nothing more was planned: the service is gone
             return r["status"], r.get("body"), 0.1
         with mock.patch.object(m, "request", request):
-            passed, lines = m.one("first", "https://model.example.test/v1", "k", "m", m.fixtures())
+            passed, lines = m.one("first", "https://model.example.test/v1", "k", "m", m.fixtures(), {"model.example.test"})
         self.assertFalse(passed)
         self.assertEqual([], left)
         self.assertLessEqual(len(sent), 5, "with the model list at most six requests")
@@ -419,7 +427,7 @@ class WithoutSockets(unittest.TestCase):
         for given, tool, words in (
                 ('{"flight": "SND214"}', None, "value outside the contract in field flight, flight number in it: yes"), ('{"flight": "%s"}' % MARK, None, "value outside the contract in field flight, flight number in it: no"),
                 ('{"flight": 214}', None, "wrong type in field flight, flight number in it: yes"), ('{"flight": {"flight": "SND 214"}}', None, "wrong type in field flight, flight number in it: yes"),
-                ('{"flight": null}', None, "wrong type in field flight, flight number in it: no"), ("{}", None, "missing field flight"), ('{"flight": "SND 214", "%s": 1}' % MARK, None, "unknown field"),
+                ('{"flight": null}', None, "wrong type in field flight, flight number in it: no"), ('{"flight": "SND 1214"}', None, "value outside the contract in field flight, flight number in it: no"), ('{"flight": 2140}', None, "wrong type in field flight, flight number in it: no"), ("{}", None, "missing field flight"), ('{"flight": "SND 214", "%s": 1}' % MARK, None, "unknown field"),
                 (MARK, None, "arguments are not JSON"), ("", None, "arguments are not JSON"), ('"SND 214"', None, "arguments are not an object"), ("[" * 30000, None, "arguments are not JSON"),
                 ('{"airport": "%s"}' % MARK, "get_airport_report", "value outside the contract in field airport"), ('{"airport": 7}', "get_airport_report", "wrong type in field airport"),
                 ('{"airports": ["RUH", "RUH"]}', "visibility_forecast", "value outside the contract in field airports"), ('{"airports": "RUH"}', "visibility_forecast", "wrong type in field airports")):
@@ -484,14 +492,44 @@ class WithoutSockets(unittest.TestCase):
 
     def test_the_models_on_offer(self):
         m = module()
-        show = lambda ids: m.on_offer({"data": [{"id": i} for i in ids]}, "the-key", "https://model.example.test/v1")
+        two = dict(provider(endpoint="https://model.example.test/v1", key="the-key", model="m"), **provider("PROVIDER_FALLBACK_", endpoint="https://second.example.test/v1", key="Other-Word", model="n"))
+        hidden_ones = m.secrets(two)
+        self.assertEqual({"the-key", "other-word", "model.example.test", "second.example.test"}, hidden_ones)
+        show = lambda ids: m.on_offer({"data": [{"id": i} for i in ids]}, hidden_ones)
         self.assertEqual("a-model, org/b:1", show(["org/b:1", "a-model"]))
-        hidden = [MARK + " with words", "x-the-key-x", "Model.Example.Test/a", "http://a", "a" * 101, "a\n", 7, None, [MARK]]
+        hidden = [MARK + " with words", "x-the-key-x", "x-Other-Word", "second.example.test/v1",  "Model.Example.Test/a", "http://a", "a" * 101, "a\n", 7, None, [MARK]]
         self.assertEqual("a (and %d not shown)" % len(hidden), show(["a"] + hidden))
         self.assertEqual("none", show([]))
         self.assertTrue(show(["m%03d" % i for i in range(80)]).endswith("m059 (and 20 not shown)"))
         for odd in (None, [], {}, {"data": 7}, {"data": [MARK]}):
-            self.assertEqual("unknown", m.on_offer(odd, "k", "https://model.example.test/v1"))
+            self.assertEqual("unknown", m.on_offer(odd, {"k"}))
+
+    def test_neither_key_nor_address_is_shown_as_a_model(self):
+        keys, hosts = ("first-secret", "second-secret"), ("one.example.test", "two.example.test")
+        both = lambda a, b: dict(provider(endpoint="https://%s/v1" % hosts[0], key=keys[0], model=a), **provider("PROVIDER_FALLBACK_", endpoint="https://%s/v1" % hosts[1], key=keys[1], model=b))
+
+        def run(s, listed):
+            m, asked, printed = module(), [], []
+
+            def request(method, url, key, body=None):
+                asked.append(url)
+                return (200, {"data": [{"id": i} for i in listed]}, 0.1) if method == "GET" else (503, None, 0.1)
+            with mock.patch.multiple(m, settings=lambda: s, request=request), mock.patch("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))):
+                rc = m.main()
+            out = "\n".join(printed)
+            for x in keys + hosts:
+                self.assertNotIn(x, out.lower())
+            return rc, out, asked
+        rc, out, asked = run(both("a", "b"), ["a", "b", *keys, *(h + "/x" for h in hosts), keys[1].upper()])   # in the lists of both services
+        self.assertEqual((1, 2, 4), (rc, out.count("models on offer: a, b (and 5 not shown)"), len(asked)))
+        for bad in (*keys, *hosts, "x/" + keys[1].upper(), "https://elsewhere.example.test/v1"):                 # copied into a model setting
+            for s in (both(bad, "b"), both("a", bad)):
+                rc, out, asked = run(s, [bad])
+                self.assertEqual((2, []), (rc, asked))
+                self.assertNotIn(bad, out)
+        s = both("a", "b")
+        s.update(provider(key="a", model=keys[0]))                                                       # in each other's place
+        self.assertIn("first model (name not shown: not in the model list)", run(s, ["x"])[1])
 
     def test_a_call_to_another_tool_with_wrong_arguments(self):
         for wrong in (call("m", "{}", "connection_check"), call("m", "{}", MARK)):
