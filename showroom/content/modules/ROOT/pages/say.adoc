@@ -3,7 +3,7 @@
 == Safe to say
 
 * "The storm follows the timing and path of the Riyadh storm of 1 April 2015. Every value is made up. The risk score is a written rule you can read in Git."
-* "The Granite model is real. It chooses the tools and writes the explanation live." Only after a live answer from the configured Granite model: the answer shows "Numbers matched to tool results" and no label "Recorded answer". Not after an answer that is withheld, unavailable or recorded.
+* "The language model is real. It is qwen38-27b, and qwen3-14b takes over when that one fails. The model that answers chooses the tools and writes the explanation live." Only after a live answer: it shows "Numbers matched to tool results" and no label "Recorded answer". The page names the configured models, not the one that wrote this answer, so do not say which of the two it was. Not after an answer that is withheld, unavailable or recorded.
 * "The application never sees the provider's key. The gateway holds it and limits the tokens." Cluster admins can still read it.
 
 == Do not claim

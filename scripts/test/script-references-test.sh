@@ -230,6 +230,9 @@ if grep -qE "$OLD" "$W/planted"; then ok; else bad "the check of old labels find
 printf '<title>Dust and turbulence advisor</title>\n' > "$W/planted"
 if grep -qE "$OLD" "$W/planted"; then ok; else bad "the check of old labels misses the old name"; fi
 
+# The guide and the slides name the models that answer, and no Granite model is one of them.
+if ! grep -rqi granite showroom; then ok; else bad "the guide or the slides speak of a Granite model"; fi
+
 # ---- 4 execution ------------------------------------------------------------------------------------------------
 while IFS= read -r f; do
   [ "$(head -c 2 "$f")" = '#!' ] && [ "$f" != gitops/platform/model/model-key.py ] || continue

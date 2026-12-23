@@ -2,7 +2,7 @@
 
 A fake model provider, for building and testing the assistant without an account or a network. It speaks OpenAI-style chat completions over HTTPS, without streaming, on 127.0.0.1. The keys are synthetic. Keys and certificate are made for one run and removed afterwards.
 
-**The exchanges are written by hand, not recorded.** They show the form of a conversation and its failures. They say nothing about how a real Granite model or provider behaves; only the live test can. When a real provider is chosen, compare its error bodies, tool call format and headers with these files.
+**The exchanges are written by hand, not recorded.** They show the form of a conversation and its failures. They say nothing about how a real model or provider behaves; only the live test can. When a real provider is chosen, compare its error bodies, tool call format and headers with these files.
 
 | Case | What happens | Expected |
 |---|---|---|

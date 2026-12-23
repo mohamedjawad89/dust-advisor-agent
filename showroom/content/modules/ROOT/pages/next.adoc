@@ -5,7 +5,7 @@
 *Say:*
 
 * "Next could come trained models for the forecast and the score, with public data: airport reports and dust forecasts."
-* "Then Granite inside the cluster, so the model runs next to the data."
+* "Then the language model inside the cluster, next to the data."
 * "Two more assistants could follow the same pattern: one for rebooking, one for planning maintenance. People approve what they propose."
 
 Do not show the next steps as built.

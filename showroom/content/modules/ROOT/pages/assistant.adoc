@@ -17,4 +17,4 @@
 
 *If the answer has the label "Recorded answer":* no model answered, and an answer recorded earlier was shown. Its tools were called again now and its numbers checked again. Say so; do not say the model wrote it live.
 
-NOTE: Not run by us with a real model. The check of answers is tested offline only.
+NOTE: The advisor itself has not been run with a real model yet; its check of answers is tested offline only. Both models passed a separate access check on 23 December 2026: one tool call and one answer each.
