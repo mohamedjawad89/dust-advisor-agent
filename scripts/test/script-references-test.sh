@@ -231,7 +231,8 @@ printf '<title>Dust and turbulence advisor</title>\n' > "$W/planted"
 if grep -qE "$OLD" "$W/planted"; then ok; else bad "the check of old labels misses the old name"; fi
 
 # The guide and the slides name the models that answer, and no Granite model is one of them.
-if ! grep -rqi granite showroom; then ok; else bad "the guide or the slides speak of a Granite model"; fi
+rc=0; grep -rqi granite showroom || rc=$?   # 0 found, 1 not found, more: could not read
+if [ "$rc" = 1 ]; then ok; else bad "the guide or the slides speak of a Granite model, or cannot be read (grep ended with $rc)"; fi
 
 # ---- 4 execution ------------------------------------------------------------------------------------------------
 while IFS= read -r f; do
