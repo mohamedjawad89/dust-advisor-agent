@@ -3,7 +3,7 @@
    only its own origin. */
 'use strict';
 (function () {
-  const SET = ['Why is SND 214 red?', 'Should SND 214 use its alternate?', 'Which airports go below the sample minimum in the next 4 hours?'];
+  const SET = ['Why is SND 214 red?', 'Can SND 214 use Dammam as its alternate?', 'Which airports go below the sample minimum in the next 4 hours?'];
   const LEVEL = {red: ['High', 3], amber: ['Medium', 2], green: ['Low', 1]};
   const MISSING = {landed: 'Landed', not_scored: 'Not scored', arrival_beyond_forecast: 'Not scored yet'};
   const WHY = {not_scored: 'an input is missing', arrival_beyond_forecast: 'it lands after the end of the newest forecast'};
@@ -152,14 +152,15 @@
   /* Which view the page wants and which one it shows. The page wants the live replay, or one moment of it (a step of 15 minutes
      from the start of the replay); "want" names that view with the replay it belongs to. A view is shown only if it is still the one wanted when it
      arrives: an answer to an older choice, or from before a reset, is dropped. A view that failed is asked again at the next
-     look at the session, and its problem stays on the page until a view arrives. io: call(path, body), session(first, data),
+     look at the session. The page keeps its last complete view, and its problem says since which replay time that view has
+     not been updated, until a view arrives or the page wants the view it shows again. io: call(path, body), session(first, data),
      view(model, alerts, fixed), epoch() when the replay was reset, trouble(kind, text). */
   const atStep = (step, from) => {
     const m = (Number(from.slice(11, 13)) * 60 + Number(from.slice(14, 16)) + step * 15) % (24 * 60);
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
   };
   function viewer(io) {
-    const st = {session: null, preview: null, rule: null, shown: null, asking: null, ticket: 0, previous: null};
+    const st = {session: null, preview: null, rule: null, shown: null, clock: '', asking: null, ticket: 0, previous: null};
     // a look at another rule is a fixed view too: at the chosen time, or at the time of the replay
     const moment = () => st.preview !== null ? atStep(st.preview, st.session.scenario.replay_from) : st.rule ? hhmm(st.session.snapshot.replay_time) : null;
     const want = () => st.session && (moment() === null ? 'live ' + st.session.snapshot.session_epoch + ' ' + st.session.snapshot.replay_time
@@ -184,14 +185,15 @@
     async function view() {
       const key = want();
       if (!key || key === st.asking) return;
-      if (key === st.shown) { if (st.asking) forget(); return; }   // back to what is shown: what is still out is no longer wanted
+      if (key === st.shown) { if (st.asking) forget(); io.trouble('view', ''); return; }   // back to what is shown: what is still out is no longer wanted
       const ticket = ++st.ticket, at = moment(), rule = st.rule, epoch = st.session.snapshot.session_epoch;
       st.asking = key;
       const r = await io.call('/api/view' + (at ? '?at=' + encodeURIComponent(at) + (rule ? '&rule=' + encodeURIComponent(rule) : '') : ''));
       if (ticket !== st.ticket) return;            // another choice, or a reset, came after this question
       st.asking = null;
       if (r.status !== 200) {
-        if (r.status !== 401) io.trouble('view', r.status === 503 ? REFUSED.tools : 'The view could not be loaded. Trying again.');
+        if (r.status !== 401) io.trouble('view', (st.clock ? 'Not updated since ' + st.clock + '. ' : '') +
+          (r.status === 503 ? REFUSED.tools : 'The view could not be loaded. Trying again.'));
         return;
       }
       if (!r.data.snapshot || r.data.snapshot.session_epoch !== epoch) return;   // a view of a replay that is gone
@@ -200,6 +202,7 @@
       let alerts = [];
       if (at === null) { alerts = changes(st.previous, next); st.previous = next; }
       st.shown = key;
+      st.clock = next.clock;
       io.view(next, alerts, at !== null);
     }
 
@@ -404,9 +407,14 @@
   }
 
   /* ---------- the replay ---------- */
+  let stepping = false;   // a step waits for its view: a slow or failing view is heard, not overtaken by the next step
   async function step() {
     const session = views.state().session;
-    if (!session || !playing) return;
+    if (!session || !playing || stepping) return;
+    stepping = true;
+    try { await advance(session); } finally { stepping = false; }
+  }
+  async function advance(session) {
     const now = minutes(session.snapshot.replay_time) / 15;
     if (now >= steps) { stop(); return; }
     const r = await call('/api/clock', {session_epoch: session.snapshot.session_epoch, time: atStep(now + 1, scenario.replay_from)});

@@ -59,21 +59,22 @@ function page() {
   const element = id => ({
     id, textContent: '', innerHTML: '', value: '', checked: true, dataset: {}, style: {},
     classList: {set: new Set(), toggle(c, on) { on === undefined ? (this.set.has(c) ? this.set.delete(c) : this.set.add(c)) : on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); }, add(c) { this.set.add(c); }},
-    addEventListener() {}, querySelectorAll: () => [], querySelector: () => null, setAttribute() {}, toggleAttribute() {}, insertAdjacentHTML() {}, appendChild() {}
+    on: {}, addEventListener(type, fn) { this.on[type] = fn; }, querySelectorAll: () => [], querySelector: () => null, setAttribute() {}, toggleAttribute() {}, insertAdjacentHTML() {}, appendChild() {}
   });
   const net = server();
   const maps = [];
+  const timers = [];
   const ctx = {
     console, setImmediate, Promise, Date, JSON, Math, Object, String, Set,
     document: {getElementById: id => nodes[id] || (nodes[id] = element(id)), querySelectorAll: () => []},
-    location: {hash: ''}, addEventListener() {}, setTimeout() {}, setInterval() { return 1; }, clearInterval() {}, confirm: () => true,
+    location: {hash: ''}, addEventListener() {}, setTimeout() {}, setInterval(fn) { timers.push(fn); return 1; }, clearInterval() {}, confirm: () => true,
     DustMap: {create: () => state => maps.push(state)},
     fetch: (p, o) => net.call(p, o.body).then(r => ({type: 'basic', status: r.status, json: async () => r.data}))
   };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(APP, ctx);
-  return {ctx, net, nodes, maps};
+  return {ctx, net, nodes, maps, timers};
 }
 
 /* the viewer alone, with its io recorded */
@@ -109,6 +110,41 @@ const tests = {
     assert.strictEqual(seen.trouble.view, '');
     poll = v.session(); net.take('/api/session').answer(200, session('15:00')); await poll;
     assert.strictEqual(net.asked.length, 0, 'a view already shown is not asked again');
+  },
+
+  async 'a failed view keeps the last complete one, marked with its replay time'() {
+    const {net, nodes, maps, timers} = page();
+    net.take('/api/session').answer(200, session('18:00')); await settle();
+    net.take('/api/view').answer(200, view('18:00')); await settle(); await settle();
+    const board = () => ['clock', 'kpis', 'flist', 'fdet', 'vbars', 'xbars', 'tick'].map(id => nodes[id].innerHTML + nodes[id].textContent);
+    const before = board(), drawn = maps.length;
+    nodes.play.on.click();
+    const step = timers[timers.length - 1];
+    step(); net.take('/api/clock').answer(200, {}); await settle();
+    net.take('/api/session').answer(200, session('18:15')); await settle();
+    step(); await settle();
+    assert.deepStrictEqual(net.asked.map(a => a.path), ['/api/view'], 'no next step while the view is still out');
+    net.take('/api/view').answer(503, {error: 'tools_unavailable'}); await settle(); await settle();
+    assert.match(nodes.problem.textContent, /^Not updated since 18:00\. The tool server does not answer/);
+    assert.deepStrictEqual(board(), before, 'the last complete view stays');
+    assert.strictEqual(maps.length, drawn);
+    step(); net.take('/api/clock').answer(200, {}); await settle();
+    net.take('/api/session').answer(200, session('18:30')); await settle();
+    net.take('/api/view').answer(200, view('18:30')); await settle(); await settle();
+    assert.strictEqual(nodes.problem.textContent, '');
+    assert.match(nodes.clock.textContent, /18:30$/);
+  },
+
+  async 'back to the view on the page drops the problem of a look that failed'() {
+    const {v, net, seen} = viewer();
+    const poll = v.session(); net.take('/api/session').answer(200, session('20:00')); await settle();
+    net.take('/api/view').answer(200, view('20:00')); await poll;
+    const look = v.look(12);
+    net.take('/api/view?at=18%3A00').answer(503, {}); await look;
+    assert.match(seen.trouble.view, /^Not updated since 20:00\./);
+    await v.look(null);
+    assert.strictEqual(seen.trouble.view, '');
+    assert.strictEqual(net.asked.length, 0);
   },
 
   async 'a late answer never replaces a newer choice'() {
