@@ -108,7 +108,15 @@ final class AnswerCheck {
     private static final Pattern OPTION_CLAUSE_END = Pattern.compile("(?i)[,;:]|\\b(?:and|but|because|so|while|although|though|whereas|however|then)\\b");
     private static final Pattern NOT_BELOW_IT = words("(?:not|never|no longer|\\w+n't)\\s+(?:(?:go|goes|fall|falls|drop|drops|be|stay|forecast)\\s+){0,2}(?:below|above|over|under)");
     private static final Pattern DENIES = words("none|unavailable|impossible|unnecessary|unable|ruled out|rules out|out of the question|inapplicable|excluded|closed|lacks?");
-    private static final Pattern RECOMMENDS = words("recommend\\w*|advis(?:e|es|ed|able)|inadvisable|suggest\\w*|should|shouldn't|must|mustn't|ought|prefer\\w*|(?:has|have) to|urg(?:e|es|ed)|propos(?:e|es|ed)|(?:un)?wise|ideal|opt for|go (?:with|for)|(?:good|right|sensible|smart|bad|wrong|poor) (?:choice|option|idea|move)");
+    private static final Pattern RECOMMENDS = words("recommend\\w*|advis(?:e|es|ed|able)|inadvisable|suggest\\w*|should|shouldn't|must|mustn't|ought|prefer\\w*|(?:has|have|is|are) to|urg(?:e|es|ed)|propos(?:e|es|ed)|(?:un)?wise|ideal|opt for|go (?:with|for)|(?:good|right|sensible|smart|bad|wrong|poor) (?:choice|option|idea|move)");
+    /** An order: a clause that starts with one of these, after words that may lead in. */
+    private static final Pattern LEAD_IN = Pattern.compile("(?i)(?:[\\s\"'()-]|[,;:]|\\b(?:so|and|but|or|then|because|while|please|now|first|next|instead|also|just|simply|therefore|always|never|do|not|don't|in this case|(?:for|with) SND \\d{3})\\b)*");
+    private static final Pattern ORDER = Pattern.compile("(?i)(?:use(?! of\\b)|take(?![ -]?offs?\\b)|choose|pick|select|consider|plan|try|avoid|skip|cancel|let|have|send|tell|ask|make|land|switch|go|re-?route|wait)\\b(?!\\s+(?:is|are|was|can|has)\\b).*");
+    private static final Pattern OPTION_ORDER = Pattern.compile("(?i)(?:delay|postpone|divert|hold)\\b.*");
+    /** After the name of an option: it is what the sentence is about, as in "delay is not available". */
+    private static final String VERB = "(?:is|are|was|were|can|could|cannot|does|do|did|has|have|had|would|will|may|might|helps?|works?|remains?|stays?|looks?|appl(?:y|ies)|\\w+n't)\\b";
+    private static final Pattern NOT_AN_ORDER = Pattern.compile("(?i)(?:\\s+options?)?(?:\\s*[,;:(]|\\s*$|\\s+" + VERB + "|\\s+(?:for|of|at|in|by)\\b.*\\b" + VERB + ").*");
+    private static final Pattern MAY = words("can|could|cannot|may|might|to|able");
     /** "So can SND 305", "SND 305 too": the claim before, about another flight. */
     private static final Pattern THE_SAME = Pattern.compile("(?i).*\\b(?:too|also|likewise|similarly|as well|same)\\b.*|.*\\b(?:can|could|may|might|cannot|is|does|has|not|\\w+n't)\\s*(?:SND \\d{3}\\s*)?[.!?\\s]*");
     private static final Pattern NEEDS = words("needs?|needed|necessary|unnecessary|required?|requires");
@@ -117,7 +125,7 @@ final class AnswerCheck {
     private static final Pattern NO_OPTION = words("(?:no|none of (?:the|its|these)|without|without any|not any)\\s+(?:other\\s+)?options?");
     private static final Pattern ALL = words("all|every|each|any|both");
     private static final Pattern ONLY = words("only|sole|just");
-    private static final String ADVICE = "it recommends something, or advises against it. Say which options are available and leave the decision to the dispatcher, without words such as should, must or recommend";
+    private static final String ADVICE = "it recommends something, advises against it or gives an order. Say which options are available and leave the decision to the dispatcher, without words such as should, must or recommend";
     private static final Set<String> NOT_NEEDED = Set.of("delay_not_needed", "arrival_not_affected");
     /** From one name to the next with nothing in between but words that join them. */
     private static final Pattern JOINED = Pattern.compile("(?i)(?:SND \\d{3}|aircraft \\d\\d|\\{\\{e\\d+}}|\\w+)(?:[\\s,(/&-]|\\)|\\b(?:and|or|nor|both|like|with|as well as|also)\\b)*");
@@ -531,6 +539,7 @@ final class AnswerCheck {
                 int start = from;
                 from = end;
                 String clause = text.substring(start, end).replaceFirst("^[,;:]", " ");
+                advises |= order(s.substring(start, end), s.substring(0, start), end == text.length());
                 List<MatchResult> here = groups.stream().filter(g -> g.start() >= start && g.start() < end).toList();
                 String plain = NOT_BELOW_IT.matcher(clause).replaceAll(" ");
                 boolean none = NONE.matcher(plain).find() || denied, denies = DENIES.matcher(plain).find();
@@ -580,6 +589,22 @@ final class AnswerCheck {
                     throw new Problem("option", "it says that an option is not needed, and flight_options gives another reason");
                 }
             }
+        }
+
+        /** "Divert now", "so use its alternate", "do not delay it". Not "it can divert and hold", where the clause goes on with what came before. */
+        private boolean order(String clause, String before, boolean last) {
+            Matcher lead = LEAD_IN.matcher(clause);
+            int at = lead.lookingAt() ? lead.end() : 0;
+            String rest = clause.substring(at);
+            if (clause.matches("(?i)\\s*and\\b(?!\\s+then\\b).*") && MAY.matcher(before).find()) {
+                return false;
+            }
+            if (!OPTION_ORDER.matcher(rest).matches()) {
+                return ORDER.matcher(rest).matches();
+            }
+            Matcher named = OPTIONS.matcher(rest);
+            // at the end of a clause that is not the end of the sentence it can be a title, as in "Delay: not available"
+            return !named.lookingAt() || !NOT_AN_ORDER.matcher(rest.substring(named.end())).matches() || last && rest.substring(named.end()).isBlank();
         }
 
         /** A clause about "the options" that names none of them. known is null when nobody looked at them. */

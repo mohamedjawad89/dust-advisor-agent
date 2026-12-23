@@ -112,7 +112,7 @@ Port 8082 (`dust.inside-port`) is for the scripts of the install, from inside th
 - says "over" or "not over the sample limit" where no tool result says so for that aircraft, or speaks of an alert, or of none, where the alert of that airport says something else
 - speaks of wind shear, of inspections, checks or maintenance, or of an aircraft as airworthy, unairworthy or grounded
 - gives a level that the flight does not have, or may deny one: a "not" or "no" anywhere before a level in the sentence is enough. Low, medium and high, the words of the page, count as green, amber and red unless they describe a forecast, as in "low visibility"
-- says that a delay, the alternate or holding is available, not available, not needed or the only option where `flight_options` says something else for that flight, or was not asked. Advice such as should, must or recommend is refused anywhere in an answer that speaks of options, because no tool gives any. Each flight needs a claim of its own
+- says that a delay, the alternate or holding is available, not available, not needed or the only option where `flight_options` says something else for that flight, or was not asked. Advice such as should, must or recommend, and an order such as "divert now", is refused anywhere in an answer that speaks of options, because no tool gives any. Each flight needs a claim of its own
 - calls a flight safe or cleared.
 
 Before that, every tool result is checked against `contracts/advisor.schema.json`: its form, its snapshot, and for each value the source with its forecast time and rule version. A result that fails is refused with HTTP 502, for the screen as well.

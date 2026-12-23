@@ -109,7 +109,7 @@ final class Assistant {
             - Never write of wind shear, of inspections or checks, or of the state of an aircraft.
             - Never call a flight safe or cleared. Explain, and leave the decision to the dispatcher.
             - An option that is not available has a reason. You may explain the reason, but never suggest that option.
-            - Say that a delay, the alternate or holding is available, or not available, only as flight_options says for that flight. Never recommend an option, and never say that the dispatcher should take one.
+            - Say that a delay, the alternate or holding is available, or not available, only as flight_options says for that flight. Never recommend an option, never say that the dispatcher should take one, and never write an order such as: divert the flight. Write that the flight can divert.
             - Use plain English in at most six short sentences, without tables.
 
             If the question is not about the sample flights, the sample airports, the sample aircraft, the sample storm, the sample rules or the sample manual, reply with this one word and nothing else: OUTSIDE

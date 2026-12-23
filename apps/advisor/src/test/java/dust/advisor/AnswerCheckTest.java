@@ -103,8 +103,8 @@ class AnswerCheckTest {
                 + "Riyadh is first below the sample minimum at 20:00 and last at 23:15.",
                 shown("SND 214 is {{214.level}}, with a score of {{214.score}}. The worse end is the {{214.worst_end}}. The visibility forecast there is {{214.worst_end_visibility}}, which is below the sample minimum. "
                         + "Gusts are forecast at {{214.worst_end_gust}}. Riyadh is first below the sample minimum at {{RUH.first_below_sample_minimum}} and last at {{RUH.last_below_sample_minimum}}."));
-        assertEquals("1. Delay SND 422 by 120 min, to 03:00.\n2. SND 214 can plan with Dammam (DMM), where 9.7 km is forecast.",
-                shown("1. **Delay** SND 422 by {{422.delay}}, to {{422.new_departure}}.\n2. SND 214 can plan with {{214.alternate}}, where {{214.alternate_visibility}} is forecast."));
+        assertEquals("1. SND 422 can be delayed by 120 min, to 03:00.\n2. SND 214 can plan with Dammam (DMM), where 9.7 km is forecast.",
+                shown("1. SND 422 can be **delayed** by {{422.delay}}, to {{422.new_departure}}.\n2. SND 214 can plan with {{214.alternate}}, where {{214.alternate_visibility}} is forecast."));
         assertEquals("Aircraft 01 flies SND 214. It has 0.48 sample dust units, not over the sample limit of 10 sample dust units.",
                 shown("{{214.aircraft}} flies SND 214. It has {{214.dust_dose}}, not over the sample limit of {{214.sample_limit}}."));
         List<AnswerCheck.Part> parts = check("SND 214 has {{214.connections_at_risk}} connections at risk.").parts();
@@ -154,7 +154,10 @@ class AnswerCheckTest {
             "SND 214 can divert to {{214.alternate}}. Delay is not possible.", "SND 422 can be delayed by {{422.delay}}. Its alternate and holding are not needed.", "SND 422 can be delayed by {{422.delay}}. Neither the alternate nor holding is needed.",
             "SND 377 has no alternate. It leaves with {{377.departure_visibility}} and can hold.", "SND 118 needs no delay, with {{118.score}}.", "SND 305 is not able to use an alternate, with {{305.departure_visibility}}. None of the options is available.",
             "SND 214 can use its alternate. The alternate falls to {{214.alternate_lowest_visibility_3h}}, which is below the sample minimum.", "The only option for SND 422 is a delay, by {{422.delay}}.", "SND 214 can hold or divert, with {{214.score}}. SND 422 can be delayed by {{422.delay}}.", "SND 422 can be delayed by {{422.delay}}, and SND 118 is {{118.level}}.",
-            "SND 214 is {{214.level}}. The dispatcher must decide.", "SND 422 has {{422.score}}. A delay is available, and holding is not.",
+            "SND 214 is {{214.level}}. The dispatcher must decide.",
+            // the same words as names of the options
+            "SND 214 has {{214.score}}. Delay is not available. Hold is available.", "SND 214 has {{214.score}}. Delay for SND 214 is not possible.", "SND 422 has {{422.score}}. Delay: available, by {{422.delay}}.", "SND 214 can use {{214.alternate}} and hold.",
+            "SND 214 has {{214.score}}. Use of the alternate is possible.", "SND 214 can hold with {{214.score}}. Look at the forecast for the alternate, {{214.alternate_visibility}}.", "SND 422 has {{422.score}}. A delay is available, and holding is not.",
             "SND 214 can use {{214.alternate}}. It is available, with {{214.alternate_visibility}}." })
     void passes(String text) {
         shown(text);
@@ -209,6 +212,11 @@ class AnswerCheckTest {
             "SND 214 has {{214.score}}. Holding is recommended.", "SND 214 should use {{214.alternate}}.", "SND 422 has {{422.score}}. I suggest a delay.", "SND 214 has {{214.score}}. Holding is not recommended.", "SND 422 has {{422.score}}. A delay is needed.",
             "SND 214 has {{214.score}}. Holding is available and should be used.", "SND 214 has {{214.score}}. Holding is available. I recommend it.", "SND 214 has {{214.score}}. Holding is available. You should use this option.", "You should act. SND 214 has {{214.score}} and can hold.",
             "SND 214 has {{214.score}}. Holding is available. You need it.", "SND 214 has {{214.score}}. Holding is available and would be a good choice.", "SND 214 has {{214.score}}. It can hold. Go with that.",
+            // an order is advice too, also in a list, after a comma or about an option of another sentence
+            "Delay SND 422 by {{422.delay}}.", "1. **Delay** SND 422 by {{422.delay}}.", "- Divert SND 214 to {{214.alternate}}.", "SND 214 has {{214.score}}. Use its alternate.", "SND 214 has {{214.score}}. Divert now.", "SND 214 has {{214.score}}. Hold.",
+            "SND 214 is {{214.level}}, so use its alternate.", "SND 214 is {{214.level}}: divert to its alternate.", "For SND 214, hold at {{214.alternate}}.", "For SND 214 use {{214.alternate}}.", "SND 214 has {{214.score}}. Please hold or divert the flight.",
+            "SND 214 has {{214.score}}. Do not delay it.", "SND 214 has {{214.score}}. Never delay it.", "SND 214 can hold, with {{214.score}}. Choose that.", "SND 214 can hold, with {{214.score}}. Then take this option.", "SND 422 has {{422.score}}. Consider a delay.",
+            "SND 214 has {{214.score}}. Let it hold.", "SND 214 has {{214.score}}. It is to hold.", "SND 214 has {{214.score}}. Plan with its alternate.", "SND 214 has {{214.score}}. Avoid the alternate.", "SND 214 can hold with {{214.score}}, and then divert it.",
             // each option with its own flight
             "SND 214 has {{214.score}}. SND 214 can hold or SND 305 can divert.", "SND 214 has {{214.score}}. SND 214 can hold or SND 233 can hold.", "SND 214 has {{214.score}}, and holding is available for SND 305.", "SND 214 has {{214.score}}. SND 214 can hold like SND 305.",
             "SND 214 has {{214.score}}. It can hold, and so can SND 305.", "SND 214 has {{214.score}}. It can hold. SND 305 can too.", "SND 214 can hold with {{214.score}}, and is available for SND 305.",
