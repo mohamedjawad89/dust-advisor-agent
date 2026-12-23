@@ -5,7 +5,7 @@
 * "The storm follows the timing and path of the Riyadh storm of 1 April 2015. Every value is made up. The risk score is a written rule you can read in Git."
 * "The assistant used a live model to choose the tools and write this answer." Only after a live answer: it shows "Numbers matched to tool results" and no label "Recorded answer". Not after an answer that is withheld, unavailable or recorded.
 * "If a second model is configured and time remains, the advisor can try it after the first model fails."
-* "The configured models are qwen38-27b first and qwen3-14b second." Only when the line beside the title of *Ask the advisor* names both. It names the configured models, not the one that wrote an answer, so do not say which of them did.
+* "The configured models are qwen3-14b first and qwen38-27b second." Only when the line beside the title of *Ask the advisor* names both. It names the configured models, not the one that wrote an answer, so do not say which of them did.
 * "The application never sees the provider's key. The gateway holds it and limits the tokens." Cluster admins can still read it.
 
 == Do not claim

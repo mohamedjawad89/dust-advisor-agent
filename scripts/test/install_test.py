@@ -213,8 +213,8 @@ class Installer(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stdout)
         self.assertEqual(1, len(self.secrets()), "the second model has a name but no key and no address: it is left out")
         values = json.dumps(self.applications())
-        self.assertIn("qwen38-27b", values)
-        self.assertNotIn("qwen3-14b", values)
+        self.assertIn("qwen3-14b", values)
+        self.assertNotIn("qwen38-27b", values)
 
     def test_a_model_name_that_holds_a_key_or_an_address(self):
         two = dict(self.settings, PROVIDER_ENDPOINT="https://one.example.net/v1", PROVIDER_FALLBACK_ENDPOINT="https://two.example.net/v1", PROVIDER_FALLBACK_KEY=KEY2)
