@@ -11,20 +11,23 @@ For each model, at most four requests:
      contract says, usage.total_tokens in the reply, seconds taken
   3  the tool result back (from contracts/fixtures/tools): does the answer use only references such as {{e1}} for its
      values; status, usage and seconds again. A fourth request only if the model asks for more tools first.
-When the reply to 2 holds no usable tool call, 3 and 4 are used to find out why instead:
+When the reply to 2 does not call flight_risk_score, 3 and 4 look closer instead (not when it calls that tool with wrong
+arguments: the first line says so and the check of that model ends there):
   - HTTP 200: the question again with tool_choice "required", then, if that brings no call, with the tool named
   - HTTP 400, 422, 500 or 501: the question again without the tools, then with the tools and tool_choice "required"
 
-What the lines of that search mean:
+What the lines of that search say. They are observations of single replies. They narrow the possible causes and prove none:
+how the service is set up (a tool parser, a chat template, a gateway in front) is only known to its owner.
   finish_reason         stop, length, tool_calls, function_call, content_filter, none, or other: the service's word
   other tool called     yes: a call came, but to another tool, or to one that is not there, and with wrong arguments
-  call in the text      "in tags" (<tool_call> or <|tool_call|>), "as JSON" or "as code": the model did call a tool, and the service
-                        did not turn its text into tool_calls (no tool parser). "tool name only": it writes about the tool. no: none of it
-  call in another field function_call or reasoning: the call is in a field that is not part of the agreed form
-  tools in the prompt   from the service's own count of prompt tokens. no: too few, the tools never reached the model. unknown: no
-                        count, or one between the two limits
-  tool_choice ...       call yes: the service can force a call. HTTP 400: it does not take this setting (vLLM without a tool parser)
-  tools field refused   yes: the same question works without the tools
+  tool-like text        the text holds "in tags" (<tool_call> or <|tool_call|>), "as JSON" or "as code" something shaped like a call, or
+                        the "tool name only". It can be a call that the service did not turn into tool_calls, or an example, or a quote
+  tool-like content in another field   function_call or reasoning: the same in a field that is not part of the agreed form
+  prompt tokens         the service's own count for the question. Our estimate, not measured with the model's tokenizer: about 250
+                        without the tools, 1,000 or more with them. A low count makes it worth asking the owner if the tools are passed on
+  tool_choice ...       whether this one request brought a call, and its HTTP status. A 400 can have many reasons
+  retry without the tools   whether the same question was answered without them. If yes, the tools field may be the reason, or
+                        the first failure was a passing one: the tool_choice line after it, with the tools again, helps to tell
 
 It prints those findings as fixed words and numbers, nothing else: never the key, the address, the reply text or the
 service's error text. The key is read from the file by this program and goes only into the request header.
@@ -46,7 +49,6 @@ QUESTION = "Why is SND 214 red?"
 TOOL = "flight_risk_score"
 WAIT = 30                                                                   # seconds for each request, to the last byte
 FINISH = ("stop", "length", "tool_calls", "function_call", "content_filter")
-WITHOUT_TOOLS, WITH_TOOLS = 400, 600                                        # prompt tokens: at most / at least; the tools alone are 4,300 characters
 LARGEST = 1_000_000                                                         # bytes of a reply; a real one is far smaller
 # The answer rules of the advisor (Assistant.java) in short, and the one tool this check looks for.
 INSTRUCTIONS = """You help an airline dispatcher to understand a sample dust storm and its effect on sample flights. All data is invented.
@@ -228,7 +230,7 @@ def finish(reply):
 
 
 def written(text):
-    """(a fixed word for a tool call written as text, whether its arguments are as the contract). Nothing of the text comes back."""
+    """(a fixed word for text shaped like a tool call, whether its arguments are as the contract). Nothing of the text comes back."""
     if not isinstance(text, str):
         return "no", False
     text, found = text[:20000], []
@@ -253,42 +255,43 @@ def written(text):
 
 
 def elsewhere(m):
-    """A call in a field that is not part of the agreed form."""
+    """Something shaped like a call in a field that is not part of the agreed form."""
     if m.get("function_call"):
         return "function_call"
     return "reasoning" if any(written(m.get(n))[0] in ("in tags", "as JSON", "as code") for n in ("reasoning_content", "reasoning")) else "no"
 
 
-def tools_counted(reply):
-    """Whether the prompt tokens that the service counts leave room for the tools: a prompt without them has about 250."""
+def prompt_tokens(reply):
+    """The service's own count of the prompt, as a number, or "not given". What it means is for the reader: see the top of this file."""
     u = reply.get("usage") if isinstance(reply, dict) else None
     n = u.get("prompt_tokens") if isinstance(u, dict) else None
-    return "unknown" if type(n) is not int or WITHOUT_TOOLS < n < WITH_TOOLS or n < 1 else yes(n >= WITH_TOOLS)
+    return str(n) if type(n) is int and 0 < n < 10_000_000 else "not given"
 
 
-def why_no_call(ask, status, reply, m, calls):
-    """At most two more requests, and the lines that say why no usable call came. See the top of this file for the words."""
+def look_closer(ask, status, reply, m, calls):
+    """At most two more requests, and the lines that say what was seen, not why. See the top of this file for the words."""
     lines = []
 
     def forced(name, choice):
         s, r, took = ask(tool_choice=choice)
         got, c = calls_of(r) if s == 200 else (None, None)
         hits = [x for x in c or [] if x["function"]["name"] == TOOL]
-        lines.append("  tool_choice %s: call %s, arguments as the contract: %s, call in the text: %s, HTTP %s, %.1f s%s" % (
+        lines.append("  tool_choice %s: call %s, arguments as the contract: %s, tool-like text: %s, HTTP %s, %.1f s%s" % (
             name, yes(hits), yes(hits and all(valid(x) for x in hits)), written(got.get("content"))[0] if got else "no", s, took, form(s, got)))
         return bool(hits)
 
     if status == 200:
         word, usable = written(m.get("content"))
         lines.append("  no call: finish_reason %s, text: %s, other tool called: %s" % (finish(reply), yes((m.get("content") or "").strip()), yes(calls)))
-        lines.append("  call in the text: %s, arguments as the contract: %s, call in another field: %s, tools in the prompt: %s" % (word, yes(usable), elsewhere(m), tools_counted(reply)))
+        lines.append("  tool-like text: %s, arguments as the contract: %s, tool-like content in another field: %s, prompt tokens: %s" % (word, yes(usable), elsewhere(m), prompt_tokens(reply)))
         if not forced("required", "required"):
             forced("by name", {"type": "function", "function": {"name": TOOL}})
     else:
         s, r, took = ask(tools=None)
-        plain = s == 200 and calls_of(r)[0] is not None
-        lines.append("  tools field refused: %s (without the tools: HTTP %s, %.1f s)" % ("yes" if plain else "no" if s == status else "unknown", s, took))
+        got = calls_of(r)[0] if s == 200 else None
+        lines.append("  retry without the tools: answered: %s, HTTP %s, %.1f s%s" % (yes(got is not None), s, took, form(s, got)))
         forced("required", "required")
+    lines.append("  these are observations; the cause is not confirmed")
     return lines
 
 
@@ -330,7 +333,7 @@ def one(label, endpoint, key, model, results):
     lines.append("  tool call: %s, arguments as the contract: %s, usage: %s, HTTP %s, %.1f s%s" % (
         yes(asked), yes(asked and all(valid(c) for c in asked)), yes(usage(reply)), status, took, form(status, m)))
     if status in (400, 422, 500, 501) or m is not None and not asked and not (calls and all(valid(c) for c in calls)):
-        lines += why_no_call(ask, status, reply, m, calls)
+        lines += look_closer(ask, status, reply, m, calls)
     for round_ in (3, 4):
         if not calls or not all(valid(c) for c in calls):
             break

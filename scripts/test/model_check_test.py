@@ -150,15 +150,15 @@ class ModelCheck(unittest.TestCase):
         self.assertEqual(1, out.count("result: pass"), "the second model is still checked")
 
     def test_no_tool_call(self):
-        """Over HTTPS, from the shell: the reason in fixed words, and nothing of the reply."""
+        """Over HTTPS, from the shell: what was seen, in fixed words, and nothing of the reply."""
         tagged = MARK + ' <tool_call>\n{"name": "flight_risk_score", "arguments": {"flight": "SND 214"}}\n</tool_call>'
         rc, out, log = self.run_check(case([answer(MODELS["primary"], tagged)], primary_extra={"search": [answer(MODELS["primary"], MARK), call(MODELS["primary"])]}))
         self.assertEqual(1, rc)
         self.assertIn("tool call: no", out)
         self.assertIn("  no call: finish_reason stop, text: yes, other tool called: no\n"
-                      "  call in the text: in tags, arguments as the contract: yes, call in another field: no, tools in the prompt: yes\n"
-                      "  tool_choice required: call no, arguments as the contract: no, call in the text: no, HTTP 200, ", out)
-        self.assertIn("  tool_choice by name: call yes, arguments as the contract: yes, call in the text: no, HTTP 200, ", out)
+                      "  tool-like text: in tags, arguments as the contract: yes, tool-like content in another field: no, prompt tokens: 900\n"
+                      "  tool_choice required: call no, arguments as the contract: no, tool-like text: no, HTTP 200, ", out)
+        self.assertIn("  tool_choice by name: call yes, arguments as the contract: yes, tool-like text: no, HTTP 200, ", out)
         self.assertIn("result: fail", out)
         self.assertEqual(4, len(log), "at most four requests")
 
@@ -366,7 +366,7 @@ class WithoutSockets(unittest.TestCase):
                 ('{"name": "%s", "arguments": {}}' % MARK, "no", "no"), (MARK, "no", "no"), ("[" * 30000, "no", "no"), ("", "no", "no"), (None, "no", "no")):
             with self.subTest(text=(text or "")[:80]):
                 out, _ = self.search(answer("m", text), call("m"))
-                self.assertIn("  call in the text: %s, arguments as the contract: %s, call in another field: no," % (word, usable), out)
+                self.assertIn("  tool-like text: %s, arguments as the contract: %s, tool-like content in another field: no," % (word, usable), out)
                 self.assertIn("text: %s," % ("yes" if text else "no"), out)
 
     def test_the_other_words_about_a_reply_without_a_call(self):
@@ -378,10 +378,37 @@ class WithoutSockets(unittest.TestCase):
         for r, words in ((first(finish_reason="length"), "finish_reason length"), (first(finish_reason=MARK), "finish_reason other"), (first(finish_reason=[MARK]), "finish_reason other"),
                          (first(finish_reason=None), "finish_reason none"), (first({"function_call": {"name": MARK}}), "another field: function_call"),
                          (first({"reasoning_content": '<tool_call>' + MARK}), "another field: reasoning"), (first({"reasoning_content": MARK}), "another field: no"),
-                         (first(prompt=230), "tools in the prompt: no"), (first(prompt=1300), "tools in the prompt: yes"), (first(prompt=500), "tools in the prompt: unknown"),
-                         (first(prompt=0), "tools in the prompt: unknown"), (first(prompt=MARK), "tools in the prompt: unknown")):
+                         (first(prompt=230), "prompt tokens: 230\n"), (first(prompt=1300), "prompt tokens: 1300\n"),
+                         (first(prompt=0), "prompt tokens: not given\n"), (first(prompt=True), "prompt tokens: not given\n"), (first(prompt=MARK), "prompt tokens: not given\n")):
             with self.subTest(words):
-                self.assertIn(words, self.search(r, call("m"))[0])
+                out = self.search(r, call("m"))[0]
+                self.assertIn(words, out)
+                self.no_cause(out)
+
+    def no_cause(self, out):
+        """The lines say what was seen. None of them names a cause as a fact."""
+        self.assertIn("  these are observations; the cause is not confirmed\n", out)
+        for verdict in ("parser", "vLLM", "refused", "in the prompt", "never reached", "because"):
+            self.assertNotIn(verdict, out)
+
+    def test_a_quoted_example_is_not_called_a_tool_call(self):
+        quote = 'A call would look like this: "<tool_call>{"name": "flight_risk_score", "arguments": {"flight": "SND 214"}}</tool_call>". I did not make one.'
+        out, _ = self.search(answer("m", quote), call("m"))
+        self.assertIn("  tool call: no,", out)
+        self.assertIn("  tool-like text: in tags, arguments as the contract: yes,", out)
+        self.no_cause(out)
+
+    def test_a_passing_failure_is_not_blamed_on_the_tools(self):
+        out, _ = self.search({"status": 500}, answer("m", MARK), call("m"))
+        self.assertIn("  retry without the tools: answered: yes, HTTP 200, ", out)
+        self.assertIn("  tool_choice required: call yes, arguments as the contract: yes, tool-like text: no, HTTP 200, ", out)
+        self.no_cause(out)
+
+    def test_wrong_arguments_end_the_check_of_that_model(self):
+        out, sent = self.search(call("m", "{}"))
+        self.assertIn("  tool call: yes, arguments as the contract: no,", out)
+        self.assertEqual(1, len(sent))
+        self.assertNotIn("observations", out)
 
     def test_a_call_to_another_tool_with_wrong_arguments(self):
         for wrong in (call("m", "{}", "connection_check"), call("m", "{}", MARK)):
@@ -397,12 +424,12 @@ class WithoutSockets(unittest.TestCase):
         self.assertIn("tool_choice required: call yes", out)
         out, sent = self.search(answer("m", MARK), no, no)
         self.assertEqual([None, "required", named], [b.get("tool_choice") for b in sent])
-        self.assertEqual(2, out.count("call no, arguments as the contract: no, call in the text: no, HTTP 400"))
+        self.assertEqual(2, out.count("call no, arguments as the contract: no, tool-like text: no, HTTP 400"))
         self.assertTrue(all(b["messages"] == sent[0]["messages"] and b["tools"] == sent[0]["tools"] for b in sent), "the same question")
-        for without, word in ((answer("m", MARK), "yes"), (no, "no"), ({"status": 503}, "unknown")):
+        for without, word in ((answer("m", MARK), "yes"), (no, "no"), ({"status": 503}, "no"), ({"status": 200, "body": []}, "no")):
             for forced, call_word in ((call("m"), "yes"), (no, "no")):
                 out, sent = self.search(no, without, forced)
-                self.assertIn("tools field refused: %s (without the tools: HTTP %d" % (word, without["status"]), out)
+                self.assertIn("  retry without the tools: answered: %s, HTTP %d, " % (word, without["status"]), out)
                 self.assertIn("tool_choice required: call %s" % call_word, out)
                 self.assertEqual([True, False, True], ["tools" in b for b in sent])
                 self.assertEqual([None, None, "required"], [b.get("tool_choice") for b in sent])
