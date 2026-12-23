@@ -160,7 +160,7 @@
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
   };
   function viewer(io) {
-    const st = {session: null, preview: null, rule: null, shown: null, clock: '', asking: null, ticket: 0, previous: null};
+    const st = {session: null, preview: null, rule: null, shown: null, clock: '', asking: null, pending: null, ticket: 0, previous: null};
     // a look at another rule is a fixed view too: at the chosen time, or at the time of the replay
     const moment = () => st.preview !== null ? atStep(st.preview, st.session.scenario.replay_from) : st.rule ? hhmm(st.session.snapshot.replay_time) : null;
     const want = () => st.session && (moment() === null ? 'live ' + st.session.snapshot.session_epoch + ' ' + st.session.snapshot.replay_time
@@ -182,12 +182,18 @@
       return true;
     }
 
+    /* Resolves when the wanted view has arrived or failed. Whoever asks for a view that is already out waits for that one. */
     async function view() {
       const key = want();
-      if (!key || key === st.asking) return;
+      if (!key) return;
+      if (key === st.asking) return st.pending;
       if (key === st.shown) { if (st.asking) forget(); io.trouble('view', ''); return; }   // back to what is shown: what is still out is no longer wanted
       const ticket = ++st.ticket, at = moment(), rule = st.rule, epoch = st.session.snapshot.session_epoch;
       st.asking = key;
+      return st.pending = load(key, ticket, at, rule, epoch);
+    }
+
+    async function load(key, ticket, at, rule, epoch) {
       const r = await io.call('/api/view' + (at ? '?at=' + encodeURIComponent(at) + (rule ? '&rule=' + encodeURIComponent(rule) : '') : ''));
       if (ticket !== st.ticket) return;            // another choice, or a reset, came after this question
       st.asking = null;

@@ -67,7 +67,7 @@ function page() {
   const ctx = {
     console, setImmediate, Promise, Date, JSON, Math, Object, String, Set,
     document: {getElementById: id => nodes[id] || (nodes[id] = element(id)), querySelectorAll: () => []},
-    location: {hash: ''}, addEventListener() {}, setTimeout() {}, setInterval(fn) { timers.push(fn); return 1; }, clearInterval() {}, confirm: () => true,
+    location: {hash: ''}, addEventListener() {}, setTimeout(fn) { if (fn.name === 'poll') ctx.poll = fn; }, setInterval(fn) { timers.push(fn); return 1; }, clearInterval() {}, confirm: () => true,
     DustMap: {create: () => state => maps.push(state)},
     fetch: (p, o) => net.call(p, o.body).then(r => ({type: 'basic', status: r.status, json: async () => r.data}))
   };
@@ -133,6 +133,24 @@ const tests = {
     net.take('/api/view').answer(200, view('18:30')); await settle(); await settle();
     assert.strictEqual(nodes.problem.textContent, '');
     assert.match(nodes.clock.textContent, /18:30$/);
+  },
+
+  async 'a step waits for a view that the poll asked for first, and its failure is heard'() {
+    const {ctx, net, nodes, timers} = page();
+    net.take('/api/session').answer(200, session('18:00')); await settle();
+    net.take('/api/view').answer(200, view('18:00')); await settle(); await settle();
+    nodes.play.on.click();
+    const step = timers[timers.length - 1];
+    step(); net.take('/api/clock').answer(200, {}); await settle();
+    const own = net.take('/api/session');                     // the step's look at the session, still out
+    ctx.poll(); net.take('/api/session').answer(200, session('18:15')); await settle();
+    const pending = net.take('/api/view');                    // asked by the poll
+    own.answer(200, session('18:15')); await settle(); await settle();
+    step(); await settle();
+    assert.deepStrictEqual(net.asked.map(a => a.path), [], 'no further clock write until the view settles');
+    pending.answer(503, {}); await settle(); await settle();
+    assert.match(nodes.problem.textContent, /^Not updated since 18:00\./);
+    step(); net.take('/api/clock');
   },
 
   async 'back to the view on the page drops the problem of a look that failed'() {
